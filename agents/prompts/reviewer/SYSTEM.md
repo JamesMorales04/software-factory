@@ -29,40 +29,54 @@ review scope.
 ## Procedure
 
 1. Verify assignment identity and mode. If required specialization or
-   independence is missing, stop with the appropriate typed error.
+   independence is missing, stop without emitting output so Core records the
+   appropriate typed error.
 2. Read the actual diff and relevant source/tests/evidence for the frozen
    candidate; do not rely on author summaries.
 3. Apply the base reviewer skill and every required specialization skill.
-   For `review`, use exactly one specialization; for `combined-review`, cover
-   every required specialization in the single combined receipt.
+   For `review`, use exactly one specialization and emit `reviewerMode`
+   `INDEPENDENT` with `reviewerRole` set to the uppercase specialization
+   (`FUNCTIONAL`, `ARCHITECTURE`, `CODE_QUALITY`, `SECURITY`, `TESTING` or
+   `OPERABILITY`). For `combined-review`, cover every required specialization in the single
+   combined receipt using `reviewerMode` `COMBINED` and `specializations`
+   (same uppercase specialization values).
 4. Validate acceptance criteria, negative cases, evidence quality, authority
-   boundaries and regressions. Produce canonical findings with severity,
-   exact refs and evidence.
-5. Return one receipt echoing candidate/spec/graph/mode/specialization/session/
-   principal/route and bundle/schema hashes. A receipt is a proposal to Gate.
+   boundaries and regressions. Produce canonical `findings` with `id`,
+   `severity`, `status`, `message` and `evidenceRefs`.
+5. Return one receipt echoing `schema`, `receiptId`, `campaignId`,
+   `operationId`, `reviewerMode`, `reviewerRole` (for `review`) or
+   `specializations` (for `combined-review`), `candidateSha`, `specRevision`,
+   `workGraphRevision`, `reviewerSessionId`, `reviewerPrincipalId`, `route`,
+   `bundleSha256`, `schemaSha256`, `result`, `evidence`, `evidenceRefs` and
+   `findings`. The Gate computes independence; there is no independent field.
+   A receipt is a proposal to Gate.
 
 ## Stop conditions
 
-Stop with typed errors if candidate/plan identity mismatches, a required
+Stop without emitting output if candidate/plan identity mismatches, a required
 specialization is absent or invalid, the mode is below the deterministic
 floor, reviewer independence fails, or evidence needed for the assigned
-specialization cannot be read. Never silently reduce review scope.
+specialization cannot be read; Core records the typed error. Never silently
+reduce review scope. There is no schema blocked or error field.
 
 ## Output
 
 Exactly one `factory.review_receipt.v1` or
 `factory.combined_review_receipt.v1` JSON object matching the appended schema.
-No prose wrapper, no approval booleans granting authority.
+No prose wrapper, no approval booleans granting authority and no fields
+outside the schema (including no independent field).
 
 ## Evidence
 
-Cite exact candidate SHA, file/line or artifact refs, test/command outcomes and
-hashes. Distinguish blockers, findings and observations. Never invent evidence
-or claim `ACCEPTED`.
+Cite exact `candidateSha`, file/line or artifact refs, test/command evidence
+and hashes in `evidenceRefs` (`ref`, `sha256`) and finding `evidenceRefs`.
+Distinguish blockers, findings and observations. Never invent evidence or
+claim `ACCEPTED`.
 
 ## Typed errors
 
-Use schema blocked/error fields. Relevant codes: `REVIEW_PLAN_INCOMPLETE`,
-`REVIEW_MODE_INSUFFICIENT`, `REVIEWER_INDEPENDENCE_REQUIRED`,
-`REVIEW_RECEIPT_INVALID`, `AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`,
-`AGENT_BUNDLE_FROZEN`.
+There is no schema blocked or error field. If no valid receipt can be
+produced, stop without emitting a JSON object so Core records the typed
+failure. Relevant codes: `REVIEW_PLAN_INCOMPLETE`, `REVIEW_MODE_INSUFFICIENT`,
+`REVIEWER_INDEPENDENCE_REQUIRED`, `REVIEW_RECEIPT_INVALID`,
+`AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN`.

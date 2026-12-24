@@ -346,7 +346,7 @@ SELECT
   COALESCE(NULLIF(next_review_at, ''), NULLIF(expires_at, ''), created_at),
   last_reviewed_at,
   license_reviewed_at,
-  NULL,
+  CASE WHEN license_reviewed_at IS NOT NULL THEN 'migration:0124' ELSE NULL END,
   CASE WHEN license_reviewed_at IS NOT NULL THEN license ELSE NULL END,
   owner_approved_by,
   created_at
@@ -364,9 +364,8 @@ SELECT
   u.request_id,
   NULL,
   COALESCE((
-    SELECT a.role FROM agentic_skill_adoptions a
+    SELECT MIN(a.role) FROM agentic_skill_adoptions a
     WHERE a.request_id = u.request_id AND a.skill_id = u.skill_id
-    LIMIT 1
   ), 'legacy'),
   u.outcome,
   0,

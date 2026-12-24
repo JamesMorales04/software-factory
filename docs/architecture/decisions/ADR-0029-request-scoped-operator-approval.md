@@ -28,7 +28,7 @@ cannot support that journey safely:
 
 An independent `gpt-6.1-sol` review and a follow-up domain design (2026-10-28)
 identified these as blockers. They are recorded in
-[the Office UX contract](../implementation/office-ux-contracts-2026-10-28.md)
+[the Office UX contract](../../implementation/office-ux-contracts-2026-10-28.md)
 §3.5.
 
 ## Decision
@@ -193,8 +193,8 @@ permission/offline recovery.
 
 ## References
 
-- [Office UX contract](../implementation/office-ux-contracts-2026-10-28.md)
-- [Campaign ledger](../implementation/office-ux-campaign-2026-10-28.md)
+- [Office UX contract](../../implementation/office-ux-contracts-2026-10-28.md)
+- [Campaign ledger](../../implementation/office-ux-campaign-2026-10-28.md)
 - [ADR-0010](ADR-0010-frozen-candidate-quality-pipeline.md),
   [ADR-0011](ADR-0011-native-campaign-orchestration.md),
   [ADR-0013](ADR-0013-bounded-autonomous-recovery.md)

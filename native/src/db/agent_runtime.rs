@@ -888,8 +888,8 @@ impl Database {
             .bind(&skill_hashes_json)
             .bind(&metadata.schema_id)
             .bind(&metadata.schema_sha256)
-            .bind(&metadata.reviewer_mode_str())
-            .bind(&metadata.reviewer_specialization_str())
+            .bind(metadata.reviewer_mode_str())
+            .bind(metadata.reviewer_specialization_str())
             .bind(&now)
             .bind(session_id)
             .execute(&self.pool)
@@ -3983,7 +3983,11 @@ impl Database {
     }
 
     /// Record a decoded/domain-validated role output. A handoff has at most one
-    /// verdict; the unique index makes a duplicate a conflict, never a rewrite.
+    /// verdict. The writer lock and one `BEGIN IMMEDIATE` transaction cover
+    /// reading the handoff/session, validating the output and inserting the
+    /// verdict, so a concurrent cancel/complete or duplicate call cannot record
+    /// a verdict on a terminal handoff or insert a second row. A duplicate
+    /// always conflicts and is never a rewrite.
     // Each argument is one bound identity of the verdict; a struct would only
     // move the same required fields one call away.
     #[allow(clippy::too_many_arguments)]
@@ -4000,7 +4004,45 @@ impl Database {
         if !matches!(validation, "VALID" | "REJECTED") {
             return Err(Error::Invalid("role verdict validation"));
         }
-        let handoff = self.agent_handoff(handoff_id).await?;
+        let output_sha256 = super::sha256_hex(output_json.as_bytes());
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let handoff_row = sqlx::query::query(
+            "SELECT envelope_json,state,created_at,updated_at FROM agent_handoffs
+             WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let envelope_json: String = handoff_row.try_get("envelope_json")?;
+        let envelope: HandoffEnvelope = serde_json::from_str(&envelope_json)
+            .map_err(|_| Error::Invalid("stored handoff envelope encoding"))?;
+        let state_text: String = handoff_row.try_get("state")?;
+        let state =
+            HandoffState::parse(&state_text).ok_or(Error::Invalid("stored handoff state"))?;
+        let handoff = AgentHandoffRecord {
+            envelope,
+            state,
+            core_actor: "core".into(),
+            created_at: handoff_row.try_get("created_at")?,
+            updated_at: handoff_row.try_get("updated_at")?,
+        };
+        let existing_row = sqlx::query::query(
+            "SELECT verdict_id,handoff_id,role,session_id,schema,output_sha256,validation,
+                    detail,role_definition_revision,route_revision,prompt_bundle_revision,
+                    prompt_bundle_sha256,skill_revisions_json,skill_hashes_json,schema_id,
+                    schema_sha256,reviewer_mode,reviewer_specialization,created_at
+             FROM role_verdicts WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if existing_row.is_some() {
+            return Err(Error::Conflict(
+                "role verdict already recorded for this handoff",
+            ));
+        }
         if handoff.state.is_terminal()
             || !matches!(
                 handoff.state,
@@ -4023,15 +4065,34 @@ impl Database {
                 "role verdict does not match the frozen handoff".into(),
             ));
         }
-        let session = self.agent_session(session_id).await?;
-        let principal = self
-            .agent_principal(&session.role, &session.identity_id)
-            .await?;
+        let session_row = sqlx::query::query(
+            "SELECT session_id,campaign_id,operation_id,role,identity_id,principal_id,
+                    role_definition_revision,route_revision,tool_pack,state,provider,model,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization,
+                    created_at,updated_at
+             FROM agent_sessions WHERE session_id=?1",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let session = session_from_row(&session_row)?;
+        let principal_id: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT principal_id FROM agent_principals WHERE role=?1 AND identity_id=?2",
+        )
+        .bind(&session.role)
+        .bind(&session.identity_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let principal_id = principal_id
+            .map(|(principal_id,)| principal_id)
+            .ok_or(Error::NotFound)?;
         if session.state != "ACTIVE"
             || session.role != role
             || session.campaign_id != handoff.envelope.campaign_id
             || session.operation_id != handoff.envelope.operation_id
-            || principal.principal_id != session.principal_id
+            || principal_id != session.principal_id
         {
             return Err(Error::Forbidden(
                 "role verdict session does not match the handoff".into(),
@@ -4173,7 +4234,6 @@ impl Database {
         }
         let verdict_id = format!("verdict-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
-        let output_sha256 = super::sha256_hex(output_json.as_bytes());
         let contract_metadata = crate::model_output::output_contract_metadata_by_schema_id(schema);
         let schema_id = if session.schema_id.is_empty() {
             schema.to_owned()
@@ -4194,7 +4254,6 @@ impl Database {
         let skill_hashes_json = serde_json::to_string(&session.skill_hashes)
             .map_err(|_| Error::Invalid("agent verdict skill hashes"))?;
         let detail = detail.chars().take(1_024).collect::<String>();
-        let _write = self.write_lock.lock().await;
         sqlx::query::query(
             "INSERT INTO role_verdicts
              (verdict_id,handoff_id,role,session_id,schema,output_json,output_sha256,
@@ -4223,9 +4282,10 @@ impl Database {
         .bind(&schema_sha256)
         .bind(&session.reviewer_mode)
         .bind(&session.reviewer_specialization)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(map_sql)?;
+        transaction.commit().await?;
         Ok(RoleVerdict {
             verdict_id,
             handoff_id: handoff_id.into(),
@@ -7818,6 +7878,126 @@ mod tests {
             )
             .await;
         assert!(valid.is_err(), "a handoff has one verdict");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn role_verdict_rejects_cancelled_handoffs_and_is_idempotent_under_lock() {
+        let (path, db) = temp_db("factory-agent-runtime-verdict-atomic").await;
+        let lead = lead_session(&db).await;
+        db.provision_agent_principal("planner", "identity-planner", "principal-planner", "owner")
+            .await
+            .unwrap();
+        let planner = db
+            .open_agent_session(NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "operation-1",
+                role: "planner",
+                identity_id: "identity-planner",
+                principal_id: "principal-planner",
+                role_definition_revision: 1,
+                route_revision: 1,
+                tool_pack: "PLANNING",
+                provider: "fake-planner",
+                model: "planner-model",
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        let mut handoff = envelope(&lead, "key-verdict-atomic", HandoffTask::Plan, "planner");
+        handoff.to_session_id = Some(planner.session_id.clone());
+        db.admit_agent_handoff(&handoff, Utc::now(), "core")
+            .await
+            .unwrap();
+        for next in [
+            HandoffState::Dispatched,
+            HandoffState::Accepted,
+            HandoffState::Running,
+        ] {
+            db.transition_agent_handoff(&handoff.handoff_id, next, "core", "")
+                .await
+                .unwrap();
+        }
+        let graph = r#"{"units":[{"id":"unit-1","title":"change","objective":"apply","dependsOn":[],"paths":["native/src"],"acceptance":["passes"]}],"assumptions":[],"risks":[],"reviewPlan":{"requiredSpecializations":[{"specialization":"functional","rationale":"behavior","evidenceRefs":["spec:1"]},{"specialization":"architecture","rationale":"boundaries","evidenceRefs":["spec:1"]},{"specialization":"code_quality","rationale":"maintainability","evidenceRefs":["spec:1"]},{"specialization":"security","rationale":"security","evidenceRefs":["spec:1"]},{"specialization":"testing","rationale":"tests","evidenceRefs":["spec:1"]},{"specialization":"operability","rationale":"runtime","evidenceRefs":["spec:1"]}],"requestedMode":"INDEPENDENT"}}"#;
+        let first = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                "planner",
+                &planner.session_id,
+                "factory.work_graph.v1",
+                graph,
+                "VALID",
+                "",
+            )
+            .await
+            .unwrap();
+        let replay = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                "planner",
+                &planner.session_id,
+                "factory.work_graph.v1",
+                graph,
+                "VALID",
+                "",
+            )
+            .await;
+        assert!(matches!(replay, Err(Error::Conflict(_))), "{replay:?}");
+        assert_eq!(first.validation, "VALID");
+        let verdict_count: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT COUNT(*) FROM role_verdicts WHERE handoff_id=?1",
+        )
+        .bind(&handoff.handoff_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(verdict_count, 1);
+        let duplicate = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                "planner",
+                &planner.session_id,
+                "factory.work_graph.v1",
+                "{}",
+                "VALID",
+                "",
+            )
+            .await;
+        assert!(matches!(duplicate, Err(Error::Conflict(_))));
+
+        let mut cancelled = envelope(&lead, "key-verdict-cancelled", HandoffTask::Plan, "planner");
+        cancelled.to_session_id = Some(planner.session_id.clone());
+        db.admit_agent_handoff(&cancelled, Utc::now(), "core")
+            .await
+            .unwrap();
+        for next in [
+            HandoffState::Dispatched,
+            HandoffState::Accepted,
+            HandoffState::Running,
+        ] {
+            db.transition_agent_handoff(&cancelled.handoff_id, next, "core", "")
+                .await
+                .unwrap();
+        }
+        db.cancel_agent_campaign_runtime("campaign-1", "owner", "owner cancelled")
+            .await
+            .unwrap();
+        let rejected = db
+            .record_role_verdict(
+                &cancelled.handoff_id,
+                "planner",
+                &planner.session_id,
+                "factory.work_graph.v1",
+                graph,
+                "VALID",
+                "",
+            )
+            .await;
+        assert!(matches!(rejected, Err(Error::Conflict(_))), "{rejected:?}");
+        assert!(
+            db.role_verdict(&cancelled.handoff_id).await.is_err(),
+            "no VALID verdict may be recorded after cancellation"
+        );
         let _ = std::fs::remove_file(path);
     }
 

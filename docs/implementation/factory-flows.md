@@ -2,8 +2,8 @@
 
 **Estado:** mapa operativo del árbol actual (`rework/agent-execution-cutover`,
 post Refactor 2). Describe el camino canónico; no sustituye a los contratos
-([agent-roles](contracts/agent-roles.md), [agent-execution-cutover](contracts/agent-execution-cutover.md),
-[agent-prompts-skills-outputs](contracts/agent-prompts-skills-outputs.md)).
+([agent-roles](../contracts/agent-roles.md), [agent-execution-cutover](../contracts/agent-execution-cutover.md),
+[agent-prompts-skills-outputs](../contracts/agent-prompts-skills-outputs.md)).
 
 ## Convenciones
 

@@ -14,7 +14,7 @@ superficie de automatización.
 | `supervisor` | `factory-supervisor` | Proceso sandbox de workspaces/volúmenes; no es rol agente |
 | `worker` | `factory-worker` | Ejecuta el intento, tool-loop, checks y reporte al Supervisor/Core |
 | `verifier` | `factory-verifier` | Ejecuta checks congelados y emite evidencia |
-| `reviewer` | `factory-reviewer` | Proceso único determinista de revisión (especialidades como sesiones Core) |
+| `reviewer` | `factory-reviewer` + sesiones Core del rol `reviewer` | El binario `factory-reviewer` es el proceso determinista de revisión final-diff (inspección y receipt determinista); el rol `reviewer` model-backed se ejecuta como sesiones/principals Core con bundles congelados, `COMBINED`/`INDEPENDENT` y skills de especialidad |
 | `openspec-validate` | imagen `openspec` | Validación one-shot de proyección OpenSpec |
 | `init` | `factory-compose-init` | Bootstrap de secretos, identidades, volúmenes y configuración |
 | `provider-bundle` | bundle de providers | Construye/empaqueta artefactos de providers |
@@ -36,7 +36,7 @@ reviewer, estado Tailscale y uplink.
 - `factory-core` — API HTTP Core, autoridad, scheduler, tasas/ledger, Office.
 - `factory-worker` — Worker de ejecución y protocolo tool-loop.
 - `factory-verifier` — Verificador determinista.
-- `factory-reviewer` — Reviewer determinista.
+- `factory-reviewer` — Proceso determinista de revisión final-diff (no implementa `codex-login`/`codex-status` ni elige provider/modelo; el rol `reviewer` model-backed se orquesta como sesiones Core con bundles congelados).
 - `factory-supervisor` — Supervisor sandbox de workspaces.
 - `factory-runtime-broker` — Engine/broker de runtime y Podman anidado.
 - `factory-compose-init` — Inicialización de Compose/secretos/identidades.
@@ -66,6 +66,7 @@ reviewer, estado Tailscale y uplink.
 `agent_runtime/provider.rs`, `agent_runtime/review_fleet.rs`,
 `agent_runtime/routing.rs`, `agent_runtime/supervisor.rs`,
 `agent_assets.rs`, `agent_handoff.rs`, `agent_roles.rs`, `agentic.rs`,
+`office_api.rs` (contrato DTO de Office exportado a `office/src/generated/officeApi.ts` por ts-rs),
 `output_contracts.rs`, `model_gateway.rs`, `model_output.rs`,
 `model_routing.rs`, `worker_protocol.rs`, `review_roles.rs`,
 `reviewer_identity.rs`, `review.rs`, `quality.rs`, `skill_registry.rs`,
@@ -125,7 +126,7 @@ Submódulos `issues/`: `mod.rs`, `delivery.rs`, `delivery_tests.rs`.
 `model_calls.rs`, `participants.rs`, `planning.rs`, `portable_config.rs`,
 `project_configs.rs`, `projects.rs`, `provider_extra_usage.rs`,
 `provider_sessions.rs`, `provider_settings.rs`, `quality.rs`,
-`runtime_settings.rs`, `stage_telemetry.rs`, `subscription_admissions.rs`,
+`stage_telemetry.rs`, `subscription_admissions.rs`,
 `tests.rs`, `tool_gateway.rs`, `upgrade_subscription_turn_cost.rs`,
 `wave0_contracts.rs`, `wave12_fixture.rs`, `workers.rs`, `workflow.rs`,
 `acceptance_oracle.rs`.
@@ -215,10 +216,15 @@ Submódulos `issues/`: `mod.rs`, `delivery.rs`, `delivery_tests.rs`.
 - **Skills code-owned** (`agents/skills`): `factory-core-protocol`,
   `factory-self-maintenance`, `factory-repo-operations`, `role/<rol>/SKILL.md`
   y `role/reviewer/{base,functional,architecture,code-quality,security,testing,operability}/SKILL.md`.
-- **Migraciones relevantes del cutover**: `0123_agent_execution_topology.sql`,
-  `0124_skill_registry.sql`, `0125_agent_reviewer_override_thinking.sql`,
-  `0126_quality_gate_canonical_receipts.sql` (más las migraciones históricas
-  `0001..0122`).
+- **Migraciones relevantes del cutover**: baseline pre-cutover
+  `0114_quality_oracle_enforcement.sql` (no existen archivos `0115`–`0122` en el
+  árbol), rango real `0001`–`0114` y `0123`–`0128`:
+  `0123_agent_execution_topology.sql`, `0124_skill_registry.sql`,
+  `0125_agent_reviewer_override_thinking.sql`,
+  `0126_quality_gate_canonical_receipts.sql`,
+  `0127_skill_registry_integrity.sql` (sin tablas nuevas) y
+  `0128_db_planning_integrity.sql` (integridad DB/planning, elimina
+  `factory_settings`). Ver la [migración del cutover](agent-execution-cutover-migration.md).
 - **Automatización**: `scripts/ci/audit-agent-execution-cutover.py`,
   `scripts/ci/audit-refactor-2.py`, `scripts/ci/*`, `scripts/e2e/**`,
   `scripts/compose-*.mjs`, `scripts/fixtures/**`, `xtask/src/**`,

@@ -30,7 +30,9 @@ import {
   type Project,
 } from "../coreApi";
 import { shortId } from "../format";
+import { useCorePolling } from "../hooks/useCorePolling";
 import { type MessageKey, useI18n } from "../i18n";
+import { errorMessage } from "../lib/errors";
 import {
   projectDisplayName,
   readWorkspaceSelection,
@@ -39,14 +41,6 @@ import {
 } from "../workspace";
 import { HomeThread } from "./HomeThread";
 import { IntakeStateBadge, isTerminalIntakeState } from "./RequestState";
-
-function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError
-    ? cause.message
-    : cause instanceof Error
-      ? cause.message
-      : fallback;
-}
 
 function endpointUnavailable(cause: unknown): boolean {
   return (
@@ -220,35 +214,43 @@ export function Home() {
     }
   }, [t]);
 
-  const loadOverview = useCallback(async () => {
-    try {
-      const next = await coreApi.getOverview();
-      setOverview(next);
-      setOverviewError(null);
-    } catch (cause) {
-      setOverviewError(errorMessage(cause, t("home.status.error")));
-    }
-  }, [t]);
-
-  const loadRecent = useCallback(async () => {
-    const generation = ++recentGeneration.current;
-    try {
-      const next = await coreApi.listIntakeRequests({ limit: 8 });
-      if (recentGeneration.current !== generation) return;
-      setRecentRequests(next);
-      setRecentError(null);
-      setRecentUnavailable(false);
-    } catch (cause) {
-      if (recentGeneration.current !== generation) return;
-      if (endpointUnavailable(cause)) {
-        setRecentUnavailable(true);
-        setRecentRequests(null);
-        setRecentError(null);
-      } else {
-        setRecentError(errorMessage(cause, t("home.recent.error")));
+  const loadOverview = useCallback(
+    async (poll = false) => {
+      try {
+        const next = await coreApi.getOverview();
+        setOverview(next);
+        setOverviewError(null);
+      } catch (cause) {
+        setOverviewError(errorMessage(cause, t("home.status.error")));
+        if (poll) throw cause;
       }
-    }
-  }, [t]);
+    },
+    [t],
+  );
+
+  const loadRecent = useCallback(
+    async (poll = false) => {
+      const generation = ++recentGeneration.current;
+      try {
+        const next = await coreApi.listIntakeRequests({ limit: 8 });
+        if (recentGeneration.current !== generation) return;
+        setRecentRequests(next);
+        setRecentError(null);
+        setRecentUnavailable(false);
+      } catch (cause) {
+        if (recentGeneration.current !== generation) return;
+        if (endpointUnavailable(cause)) {
+          setRecentUnavailable(true);
+          setRecentRequests(null);
+          setRecentError(null);
+        } else {
+          setRecentError(errorMessage(cause, t("home.recent.error")));
+          if (poll) throw cause;
+        }
+      }
+    },
+    [t],
+  );
 
   const threadSummary = useMemo(
     () => latestConversation(recentRequests),
@@ -262,47 +264,39 @@ export function Home() {
       setThread(null);
       setThreadError(null);
       setThreadLoading(false);
-      return () => {
-        if (threadGeneration.current === generation) {
-          threadGeneration.current += 1;
-        }
-      };
+    } else {
+      setThread(null);
+      setThreadError(null);
+      setThreadLoading(true);
     }
-    setThread(null);
-    setThreadError(null);
-    setThreadLoading(true);
-
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const refresh = async () => {
-      try {
-        const next = await coreApi.getIntakeRequest(threadId);
-        if (!active || threadGeneration.current !== generation) return;
-        setThread(next);
-        setThreadError(null);
-      } catch (cause) {
-        if (!active || threadGeneration.current !== generation) return;
-        setThreadError(errorMessage(cause, t("home.thread.error")));
-      } finally {
-        if (active && threadGeneration.current === generation) {
-          setThreadLoading(false);
-          // Schedule the next poll only after this one settles. This prevents
-          // overlapping requests from resolving out of order and replacing a
-          // fresher Core projection with an older response.
-          timer = setTimeout(() => void refresh(), 8000);
-        }
-      }
-    };
-    void refresh();
-
     return () => {
-      active = false;
-      if (timer !== undefined) clearTimeout(timer);
       if (threadGeneration.current === generation) {
         threadGeneration.current += 1;
       }
     };
-  }, [threadId, t]);
+  }, [threadId]);
+
+  useCorePolling(
+    async () => {
+      if (threadId === null) return;
+      const generation = threadGeneration.current;
+      try {
+        const next = await coreApi.getIntakeRequest(threadId);
+        if (threadGeneration.current !== generation) return;
+        setThread(next);
+        setThreadError(null);
+      } catch (cause) {
+        if (threadGeneration.current !== generation) return;
+        setThreadError(errorMessage(cause, t("home.thread.error")));
+        throw cause;
+      } finally {
+        if (threadGeneration.current === generation) {
+          setThreadLoading(false);
+        }
+      }
+    },
+    { intervalMs: 8000, enabled: threadId !== null, resetKey: threadId ?? "" },
+  );
 
   useEffect(() => {
     void loadProjects();
@@ -330,17 +324,8 @@ export function Home() {
     }
   }, [profileId, profiles]);
 
-  useEffect(() => {
-    void loadOverview();
-    const timer = setInterval(() => void loadOverview(), 5000);
-    return () => clearInterval(timer);
-  }, [loadOverview]);
-
-  useEffect(() => {
-    void loadRecent();
-    const timer = setInterval(() => void loadRecent(), 8000);
-    return () => clearInterval(timer);
-  }, [loadRecent]);
+  useCorePolling(() => loadOverview(true), { intervalMs: 5000 });
+  useCorePolling(() => loadRecent(true), { intervalMs: 8000 });
 
   const selectedProfile = profiles?.find((profile) => profile.id === profileId);
   const autopilotSelected = profileRunsAutopilot(selectedProfile);

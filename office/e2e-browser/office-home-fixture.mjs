@@ -1,10 +1,11 @@
 // Fixture-only visual capture for Home and Execution Profiles.
 //
 // This harness never contacts Core and never performs provider inference.
-// It starts the Vite Office dev server and answers every /core-api request
-// from deterministic local fixtures so Chromium can render the real Office
-// components at desktop and narrow viewports. The injected banner makes the
-// fixture status explicit in every screenshot.
+// It starts the Vite Office dev server and answers only the explicitly listed
+// visual-contract /core-api endpoints from deterministic local fixtures so
+// Chromium can render the real Office components at desktop and narrow
+// viewports. The injected banner makes the fixture status explicit in every
+// screenshot; unlisted requests are never masked.
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -439,16 +440,25 @@ async function layoutReport(page) {
   });
 }
 
+async function waitForLayout(page) {
+  await page.evaluate(async () => {
+    await document.fonts?.ready;
+    await new Promise((resolvePromise) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolvePromise));
+    });
+  });
+}
+
 async function recordLayout(page, name, width) {
   await page.setViewportSize({ width, height: 1100 });
-  await page.waitForTimeout(250);
+  await waitForLayout(page);
   const report = await layoutReport(page);
   layoutChecks.push({ name, ...report });
 }
 
 async function capture(page, path, width, height, name) {
   await page.setViewportSize({ width, height });
-  await page.waitForTimeout(250);
+  await waitForLayout(page);
   const report = await layoutReport(page);
   layoutChecks.push({ name, ...report });
   await page.screenshot({ path, fullPage: true });
@@ -502,7 +512,18 @@ try {
     localStorage.setItem("factory-office-theme", "light");
     localStorage.setItem("factory-office-density", "comfortable");
   });
-  await context.route("**/core-api/**", mockCore);
+  // Fixture scope: only the visual-contract read endpoints below are mocked.
+  // Any other Core request must reach a real server and fail loudly instead of
+  // being silently absorbed by a blanket /core-api/** handler.
+  const fixturePatterns = [
+    /^\/core-api\/(setup\/status|auth\/session|health|projects|execution-profiles|intake\/requests(?:\/fixture-request)?|campaigns\/campaign-1|actions|lead\/requests|provider\/sessions|office\/overview|settings\/providers)$/,
+    /^\/core-api\/projects\/project-office-home\/execution-profile$/,
+    /^\/core-api\/settings\/providers\/opencode-go\/(models|audit)$/,
+  ];
+  await context.route(
+    (url) => fixturePatterns.some((pattern) => pattern.test(url.pathname)),
+    mockCore,
+  );
   const page = await context.newPage();
 
   await page.goto(`${baseUrl}/#/`);

@@ -16,6 +16,7 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { LanguageSwitcher, type MessageKey, useI18n } from "../i18n";
+import { safeStorageGetItem, safeStorageSetItem } from "../lib/storage";
 import {
   isNavItemActive,
   NAV_GROUPS,
@@ -101,7 +102,7 @@ export function AppShell({
   const menuRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const [collapsed, setCollapsed] = useState(
-    () => localStorage.getItem(SIDEBAR_KEY) === "collapsed",
+    () => safeStorageGetItem(SIDEBAR_KEY) === "collapsed",
   );
   const [mobileOpen, setMobileOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(isMobileViewport);
@@ -114,7 +115,7 @@ export function AppShell({
     (new URLSearchParams(search).get("view") ?? "floor") === "floor";
 
   useEffect(() => {
-    localStorage.setItem(SIDEBAR_KEY, collapsed ? "collapsed" : "expanded");
+    safeStorageSetItem(SIDEBAR_KEY, collapsed ? "collapsed" : "expanded");
   }, [collapsed]);
 
   useEffect(() => {

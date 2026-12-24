@@ -31,7 +31,7 @@ INSERT INTO execution_profile_revisions
    schema_version)
 VALUES
   ('revision-1','profile-1',1,'{}','profile-hash','owner',
-   '2026-01-01T00:00:00Z',1);
+   '2026-01-01T00:00:00Z',3);
 
 INSERT INTO execution_profile_defaults
   (scope,project_id,profile_id,actor,updated_at)

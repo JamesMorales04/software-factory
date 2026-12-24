@@ -33,7 +33,7 @@ export function AgentRuntimePolicy({
 }: {
   policy: AgentSchedulerPolicyDto;
 }) {
-  const { t } = useI18n();
+  const { t, locale, formatNumber } = useI18n();
   return (
     <Panel>
       <div className="section-heading">
@@ -59,7 +59,7 @@ export function AgentRuntimePolicy({
         />
         <LimitRow
           label={t("agentRuntime.policy.maxHandoffBytes")}
-          value={policy.maxHandoffBytes.toLocaleString()}
+          value={formatNumber(policy.maxHandoffBytes)}
           source={sourceFor(policy, "maxHandoffBytes")}
         />
         <LimitRow
@@ -109,7 +109,7 @@ export function AgentRuntimePolicy({
         </p>
         <p>
           {t("agentRuntime.policy.createdAt")}:{" "}
-          {formatTimestamp(policy.createdAt)}
+          {formatTimestamp(policy.createdAt, locale)}
         </p>
       </div>
       <details className="agent-runtime-details">

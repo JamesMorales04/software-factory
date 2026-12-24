@@ -1,9 +1,21 @@
 //! Durable export/import of the canonical portable configuration.
 //!
-//! Export round-trips the policy-only profiles, `agents.routes` (including
-//! reviewer specialization overrides) and the always-active supervisor policy.
-//! Import validates the whole document first and applies it in one transaction;
-//! it never imports work state or dynamic skills.
+//! Export round-trips the policy-only profiles, their global/project default
+//! bindings, `agents.routes` (including reviewer specialization overrides) and
+//! the always-active supervisor policy. Import validates the whole document
+//! first and applies it in one transaction; it never imports work state or
+//! dynamic skills.
+//!
+//! Import semantics are explicit and convergent:
+//!
+//! - routes, the supervisor policy and present execution profiles are merged
+//!   as immutable revisions (unchanged content is a no-op);
+//! - absent execution profiles are archived, and profiles with the same name
+//!   are reactivated;
+//! - execution-profile defaults are replaced by the document's bindings, so an
+//!   absent/empty defaults section clears all defaults.
+//!
+//! Re-exporting after an import is therefore deterministic and idempotent.
 
 use chrono::Utc;
 use sqlx::row::Row;
@@ -15,14 +27,16 @@ use super::agent_roles::{
     load_role_definition, load_role_head, load_supervisor_policy, update_policy_head,
 };
 use super::execution_profiles::{
-    EXECUTION_PROFILE_SCHEMA_VERSION, decode_profile_content, insert_audit as insert_profile_audit,
+    EXECUTION_PROFILE_SCHEMA_VERSION, decode_profile_content, ensure_project,
+    insert_audit as insert_profile_audit,
 };
 use super::{Database, Error};
 use crate::agent_roles::{
     AgentFallbackPolicy, AgentRoleRoute, AgentThinking, ReviewerSpecialization, SEEDED_ROLES,
 };
 use crate::portable_config::{
-    AgentRouteConfig, AgentRoutesConfig, AgentsConfig, PortableConfig, ReviewerRouteConfig,
+    AgentRouteConfig, AgentRoutesConfig, AgentsConfig, ExecutionProfileDefaultsConfig,
+    PortableConfig, ReviewerRouteConfig,
 };
 
 impl Database {
@@ -76,12 +90,32 @@ impl Database {
             }
         }
         let supervisor_policy = Some(self.agent_supervisor_policy_view().await?.effective_policy);
-        let mut execution_profiles = self
-            .execution_profiles()
-            .await?
-            .into_iter()
-            .map(|record| record.content)
-            .collect::<Vec<_>>();
+        let records = self.execution_profiles().await?;
+        let mut defaults = ExecutionProfileDefaultsConfig::default();
+        let mut matched_defaults = 0usize;
+        let mut execution_profiles = Vec::with_capacity(records.len());
+        for record in &records {
+            if record.global_default {
+                defaults.global = Some(record.content.name.clone());
+                matched_defaults += 1;
+            }
+            for project_id in &record.project_defaults {
+                defaults
+                    .projects
+                    .insert(project_id.clone(), record.content.name.clone());
+                matched_defaults += 1;
+            }
+            execution_profiles.push(record.content.clone());
+        }
+        let (stored_defaults,): (i64,) =
+            sqlx::query_as::query_as("SELECT COUNT(*) FROM execution_profile_defaults")
+                .fetch_one(&self.pool)
+                .await?;
+        if usize::try_from(stored_defaults).unwrap_or(usize::MAX) != matched_defaults {
+            return Err(Error::Conflict(
+                "execution profile default references an archived or missing profile",
+            ));
+        }
         execution_profiles.sort_by(|left, right| {
             left.name.cmp(&right.name).then_with(|| {
                 left.compute_content_hash()
@@ -92,6 +126,7 @@ impl Database {
             agents: AgentsConfig { routes },
             supervisor_policy,
             execution_profiles,
+            execution_profile_defaults: defaults,
         };
         config.validate()?;
         Ok(config)
@@ -105,8 +140,25 @@ impl Database {
         config.validate()?;
         validate_actor(actor)?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let now = Utc::now().to_rfc3339();
+
+        // Validate every reviewer override against current provider,
+        // capability and reviewer-route facts inside this transaction before
+        // persisting any revision.
+        if let Some(reviewer) = &config.agents.routes.reviewer {
+            let cache = self.provider_model_cache();
+            for route in reviewer.specialization_overrides.values() {
+                super::agent_roles::validate_reviewer_route_override_in_tx(
+                    &mut transaction,
+                    &cache,
+                    &route.provider,
+                    &route.model,
+                    route.thinking,
+                )
+                .await?;
+            }
+        }
 
         let current_routes = load_current_role_routes(&mut transaction).await?;
         for role in SEEDED_ROLES {
@@ -301,7 +353,7 @@ impl Database {
         }
 
         let rows = sqlx::query::query(
-            "SELECT p.id,p.current_revision,r.content_json,r.content_hash,r.schema_version
+            "SELECT p.id,p.current_revision,p.archived,r.content_json,r.content_hash,r.schema_version
              FROM execution_profiles p
              JOIN execution_profile_revisions r
                ON r.profile_id=p.id AND r.revision=p.current_revision",
@@ -313,6 +365,7 @@ impl Database {
             let id: String = row.try_get("id")?;
             let revision = u32::try_from(row.try_get::<i64, _>("current_revision")?)
                 .map_err(|_| Error::Conflict("stored execution profile revision is invalid"))?;
+            let archived = row.try_get::<i64, _>("archived")? != 0;
             let content_json: String = row.try_get("content_json")?;
             let content_hash: String = row.try_get("content_hash")?;
             let schema_version =
@@ -320,15 +373,51 @@ impl Database {
                     Error::Conflict("stored execution profile schema version is invalid")
                 })?;
             let content = decode_profile_content(schema_version, &content_json)?;
-            existing_profiles.insert(content.name.clone(), (id, revision, content_hash));
+            if existing_profiles
+                .insert(content.name.clone(), (id, revision, content_hash, archived))
+                .is_some()
+            {
+                return Err(Error::Conflict(
+                    "duplicate execution profile name in the database",
+                ));
+            }
         }
+        let desired_names: std::collections::BTreeSet<&str> = config
+            .execution_profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        let mut profile_ids: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
         for profile in &config.execution_profiles {
             let hash = profile.validate_and_hash()?;
             let content_json =
                 serde_json::to_string(profile).map_err(|_| Error::Invalid("profile encoding"))?;
             match existing_profiles.get(&profile.name) {
-                Some((id, revision, existing_hash)) => {
+                Some((id, revision, existing_hash, archived)) => {
                     if existing_hash == &hash {
+                        profile_ids.insert(profile.name.clone(), id.clone());
+                        if *archived {
+                            sqlx::query::query(
+                                "UPDATE execution_profiles
+                                 SET archived=0, updated_at=?1
+                                 WHERE id=?2",
+                            )
+                            .bind(&now)
+                            .bind(id)
+                            .execute(&mut *transaction)
+                            .await?;
+                            insert_profile_audit(
+                                &mut transaction,
+                                id,
+                                Some(*revision),
+                                "reactivated",
+                                actor,
+                                &format!("content_hash={hash}"),
+                                &now,
+                            )
+                            .await?;
+                        }
                         continue;
                     }
                     let next = revision
@@ -352,7 +441,7 @@ impl Database {
                     .await?;
                     sqlx::query::query(
                         "UPDATE execution_profiles
-                         SET current_revision=?1, content_hash=?2, updated_at=?3
+                         SET current_revision=?1, content_hash=?2, archived=0, updated_at=?3
                          WHERE id=?4",
                     )
                     .bind(i64::from(next))
@@ -371,14 +460,15 @@ impl Database {
                         &now,
                     )
                     .await?;
+                    profile_ids.insert(profile.name.clone(), id.clone());
                 }
                 None => {
                     let id = Uuid::new_v4().to_string();
                     let revision_id = Uuid::new_v4().to_string();
                     sqlx::query::query(
                         "INSERT INTO execution_profiles
-                         (id,current_revision,content_hash,created_at,updated_at)
-                         VALUES (?1,1,?2,?3,?3)",
+                         (id,current_revision,content_hash,created_at,updated_at,archived)
+                         VALUES (?1,1,?2,?3,?3,0)",
                     )
                     .bind(&id)
                     .bind(&hash)
@@ -409,8 +499,69 @@ impl Database {
                         &now,
                     )
                     .await?;
+                    profile_ids.insert(profile.name.clone(), id);
                 }
             }
+        }
+        for (name, (id, revision, content_hash, archived)) in &existing_profiles {
+            if !archived && !desired_names.contains(name.as_str()) {
+                sqlx::query::query(
+                    "UPDATE execution_profiles
+                     SET archived=1, updated_at=?1
+                     WHERE id=?2",
+                )
+                .bind(&now)
+                .bind(id)
+                .execute(&mut *transaction)
+                .await?;
+                insert_profile_audit(
+                    &mut transaction,
+                    id,
+                    Some(*revision),
+                    "archived",
+                    actor,
+                    &format!("absent from portable config; content_hash={content_hash}"),
+                    &now,
+                )
+                .await?;
+            }
+        }
+
+        // Defaults are replaced by the document's bindings.
+        sqlx::query::query("DELETE FROM execution_profile_defaults")
+            .execute(&mut *transaction)
+            .await?;
+        if let Some(global) = &config.execution_profile_defaults.global {
+            let profile_id = profile_ids
+                .get(global)
+                .ok_or(Error::Conflict("global default profile is missing"))?;
+            sqlx::query::query(
+                "INSERT INTO execution_profile_defaults
+                 (scope,project_id,profile_id,actor,updated_at)
+                 VALUES ('global',NULL,?1,?2,?3)",
+            )
+            .bind(profile_id)
+            .bind(actor)
+            .bind(&now)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        for (project_id, profile_name) in &config.execution_profile_defaults.projects {
+            let profile_id = profile_ids
+                .get(profile_name)
+                .ok_or(Error::Conflict("project default profile is missing"))?;
+            ensure_project(&mut transaction, project_id).await?;
+            sqlx::query::query(
+                "INSERT INTO execution_profile_defaults
+                 (scope,project_id,profile_id,actor,updated_at)
+                 VALUES ('project',?1,?2,?3,?4)",
+            )
+            .bind(project_id)
+            .bind(profile_id)
+            .bind(actor)
+            .bind(&now)
+            .execute(&mut *transaction)
+            .await?;
         }
         transaction.commit().await?;
         Ok(())
@@ -460,19 +611,108 @@ fn validate_actor(actor: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution_policy::{OperationLimits, ProgressPolicy};
+    use crate::execution_profile::{
+        AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileContent, ReviewPolicy,
+    };
+    use std::num::NonZeroU32;
     use uuid::Uuid;
 
-    #[tokio::test]
-    async fn import_and_export_roundtrip_the_canonical_config() {
-        let path =
-            std::env::temp_dir().join(format!("factory-portable-config-{}.sqlite", Uuid::new_v4()));
-        let db = Database::open(&path).await.unwrap();
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "factory-portable-config-{label}-{}",
+                Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> std::path::PathBuf {
+            self.0.join("factory.sqlite")
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn profile(name: &str) -> ExecutionProfileContent {
+        ExecutionProfileContent {
+            name: name.into(),
+            description: "portable config test profile".into(),
+            category: ExecutionProfileCategory::Balanced,
+            operations: OperationLimits {
+                model_request_timeout_secs: NonZeroU32::new(300).unwrap(),
+                tool_call_timeout_secs: NonZeroU32::new(600).unwrap(),
+                max_request_bytes: NonZeroU32::new(2 * 1024 * 1024).unwrap(),
+                max_response_bytes: NonZeroU32::new(2 * 1024 * 1024).unwrap(),
+                max_generation_tokens: NonZeroU32::new(8_192).unwrap(),
+                max_in_flight_operations: NonZeroU32::new(4).unwrap(),
+            },
+            progress: ProgressPolicy {
+                diagnose_after_stagnant_checkpoints: NonZeroU32::new(2).unwrap(),
+                escalate_after_unsuccessful_replans: NonZeroU32::new(1).unwrap(),
+                observation_timeout_secs: NonZeroU32::new(300).unwrap(),
+                autonomy: Default::default(),
+            },
+            auto_start: AutoStartPolicy {
+                enabled: false,
+                risk_classes: Vec::new(),
+            },
+            review_policy: ReviewPolicy::default(),
+        }
+    }
+
+    fn example_config() -> PortableConfig {
         let raw = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../factory.example.json"
         ))
         .unwrap();
-        let config = PortableConfig::import_json(&raw).unwrap();
+        PortableConfig::import_json(&raw).unwrap()
+    }
+
+    async fn seeded_db(dir: &TempDir) -> Database {
+        let db = Database::open(&dir.path()).await.unwrap();
+        for (role, provider, model) in [
+            ("lead", "opencode-go", "deepseek-v4.1-flash"),
+            ("implementer", "opencode-go", "deepseek-v4.1-flash"),
+            ("reviewer", "codex", "gpt-6-luna"),
+        ] {
+            db.seed_agent_role_route_fixture(role, provider, model)
+                .await
+                .unwrap();
+        }
+        db
+    }
+
+    fn base_config_with_profile(
+        name: &str,
+        global: Option<&str>,
+        project: Option<&str>,
+    ) -> PortableConfig {
+        let mut config = example_config();
+        config.execution_profiles = vec![profile(name)];
+        config.execution_profile_defaults = ExecutionProfileDefaultsConfig {
+            global: global.map(str::to_owned),
+            projects: project
+                .map(|project_id| {
+                    [(project_id.to_owned(), name.to_owned())]
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        config
+    }
+
+    #[tokio::test]
+    async fn import_and_export_roundtrip_the_canonical_config() {
+        let dir = TempDir::new("roundtrip");
+        let db = seeded_db(&dir).await;
+        let config = example_config();
         db.import_portable_config(&config, "owner").await.unwrap();
         let exported = db.export_portable_config().await.unwrap();
         assert_eq!(exported, config);
@@ -500,6 +740,126 @@ mod tests {
         );
         assert!(exported.execution_profiles[0].name == "Balanced");
         db.close().await;
-        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn import_replaces_absent_profiles_and_defaults_and_converges() {
+        let dir = TempDir::new("dirty");
+        let db = seeded_db(&dir).await;
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO projects(id,repository,base_commit,created_at,identity)
+             VALUES ('project-1','/fixture','base',?1,'')",
+        )
+        .bind(&now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let keep = db
+            .create_execution_profile(&profile("Keep"), "owner")
+            .await
+            .unwrap();
+        let drop = db
+            .create_execution_profile(&profile("Drop"), "owner")
+            .await
+            .unwrap();
+        db.set_execution_profile_default(&drop.id, None, "owner")
+            .await
+            .unwrap();
+        db.set_execution_profile_default(&keep.id, Some("project-1"), "owner")
+            .await
+            .unwrap();
+
+        let config = base_config_with_profile("Imported", Some("Imported"), Some("project-1"));
+        db.import_portable_config(&config, "owner").await.unwrap();
+        let exported = db.export_portable_config().await.unwrap();
+        assert_eq!(exported, config);
+        let archived: Vec<(i64, i64)> = sqlx::query_as::query_as(
+            "SELECT current_revision,archived FROM execution_profiles p
+             JOIN execution_profile_revisions r ON r.profile_id=p.id AND r.revision=p.current_revision
+             WHERE r.content_json LIKE '%\"name\":\"Keep\"%'
+                OR r.content_json LIKE '%\"name\":\"Drop\"%'
+             ORDER BY archived",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(archived.len(), 2);
+        assert!(archived.iter().all(|(_, archived)| *archived == 1));
+        let revision_count: (i64,) =
+            sqlx::query_as::query_as("SELECT COUNT(*) FROM execution_profile_revisions")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+
+        db.import_portable_config(&config, "owner").await.unwrap();
+        let revision_count_after: (i64,) =
+            sqlx::query_as::query_as("SELECT COUNT(*) FROM execution_profile_revisions")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(revision_count_after, revision_count);
+        assert_eq!(db.export_portable_config().await.unwrap(), config);
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn import_rejects_invalid_reviewer_override_before_mutating_state() {
+        let dir = TempDir::new("invalid-override");
+        let db = seeded_db(&dir).await;
+        let mut config = base_config_with_profile("Imported", None, None);
+        config
+            .agents
+            .routes
+            .reviewer
+            .as_mut()
+            .unwrap()
+            .specialization_overrides
+            .insert(
+                ReviewerSpecialization::Security,
+                AgentRouteConfig {
+                    provider: "codex".into(),
+                    model: "gpt-6-luna".into(),
+                    thinking: crate::agent_roles::AgentThinking::High,
+                },
+            );
+        // Disable the provider while keeping the stored capability declaration.
+        let settings = db.provider_settings("codex").await.unwrap();
+        db.save_provider_settings(
+            &super::super::ProviderSettingsWrite {
+                provider: settings.provider.clone(),
+                kind: settings.kind.clone(),
+                model: settings.model.clone(),
+                base_url: settings.base_url.clone(),
+                auth_mode: settings.auth_mode.clone(),
+                credential_ciphertext: settings.credential_ciphertext.clone(),
+                credential_nonce: settings.credential_nonce.clone(),
+                credential_fingerprint: settings.credential_fingerprint.clone(),
+                enabled: false,
+                is_default: settings.is_default,
+                max_turns: settings.max_turns,
+                max_input_tokens: settings.max_input_tokens,
+                max_output_tokens: settings.max_output_tokens,
+                max_cost_micros: settings.max_cost_micros,
+                input_micros_per_million: settings.input_micros_per_million,
+                output_micros_per_million: settings.output_micros_per_million,
+            },
+            "test-owner",
+        )
+        .await
+        .unwrap();
+        let error = db
+            .import_portable_config(&config, "owner")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::AgentRole(crate::agent_roles::AgentRoleError::ProviderDisabled(_))
+            ),
+            "{error:?}"
+        );
+        assert!(db.execution_profiles().await.unwrap().is_empty());
+        db.close().await;
     }
 }

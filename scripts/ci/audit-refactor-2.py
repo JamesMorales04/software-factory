@@ -137,9 +137,12 @@ def _glob_match(path: str, glob: str) -> bool:
     return fnmatch(path, glob)
 
 
-# Narrow, explicitly reasoned exclusions. Historical/normative documentation,
-# SQL migrations and the generated sqlx offline cache are the only broad paths;
-# code exclusions are single-file + kind/line-pattern narrow and reported.
+# Narrow, explicitly reasoned exclusions. Only the historical evidence archive,
+# SQL migrations and the generated sqlx offline cache are broad paths;
+# documentation exclusions name the exact normative/superseded contracts and
+# historical implementation records that legitimately define the retired
+# vocabulary. Code exclusions are single-file + kind/line-pattern narrow and
+# reported.
 EXCLUSIONS: list[ExclusionRule] = [
     ExclusionRule(
         "docs/evidence/**",
@@ -147,36 +150,69 @@ EXCLUSIONS: list[ExclusionRule] = [
         None,
         "historical evidence archive (provenance; not active vocabulary)",
     ),
-    ExclusionRule(
-        "docs/implementation/**",
-        None,
-        None,
-        "implementation plan/report documents the removed toggle, route and prompts",
-    ),
-    ExclusionRule(
-        "docs/contracts/**",
-        None,
-        None,
-        "normative contracts define the removed vocabulary and its absence",
-    ),
-    ExclusionRule(
-        "docs/architecture/decisions/**",
-        None,
-        None,
-        "ADR records document the superseded vocabulary and cutover decision",
-    ),
+    *[
+        ExclusionRule(
+            path,
+            None,
+            None,
+            "normative/superseded contract defines the removed vocabulary and its absence",
+        )
+        for path in (
+            "docs/contracts/agent-roles.md",
+            "docs/contracts/semantic-review-s4c.md",
+        )
+    ],
+    *[
+        ExclusionRule(
+            path,
+            None,
+            None,
+            "historical implementation report/plan documents the removed toggle, route and prompts",
+        )
+        for path in (
+            "docs/implementation/agent-execution-cutover-verification-report.md",
+            "docs/implementation/agent-roles-s5-reviewers.md",
+            "docs/implementation/next-refactor-plan.md",
+            "docs/implementation/office-execution-policy-v2-contract-2026-10-28.md",
+            "docs/implementation/refactor-2-ownership.md",
+            "docs/implementation/refactor-2-verification-report.md",
+        )
+    ],
+    *[
+        ExclusionRule(
+            path,
+            None,
+            None,
+            "ADR decision/amendment record documents the superseded vocabulary and cutover decision",
+        )
+        for path in (
+            "docs/architecture/decisions/ADR-0033-provider-agnostic-review-and-bounded-autonomy.md",
+            "docs/architecture/decisions/ADR-0037-agent-topology-context-and-composition.md",
+            "docs/architecture/decisions/ADR-0039-quality-first-planning-and-stack-selection.md",
+            "docs/architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md",
+            "docs/architecture/decisions/ADR-0051-agent-execution-cutover.md",
+            "docs/architecture/decisions/README.md",
+        )
+    ],
     ExclusionRule(
         "docs/architecture/MASTER.md",
         None,
         None,
         "architecture status records the removed vocabulary in the target",
     ),
-    ExclusionRule(
-        "docs/product/**",
-        None,
-        None,
-        "product/parity documentation records the cutover target vocabulary",
-    ),
+    *[
+        ExclusionRule(
+            path,
+            None,
+            None,
+            "product/parity documentation records the cutover target vocabulary and absence",
+        )
+        for path in (
+            "docs/product/capabilities.yaml",
+            "docs/product/office-parity.json",
+            "docs/product/office-ux-wave2-uat-2026-10-28.md",
+        )
+    ],
     ExclusionRule(
         "docs/README.md",
         None,
@@ -212,6 +248,12 @@ EXCLUSIONS: list[ExclusionRule] = [
         frozenset({"legacy_reviewer_role_active"}),
         None,
         "cutover audit scanner pattern definitions for the retired reviewer role",
+    ),
+    ExclusionRule(
+        "native/src/db/tests.rs",
+        None,
+        None,
+        "migration unit tests: 0123/0126/0128 upgrade fixtures and assertions that legacy roles disappear",
     ),
     ExclusionRule(
         "native/tests/refactor_2_gate_quality.rs",

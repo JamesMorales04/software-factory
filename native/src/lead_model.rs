@@ -183,33 +183,9 @@ fn assessment_context(request: &AssessmentRequest<'_>) -> Result<serde_json::Val
     }))
 }
 
-fn fail_closed_check(
-    kind: crate::lead::CheckKind,
-    existing: &std::collections::BTreeSet<String>,
-) -> crate::lead::SpecCheck {
-    let base = format!("fail-closed-{}", format!("{kind:?}").to_ascii_lowercase());
-    let mut id = base.clone();
-    let mut suffix = 1_u32;
-    while existing.contains(&id) {
-        id = format!("{base}-{suffix}");
-        suffix += 1;
-    }
-    let negative = kind == crate::lead::CheckKind::Negative;
-    crate::lead::SpecCheck {
-        id,
-        kind,
-        description: "Fail-closed placeholder: the canonical triage action does not supply executable checks; Core must derive commands from the frozen environment before execution.".into(),
-        command: vec!["false".into()],
-        expect_exit: if negative { 1 } else { 0 },
-        timeout_secs: 60,
-        environment_plan_id: None,
-        environment_spec_sha256: None,
-    }
-}
-
 fn triage_checks(
     request: &AssessmentRequest<'_>,
-) -> (Vec<crate::lead::SpecCheck>, Vec<crate::lead::SpecCheck>) {
+) -> Result<(Vec<crate::lead::SpecCheck>, Vec<crate::lead::SpecCheck>), LeadError> {
     let mut acceptance = Vec::new();
     let mut negative = Vec::new();
     for check in &request.action_spec.checks {
@@ -219,29 +195,26 @@ fn triage_checks(
             acceptance.push(check.clone());
         }
     }
-    let mut present: std::collections::BTreeSet<crate::lead::CheckKind> = acceptance
+    let present: std::collections::BTreeSet<crate::lead::CheckKind> = acceptance
         .iter()
         .chain(negative.iter())
         .map(|check| check.kind)
         .collect();
-    let mut ids: std::collections::BTreeSet<String> = acceptance
+    let missing = request
+        .project
+        .quality_profile
+        .required_check_kinds()
         .iter()
-        .chain(negative.iter())
-        .map(|check| check.id.clone())
-        .collect();
-    for kind in request.project.quality_profile.required_check_kinds() {
-        if !present.contains(kind) {
-            let check = fail_closed_check(*kind, &ids);
-            ids.insert(check.id.clone());
-            present.insert(*kind);
-            if *kind == crate::lead::CheckKind::Negative {
-                negative.push(check);
-            } else {
-                acceptance.push(check);
-            }
-        }
+        .filter(|kind| !present.contains(kind))
+        .map(|kind| format!("{kind:?}"))
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(LeadError::Assessment(format!(
+            "the triage assessment requires frozen environment commands for missing checks: {}; Core must derive executable checks from the frozen environment before freezing the plan",
+            missing.join(", ")
+        )));
     }
-    (acceptance, negative)
+    Ok((acceptance, negative))
 }
 
 fn assessment_from_triage(
@@ -319,7 +292,7 @@ fn assessment_from_triage(
     };
 
     let proposal = if intent == Intent::Change {
-        let (acceptance_criteria, negative_cases) = triage_checks(request);
+        let (acceptance_criteria, negative_cases) = triage_checks(request)?;
         let class =
             if model.request_kind == RequestKind::Repair
                 && request
@@ -880,16 +853,58 @@ mod tests {
             model: "deepseek-v4.1-flash".into(),
             allowed_paths: vec!["src".into()],
             excluded_paths: Vec::new(),
-            checks: vec![SpecCheck {
-                id: "format".into(),
-                kind: CheckKind::Format,
-                description: "format".into(),
-                command: vec!["cargo".into(), "fmt".into(), "--check".into()],
-                expect_exit: 0,
-                timeout_secs: 60,
-                environment_plan_id: None,
-                environment_spec_sha256: None,
-            }],
+            checks: vec![
+                SpecCheck {
+                    id: "build".into(),
+                    kind: CheckKind::Build,
+                    description: "build".into(),
+                    command: vec!["cargo".into(), "build".into()],
+                    expect_exit: 0,
+                    timeout_secs: 60,
+                    environment_plan_id: None,
+                    environment_spec_sha256: None,
+                },
+                SpecCheck {
+                    id: "format".into(),
+                    kind: CheckKind::Format,
+                    description: "format".into(),
+                    command: vec!["cargo".into(), "fmt".into(), "--check".into()],
+                    expect_exit: 0,
+                    timeout_secs: 60,
+                    environment_plan_id: None,
+                    environment_spec_sha256: None,
+                },
+                SpecCheck {
+                    id: "test".into(),
+                    kind: CheckKind::Test,
+                    description: "test".into(),
+                    command: vec!["cargo".into(), "test".into()],
+                    expect_exit: 0,
+                    timeout_secs: 60,
+                    environment_plan_id: None,
+                    environment_spec_sha256: None,
+                },
+                SpecCheck {
+                    id: "functional".into(),
+                    kind: CheckKind::Functional,
+                    description: "functional".into(),
+                    command: vec!["cargo".into(), "test".into(), "--functional".into()],
+                    expect_exit: 0,
+                    timeout_secs: 60,
+                    environment_plan_id: None,
+                    environment_spec_sha256: None,
+                },
+                SpecCheck {
+                    id: "negative".into(),
+                    kind: CheckKind::Negative,
+                    description: "negative".into(),
+                    command: vec!["cargo".into(), "test".into(), "--negative".into()],
+                    expect_exit: 1,
+                    timeout_secs: 60,
+                    environment_plan_id: None,
+                    environment_spec_sha256: None,
+                },
+            ],
             dependency_plan: None,
             dependencies_required: false,
             environment_plan_id: None,
@@ -1180,35 +1195,37 @@ mod tests {
             "the projection must keep at least one negative check"
         );
         assert_eq!(gateway.calls(), 1);
-        let captured = gateway.captured.lock().unwrap();
-        let captured = &captured[0];
-        assert_eq!(captured.purpose, "lead_assessment");
-        assert_eq!(captured.max_output_tokens, 0, "budget stays unlimited");
-        assert_eq!(
-            captured.execution_metadata.schema_id,
-            "factory.triage_decision.v1"
-        );
-        assert_eq!(
-            captured.execution_metadata.schema_sha256,
-            output_contracts::contract("triage", "assess")
-                .unwrap()
-                .schema_sha256
-        );
-        assert!(
-            !captured.execution_metadata.prompt_bundle_sha256.is_empty()
-                && !captured.execution_metadata.schema_sha256.is_empty()
-        );
-        assert!(
-            captured
-                .system_prompt
-                .contains("factory-asset: prompts/triage/actions/assess.md")
-        );
-        assert!(
-            !captured
-                .system_prompt
-                .contains(concat!("You are ", "the bounded Intelligent Lead"))
-        );
-        assert!(captured.user_prompt.contains("Core-frozen role action"));
+        {
+            let captured = gateway.captured.lock().unwrap();
+            let captured = &captured[0];
+            assert_eq!(captured.purpose, "lead_assessment");
+            assert_eq!(captured.max_output_tokens, 0, "budget stays unlimited");
+            assert_eq!(
+                captured.execution_metadata.schema_id,
+                "factory.triage_decision.v1"
+            );
+            assert_eq!(
+                captured.execution_metadata.schema_sha256,
+                output_contracts::contract("triage", "assess")
+                    .unwrap()
+                    .schema_sha256
+            );
+            assert!(
+                !captured.execution_metadata.prompt_bundle_sha256.is_empty()
+                    && !captured.execution_metadata.schema_sha256.is_empty()
+            );
+            assert!(
+                captured
+                    .system_prompt
+                    .contains("factory-asset: prompts/triage/actions/assess.md")
+            );
+            assert!(
+                !captured
+                    .system_prompt
+                    .contains(concat!("You are ", "the bounded Intelligent Lead"))
+            );
+            assert!(captured.user_prompt.contains("Core-frozen role action"));
+        }
         assert!(
             database
                 .model_calls_for_scope(&grant.id)
@@ -1291,6 +1308,34 @@ mod tests {
                 .system_prompt
                 .contains(concat!("You are ", "the bounded Intelligent Lead"))
         );
+    }
+
+    #[tokio::test]
+    async fn assess_rejects_missing_environment_commands_instead_of_fabricating_false() {
+        let (path, database) = temp_database().await;
+        let (project, action, mut spec, grant) = request_stub();
+        spec.checks.retain(|check| check.kind == CheckKind::Format);
+        let gateway = FakeAssessmentGateway::new(valid_triage_json());
+        let error = assess_with(
+            &gateway,
+            &database,
+            AssessmentRequest {
+                request_id: "request-1",
+                project: &project,
+                action: &action,
+                action_spec: &spec,
+                objective: "Implement the feature.",
+                grant: &grant,
+                now: chrono::Utc::now(),
+                greenfield: false,
+            },
+        )
+        .await
+        .expect_err("missing frozen environment checks must reject explicitly");
+        assert!(error.to_string().contains("missing checks"), "{error}");
+        assert_eq!(gateway.calls(), 1);
+        database.close().await;
+        let _ = std::fs::remove_file(path);
     }
 
     mod license_review {

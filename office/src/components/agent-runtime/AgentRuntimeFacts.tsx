@@ -81,7 +81,7 @@ export function AgentRuntimeFacts({
   roles: AgentRoleConfigView[];
   rolesError: string | null;
 }) {
-  const { t } = useI18n();
+  const { t, locale, formatNumber } = useI18n();
 
   return (
     <>
@@ -129,7 +129,7 @@ export function AgentRuntimeFacts({
             </div>
             <div>
               <dt>{t("agentRuntime.facts.maxOutputBytes")}</dt>
-              <dd>{facts.maxOutputBytes.toLocaleString()}</dd>
+              <dd>{formatNumber(facts.maxOutputBytes)}</dd>
             </div>
             <div>
               <dt>{t("agentRuntime.facts.runtimePolicyRevision")}</dt>
@@ -145,13 +145,13 @@ export function AgentRuntimeFacts({
             </div>
             <div>
               <dt>{t("agentRuntime.facts.createdAt")}</dt>
-              <dd>{formatTimestamp(facts.createdAt)}</dd>
+              <dd>{formatTimestamp(facts.createdAt, locale)}</dd>
             </div>
             <div>
               <dt>{t("agentRuntime.facts.preparedAt")}</dt>
               <dd>
                 {facts.preparedAt
-                  ? formatTimestamp(facts.preparedAt)
+                  ? formatTimestamp(facts.preparedAt, locale)
                   : t("agentRuntime.value.notRecorded")}
               </dd>
             </div>
@@ -234,7 +234,7 @@ export function AgentRuntimeFacts({
                           {shortId(session.sessionId)}
                         </code>
                         <span className="agent-runtime-note">
-                          {formatTimestamp(session.updatedAt)}
+                          {formatTimestamp(session.updatedAt, locale)}
                         </span>
                       </td>
                       <td data-label={t("agentRuntime.sessions.state")}>
@@ -403,7 +403,7 @@ export function AgentRuntimeFacts({
                       className="muted"
                       data-label={t("agentRuntime.leases.expires")}
                     >
-                      {formatTimestamp(lease.expiresAt)}
+                      {formatTimestamp(lease.expiresAt, locale)}
                     </td>
                   </tr>
                 ))}

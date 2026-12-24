@@ -389,15 +389,20 @@ describe("Home", () => {
       });
       expect(mocks.listIntakeRequests).toHaveBeenCalledTimes(1);
 
+      // The in-flight guard prevents a second overlapping poll.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(8000);
       });
-      expect(mocks.listIntakeRequests).toHaveBeenCalledTimes(2);
+      expect(mocks.listIntakeRequests).toHaveBeenCalledTimes(1);
 
       await act(async () => {
         staleResponse.resolve([summary]);
         await Promise.resolve();
       });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+      });
+      expect(mocks.listIntakeRequests).toHaveBeenCalledTimes(2);
       const recent = screen.getByTestId("home-recent");
       expect(within(recent).getByText("Newest request")).toBeDefined();
       expect(

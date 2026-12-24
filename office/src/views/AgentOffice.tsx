@@ -33,6 +33,7 @@ import {
   type Project,
 } from "../coreApi";
 import { shortId } from "../format";
+import { useCorePolling } from "../hooks/useCorePolling";
 import { useI18n } from "../i18n";
 
 const VIEW_IDS = ["floor", "table", "timeline"] as const;
@@ -192,25 +193,29 @@ export function AgentOffice() {
 
   useEffect(() => {
     alive.current = true;
-    async function refresh() {
-      try {
-        await load();
-      } catch (cause) {
-        if (!alive.current) return;
-        setError(
-          cause instanceof CoreApiError
-            ? cause.message
-            : t("agentOffice.error.load"),
-        );
-      }
-    }
-    void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
     return () => {
       alive.current = false;
-      clearInterval(timer);
     };
+  }, []);
+
+  const refreshOffice = useCallback(async () => {
+    try {
+      await load();
+    } catch (cause) {
+      if (!alive.current) return;
+      setError(
+        cause instanceof CoreApiError
+          ? cause.message
+          : t("agentOffice.error.load"),
+      );
+      throw cause;
+    }
   }, [load, t]);
+
+  useCorePolling(refreshOffice, {
+    intervalMs: 5000,
+    resetKey: `${participantId ?? ""}:${role}:${status}:${provider}:${campaignId}:${projectId}`,
+  });
 
   const allParticipants = page?.participants ?? [];
   const selectionPool = selectedExtra
@@ -280,7 +285,7 @@ export function AgentOffice() {
         title={t("common.errorTitle")}
         message={error}
         action={
-          <Button onClick={() => window.location.reload()}>
+          <Button onClick={() => void refreshOffice().catch(() => undefined)}>
             {t("common.retry")}
           </Button>
         }

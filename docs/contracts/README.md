@@ -18,8 +18,8 @@
 | Risk-tiered delivery | `delivery-policy.md` | WP0 / program | DeliveryPolicy, exact-head merge, R0/R1/R2/R3 eligibility, fresh checks, idempotency, incidents and manual revert |
 | Issue-linked delivery lifecycle | `issue-lifecycle.md` | WP0 / program | frozen issue links, six lifecycle states, PR comment, close-after-merge and partial-issue handling |
 | Intake follow-up and merged base lineage | `intake-follow-up.md` | WP0 / program | one child per terminal request, exact profile/policy continuity, no parent evidence reuse, and verified default-branch base advance |
-| Agent roles, handoffs and operation supervision | `agent-roles.md` | F1-S10 (cutover target) | canonical ten-role topology and actions, per-role identity/session/context/tool pack/route, `agents.routes`, supervisor→`operation_manager`, single reviewer with `COMBINED`/`INDEPENDENT` modes and specializations, always-active supervision, persistence, API/Office and cutover evidence |
-| Prompts, skills and structured outputs | `agent-prompts-skills-outputs.md` | cutover target | code-owned `agents/` assets and loader, composition order, frozen hashes, output registry/metadata, reviewer plan/floors/receipts, KnowledgeGap/SkillGap/Skill Registry and `factory-self-maintenance` |
+| Agent roles, handoffs and operation supervision | `agent-roles.md` | F1-S10 (implemented cutover) | canonical ten-role topology and actions, per-role identity/session/context/tool pack/route, `agents.routes`, `operation_manager`, single reviewer with `COMBINED`/`INDEPENDENT` modes and specializations, always-active supervision, persistence, API/Office and deterministic cutover evidence |
+| Prompts, skills and structured outputs | `agent-prompts-skills-outputs.md` | implemented cutover | code-owned `agents/` assets and loader, composition order, frozen hashes, output registry/metadata, reviewer plan/floors/receipts, KnowledgeGap/SkillGap/Skill Registry and `factory-self-maintenance` |
 
 The WP0 program contracts are interfaces for the
 [delivery and environment program](../implementation/delivery-environment-program.md)
@@ -33,10 +33,12 @@ is still pending. Capability and parity states remain the source of truth.
 
 The [agent roles contract](agent-roles.md) and the
 [prompts, skills and outputs contract](agent-prompts-skills-outputs.md) are
-**cutover-target** F1-S10 contracts (`CAP-069`, not implemented until package
-evidence exists). The pre-cutover implementation still exposes the migration-era
-routes and bounded Lead calls; these contracts do not describe pre-cutover
-behavior. [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md)
+the F1-S10 execution-cutover contracts (`CAP-069`). They are implemented in
+`rework/agent-execution-cutover` (migrations 0123–0128) with deterministic
+tests recorded in the [cutover verification report](../implementation/agent-execution-cutover-verification-report.md)
+and [Refactor 2 verification report](../implementation/refactor-2-verification-report.md);
+real Compose/Podman, browser/Playwright and independent acceptance remain
+`NOT_TESTED`/`BLOCKED`. [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md)
 and the [agent execution cutover contract](agent-execution-cutover.md) define
 the cutover.
 
@@ -57,4 +59,4 @@ Each completed contract must specify owner, version and stability level; input/o
 - [Multi-project registry, capabilities and browser capability (F1-S4-C)](multi-project-s4c.md) — Project-bound specs, capability matching, Factory-managed Playwright and cross-project rejection.
 - [Bounded autonomous Implementer recovery (F1-S4-C-03)](campaign-recovery-s4c03.md) — failure classes, fenced recovery Runs, explicit attempt budgets and immutable oracle evidence.
 - [Worker-managed browser test server (F1-S4-C-06)](browser-test-server-s4c06.md) — declarative startup, readiness, ownership, cleanup and evidence boundary.
-- [Semantic review (S4-D)](semantic-review-s4c.md) — Core-authorized model review, strict schema, findings and deterministic gate boundary.
+- [Semantic review (S4-D)](semantic-review-s4c.md) — **historical/superseded** pre-cutover contract (retired semantic-review role/route and legacy receipts path); retained for provenance only. The current reviewer design is [agent roles](agent-roles.md) / [execution cutover](agent-execution-cutover.md).

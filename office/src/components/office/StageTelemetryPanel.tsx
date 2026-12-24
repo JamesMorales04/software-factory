@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CoreApiError, coreApi } from "../../coreApi";
 import type { CampaignStageTelemetry } from "../../generated/stageTelemetry";
 import { useI18n } from "../../i18n";
+import { errorMessage } from "../../lib/errors";
 import { parseCampaignStageTelemetry } from "../../stageTelemetryValidation";
 import { Button } from "../ui/Button";
 import {
@@ -19,14 +20,6 @@ function errorStatus(cause: unknown): number | null {
     return typeof status === "number" ? status : null;
   }
   return null;
-}
-
-function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError
-    ? cause.message
-    : cause instanceof Error
-      ? cause.message
-      : fallback;
 }
 
 function isEmptyProjection(data: CampaignStageTelemetry): boolean {

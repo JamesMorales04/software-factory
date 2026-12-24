@@ -129,7 +129,12 @@ class AuditRefactor2Tests(unittest.TestCase):
     def test_excludes_historical_docs_migrations_and_reports_each_match(self) -> None:
         findings, excluded = self.audit(
             {
-                "docs/implementation/plan.md": "semantic_review_enabled\n",
+                "docs/implementation/refactor-2-verification-report.md": (
+                    "semantic_review_enabled\n"
+                ),
+                "docs/implementation/current-guidance.md": (
+                    "semantic_review_enabled\n"
+                ),
                 "migrations/0126_retire.sql": "DROP COLUMN semantic_review_enabled;\n",
                 ".sqlx/query-abc.json": '{"query":"UPDATE ... semantic_review_enabled"}\n',
                 "native/tests/refactor_2_gate_quality.rs": (
@@ -142,10 +147,19 @@ class AuditRefactor2Tests(unittest.TestCase):
                 ),
             }
         )
-        self.assertEqual(findings, [])
+        # Historical implementation docs are excluded explicitly; a non-historical
+        # implementation doc is still scanned and reported as a finding.
+        self.assertEqual(
+            [(match.path, match.kind) for match in findings],
+            [("docs/implementation/current-guidance.md", "semantic_review_toggle")],
+        )
         flat = [match for items in excluded.values() for match in items]
         self.assertGreaterEqual(len(flat), 4)
         reasons = set(excluded)
+        self.assertIn(
+            "historical implementation report/plan documents the removed toggle, route and prompts",
+            reasons,
+        )
         self.assertIn(
             "new R2 verification test asserts legacy symbols/routes/prompts are absent",
             reasons,

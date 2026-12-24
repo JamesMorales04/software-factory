@@ -6,7 +6,8 @@
 # named volumes and survives `podman compose down`.
 #
 # Supported Compose providers: podman-compose, or Docker Compose through an
-# enabled rootless Podman socket (podman.socket). See docs/operations/compose.md.
+# enabled rootless Podman socket (podman.socket). See
+# docs/operations/compose-deployment.md.
 
 name: software-factory
 
@@ -375,6 +376,7 @@ services:
       <<: *control-env
       FACTORY_SUPERVISOR_BIND: 0.0.0.0:8766
       FACTORY_SUPERVISOR_TOKEN_FILE: /config/supervisor.token
+      FACTORY_SUPERVISOR_WORKER_TOKEN_FILE: /config/supervisor-worker.token
       FACTORY_ATTEMPT_GRANT_KEY_FILE: /config/attempt-grant.key
       FACTORY_SUPERVISOR_CAPABILITY_KEY_FILE: /config/supervisor-capability.key
       FACTORY_SUPERVISOR_WORKSPACE_ROOT: /state/workspaces
@@ -416,7 +418,6 @@ services:
       - /tmp:rw,noexec,nosuid,size=512m
     volumes:
       - factory-provider-sessions:/provider-sessions
-      - factory-projects:/projects:ro
       - factory-config-worker:/config:ro
     environment:
       <<: *control-env
@@ -425,7 +426,7 @@ services:
       FACTORY_WORKER_REGISTRATION_KEY_FILE: /config/worker-registration.key
       FACTORY_WORKER_RECOVER_ON_START: "1"
       FACTORY_SUPERVISOR_URL: http://supervisor:8766
-      FACTORY_SUPERVISOR_TOKEN_FILE: /config/supervisor.token
+      FACTORY_SUPERVISOR_WORKER_TOKEN_FILE: /config/supervisor-worker.token
       FACTORY_WORKER_FIXTURE_IMAGE: docker.io/library/rust:1.90.0-bookworm
       FACTORY_PROVIDER_SANDBOX: container
       # Fixture execution is an explicit deterministic-test choice, not a

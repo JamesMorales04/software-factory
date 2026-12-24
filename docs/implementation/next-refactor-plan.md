@@ -2,10 +2,15 @@
 
 **Fecha:** 2026-12-23.
 **Base:** rama `rework/agent-execution-cutover`.
-**Estado:** Refactor 2 implementado e integrado en la rama (R2-1, R2-2, R2-3,
-R2-4, R2-5 y follow-ups R2-1b/R2-4b); evidencia determinista en
-[refactor-2-verification-report.md](refactor-2-verification-report.md). Las
-pruebas reales/Compose/browser siguen `NOT_TESTED`/`BLOCKED`.
+**Estado:** documento histórico de planificación de Refactor 2. Refactor 2 y el
+cutover de ejecución de agentes ya están implementados e integrados en la rama
+(R2-1, R2-2, R2-3, R2-4, R2-5, R2-1b/R2-4b y migraciones `0123`–`0128`);
+evidencia determinista en
+[refactor-2-verification-report.md](refactor-2-verification-report.md) y
+[agent-execution-cutover-verification-report.md](agent-execution-cutover-verification-report.md).
+Las pruebas reales/Compose/browser siguen `NOT_TESTED`/`BLOCKED`. Las secciones
+de "próximo refactor" se conservan como procedencia del plan, no como trabajo
+pendiente.
 **Criterio:** `REWORKED`/`TOUCHED` = archivo modificado en el cutover de ejecución de
 agentes (cambio de contrato, wiring, migración, fixtures o formato). `PENDING` =
 sin cambios en este cutover; no implica que sea legacy ni que esté roto.

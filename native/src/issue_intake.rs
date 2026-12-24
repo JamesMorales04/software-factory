@@ -706,12 +706,11 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
 
 /// Validate one issue-intake policy revision.
 ///
-/// The frozen 0033 columns still store the legacy attempt/session/turn/
-/// wall-clock metadata because SQLite cannot make NOT NULL columns nullable
-/// inside SQLx's implicit migration transaction. Those values are **not**
-/// frozen into the V2 execution delegation and never bound a Campaign; only the
-/// finite issue count, concurrency and financial batch allocation are admission
-/// inputs. A future Director-owned FK-safe migration may drop the legacy inputs.
+/// The legacy attempt/session/turn/wall-clock columns are nullable after
+/// migration 0128: V1 rows keep their historical values and V2 rows store NULL.
+/// Those values are **not** frozen into the V2 execution delegation and never
+/// bound a Campaign; only the finite issue count, concurrency and financial
+/// batch allocation are admission inputs.
 #[allow(clippy::too_many_arguments)]
 pub fn validate_policy_terms(
     profile: &ExecutionProfileContent,

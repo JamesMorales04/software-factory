@@ -438,7 +438,9 @@ that hide real failures.
   rejects incomplete plans/deficient modes (`REVIEW_PLAN_INCOMPLETE`,
   `REVIEW_MODE_INSUFFICIENT`).
 - `COMBINED` uses one session/principal/model and one combined receipt with
-  `independent=false`; it is rejected when the floor requires `INDEPENDENT`.
+  `reviewerMode: "COMBINED"`; Core/Gate derives independence from mode and
+  identities (no `independent` receipt field) and rejects it when the floor
+  requires `INDEPENDENT`.
 - `INDEPENDENT` uses a separate read-only identity, session and principal per
   required specialization; same provider/model is allowed; no implementer
   self-review.

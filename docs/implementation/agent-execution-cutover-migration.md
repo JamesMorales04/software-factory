@@ -1,7 +1,13 @@
-# Migración del cutover de ejecución de agentes (0123 y 0124)
+# Migración del cutover de ejecución de agentes (0123–0128)
 
-**Estado:** target documentado — 2026-12-23. **Implementación `PENDIENTE`** de
-SA-3 (0123) y SA-4 (0124); no se claim ejecución, migración probada ni aceptación.
+**Estado:** implementado en `rework/agent-execution-cutover` — 2026-12-24.
+Migraciones `0123`–`0128` aplicadas sobre la baseline pre-cutover `0114`
+(no existen archivos `0115`–`0122` en este árbol), con tests deterministas de
+schema fresh/upgrade y verificación registrada en el
+[reporte de verificación del cutover](agent-execution-cutover-verification-report.md)
+y el [reporte de Refactor 2](refactor-2-verification-report.md). La ejecución
+real Compose/Podman, navegador/Playwright y la aceptación independiente siguen
+`NOT_TESTED`/`BLOCKED`; este documento no claim aceptación.
 Autoridad: [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md)
 y [agent execution cutover contract](../contracts/agent-execution-cutover.md).
 Ver también [prompts, skills y outputs](../contracts/agent-prompts-skills-outputs.md)
@@ -127,22 +133,31 @@ Forma canónica en `factory.example.json` (contrato de cutover §2):
   trabajo ni skills dinámicas.
 - Un override de especialización ausente hereda la ruta base `reviewer`.
 
-## 4. Pruebas de upgrade requeridas (SA-3/SA-4)
+## 4. Pruebas de upgrade y estado de verificación
 
-- Partir del schema pre-cutover (fixture equivalente a 0122 o ruta de migración
-  fresh disponible en el árbol) y ejecutar 0123/0124.
+Implementadas y verificadas de forma determinista en `rework/agent-execution-cutover`:
+
+- Partir de la baseline pre-cutover `0114` (equivalente 0122 en este árbol, que
+  no contiene migraciones `0115`–`0122`) y ejecutar la ruta fresh y la de
+  upgrade `0123`–`0128`.
 - Afirmar que no sobrevive ningún rol legacy activo y que ninguna fila existente
   se pierde en silencio; comprobar provenance/auditoría.
 - Probar que `agents.routes` round-trip portable conserva las diez rutas y los
   overrides, y que un perfil con `roles`/`semanticReviewer` es rechazado.
 - Probar fail-closed de ruta faltante/deshabilitada/capability no verificada y
   ausencia total de `supervisorPolicy.enabled` en DB/JSON/TS/UI.
-- Probar 0124: revisiones inmutables, `supersedesRevisionId`, usos ligados a
-  revisión exacta, stale/revoked/expired generan `SkillGap`, propuesta inválida
-  no persiste activo y pins de sesión no cambian.
+- Probar 0124/0127: revisiones inmutables, `supersedesRevisionId`, usos ligados
+  a revisión exacta con dedupe, stale/revoked/expired generan `SkillGap`,
+  propuesta inválida no persiste activo, pins de sesión no cambian y la cola de
+  refresh transiciona `QUEUED`/`CLAIMED`/`DONE`/`FAILED`.
+- Probar 0125: `thinking` en overrides de reviewer con default y CHECK;
+  0126: remapeo de ledger y vínculo `gate_decision_role_verdicts`; 0128:
+  integridad de DB/planning y ausencia de `factory_settings`.
 
-Estas pruebas quedan `PENDIENTE`/`NOT_TESTED` hasta que SA-3/SA-4 y SA-9
-produzcan salida de comando registrada. SA-8 no ejecutó migraciones.
+La evidencia de comandos registrada está en los reportes de verificación
+enlazados arriba. Lo que sigue `NOT_TESTED`/`BLOCKED` es la ejecución real
+Compose/Podman, navegador/Playwright y aceptación independiente; no se afirma
+aceptación de producto.
 
 ## 5. Fuera de alcance
 

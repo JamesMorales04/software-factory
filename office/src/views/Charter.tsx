@@ -12,11 +12,11 @@ import {
 import {
   type AgenticCharterRecord,
   type AgenticOwnerDecision,
-  CoreApiError,
   coreApi,
   type Project,
 } from "../coreApi";
 import { useI18n } from "../i18n";
+import { errorText } from "../lib/errors";
 import "./charter.css";
 
 const RESERVED = [
@@ -31,10 +31,6 @@ const RESERVED = [
   "cross_project_effects",
   "delivery",
 ] as const;
-
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
-}
 
 function defaultExpiry(): string {
   const date = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);

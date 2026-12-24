@@ -45,12 +45,14 @@ const MAX_ARGV_ITEMS: usize = 256;
 const MAX_ARG_BYTES: usize = 16 * 1024;
 const MAX_ARGV_BYTES: usize = 64 * 1024;
 
-const OTHER_SECRET_VARIABLES: [&str; 5] = [
+const OTHER_SECRET_VARIABLES: [&str; 7] = [
     "FACTORY_OPERATOR_TOKEN",
     "FACTORY_WORKER_BOOTSTRAP_TOKEN",
     "FACTORY_WORKER_REGISTRATION_KEY",
     "FACTORY_VERIFIER_TOKEN",
     "FACTORY_REVIEWER_TOKEN",
+    "FACTORY_SUPERVISOR_TOKEN",
+    "FACTORY_SUPERVISOR_WORKER_TOKEN",
 ];
 
 enum SupervisorBackend {
@@ -370,7 +372,10 @@ impl EnvironmentBuilderAllowlist {
 }
 
 struct App<B: factory_native::execution::VolumeBackend> {
-    token: String,
+    /// Operator/admin credential for `/v1/reconcile` only.
+    admin_token: String,
+    /// Worker credential for allocation and Worker operation endpoints.
+    worker_token: String,
     manager: WorkspaceManager<B>,
     max_runtime: Duration,
     allowed_images: BTreeSet<String>,
@@ -390,10 +395,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter("factory_native=info")
         .with_writer(factory_native::telemetry::RedactingMakeWriter)
         .init();
-    let token = factory_native::secrets::required("FACTORY_SUPERVISOR_TOKEN")?;
-    validate_supervisor_token(&token)?;
-    ensure_distinct_from_other_roles(&token)?;
-    factory_native::telemetry::register_secret(&token);
+    let admin_token = factory_native::secrets::required("FACTORY_SUPERVISOR_TOKEN")?;
+    let worker_token = factory_native::secrets::required("FACTORY_SUPERVISOR_WORKER_TOKEN")?;
+    validate_supervisor_tokens(&admin_token, &worker_token)?;
+    ensure_distinct_from_other_roles("FACTORY_SUPERVISOR_TOKEN", &admin_token)?;
+    ensure_distinct_from_other_roles("FACTORY_SUPERVISOR_WORKER_TOKEN", &worker_token)?;
+    factory_native::telemetry::register_secret(&admin_token);
+    factory_native::telemetry::register_secret(&worker_token);
     let attempt_grant_key = factory_native::secrets::required("FACTORY_ATTEMPT_GRANT_KEY")?;
     let capability_key = factory_native::secrets::required("FACTORY_SUPERVISOR_CAPABILITY_KEY")?;
     if attempt_grant_key.len() < factory_native::attempt_grant::MIN_KEY_BYTES
@@ -419,9 +427,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &env::var("FACTORY_SUPERVISOR_PROJECT_ROOTS")
             .map_err(|_| "FACTORY_SUPERVISOR_PROJECT_ROOTS required")?,
     )?;
-    factory_native::telemetry::register_secret(&token);
-    factory_native::telemetry::register_secret(&attempt_grant_key);
-    factory_native::telemetry::register_secret(&capability_key);
     let max_runtime = match env::var("FACTORY_SUPERVISOR_MAX_RUNTIME_SECS") {
         Ok(value) => Duration::from_secs(value.parse::<u64>()?),
         Err(_) => MAX_EXECUTION_RUNTIME,
@@ -479,7 +484,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind = env::var("FACTORY_SUPERVISOR_BIND").unwrap_or_else(|_| DEFAULT_BIND.into());
     let addr = factory_native::service_network::validate_bind(&bind, container_mode)?;
     let app = Arc::new(App {
-        token,
+        admin_token,
+        worker_token,
         manager,
         max_runtime,
         allowed_images: images,
@@ -552,7 +558,7 @@ async fn allocate<B: factory_native::execution::VolumeBackend>(
     headers: HeaderMap,
     Json(input): Json<WorkspaceAllocation>,
 ) -> Response {
-    if !authorized(&headers, &app.token) {
+    if !authorized(&headers, &app.worker_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if let Err(message) = verify_allocation_grant(&app, &input) {
@@ -612,7 +618,11 @@ async fn execute<B: factory_native::execution::VolumeBackend + 'static>(
     else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let fence = spawn_operation_fence(app.clone(), workspace_id.clone(), handle.generation, grant);
+    let fence = spawn_operation_fence(
+        app.clone(),
+        Some((workspace_id.clone(), handle.generation)),
+        grant,
+    );
     let result = app
         .manager
         .execute(&workspace_id, handle.generation, &input, app.max_runtime)
@@ -700,6 +710,7 @@ async fn run_tool<B: factory_native::execution::VolumeBackend + 'static>(
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let Ok(digest) = factory_native::attempt_grant::request_digest(&json!({
+        "image": &input.image,
         "argv": &input.argv,
         "timeout_secs": input.timeout_secs
     })) else {
@@ -754,7 +765,11 @@ async fn run_tool<B: factory_native::execution::VolumeBackend + 'static>(
     else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let fence = spawn_operation_fence(app.clone(), workspace_id.clone(), handle.generation, grant);
+    let fence = spawn_operation_fence(
+        app.clone(),
+        Some((workspace_id.clone(), handle.generation)),
+        grant,
+    );
     let result = app
         .manager
         .run_tool(&workspace_id, handle.generation, &input)
@@ -786,6 +801,8 @@ async fn environment_check<B: factory_native::execution::VolumeBackend + 'static
         return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
     }
     let Ok(digest) = factory_native::attempt_grant::request_digest(&json!({
+        "image": &input.image,
+        "digest": &input.digest,
         "argv": &input.check.argv,
         "timeout_secs": input.check.timeout_secs
     })) else {
@@ -964,7 +981,11 @@ async fn run_environment_check<B: factory_native::execution::VolumeBackend + 'st
     // The fence revokes a builder check that outlives its operation grant.
     // `cancel_active` addresses the broker-owned check container by workspace
     // volume and token; the Supervisor never guesses a container name.
-    let fence = spawn_operation_fence(app.clone(), workspace_id.clone(), generation, grant_token);
+    let fence = spawn_operation_fence(
+        app.clone(),
+        Some((workspace_id.clone(), generation)),
+        grant_token,
+    );
     let Some(broker) = app.environment_broker.clone() else {
         fence.abort();
         let _ = fence.await;
@@ -1057,8 +1078,7 @@ async fn acquire_dependencies<B: factory_native::execution::VolumeBackend + 'sta
     }
     let fence = spawn_operation_fence(
         app.clone(),
-        workspace_id.clone(),
-        handle.generation,
+        Some((workspace_id.clone(), handle.generation)),
         headers
             .get("x-factory-operation-grant")
             .and_then(|value| value.to_str().ok())
@@ -1139,13 +1159,30 @@ struct IntegrateRequest {
     candidate_commits: Vec<String>,
 }
 
-async fn integrate<B: factory_native::execution::VolumeBackend>(
+async fn integrate<B: factory_native::execution::VolumeBackend + 'static>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
     Json(input): Json<IntegrateRequest>,
 ) -> Response {
-    if !authorized(&headers, &app.token) {
+    if !authorized(&headers, &app.worker_token) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(digest) = factory_native::attempt_grant::request_digest(&json!({
+        "repository": &input.repository,
+        "baseCommit": &input.base_commit,
+        "candidateCommits": &input.candidate_commits,
+        "operation": "integrate"
+    })) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(grant_token) = header_text(&headers, "x-factory-operation-grant") else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Some(claims) = verify_operation_grant(&app, grant_token, "integrate", &digest) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if !consume_operation_nonce(&app, &claims) {
+        return StatusCode::FORBIDDEN.into_response();
     }
     tracing::info!(base = %input.base_commit, candidates = input.candidate_commits.len(), "integration request");
     if input.candidate_commits.len() < 2 || input.candidate_commits.len() > 8 {
@@ -1179,6 +1216,7 @@ async fn integrate<B: factory_native::execution::VolumeBackend>(
     let workspace_root = app.workspace_root.clone();
     let base = input.base_commit;
     let candidates = input.candidate_commits;
+    let fence = spawn_operation_fence(app.clone(), None, grant_token.to_owned());
     let result = tokio::task::spawn_blocking(move || {
         factory_native::workspace::integrate_candidates(
             &repository,
@@ -1188,6 +1226,7 @@ async fn integrate<B: factory_native::execution::VolumeBackend>(
         )
     })
     .await;
+    fence.abort();
     match result {
         Ok(Ok(integrated)) => (StatusCode::OK, Json(integrated)).into_response(),
         Ok(Err(error)) => (
@@ -1207,7 +1246,7 @@ async fn reconcile<B: factory_native::execution::VolumeBackend>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
 ) -> Response {
-    if !authorized(&headers, &app.token) {
+    if !authorized(&headers, &app.admin_token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match app.manager.reconcile().await {
@@ -1271,23 +1310,18 @@ fn authorized_workspace<B: factory_native::execution::VolumeBackend>(
     Some(handle)
 }
 
-fn operation_grant<B: factory_native::execution::VolumeBackend>(
-    headers: &HeaderMap,
+fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+fn verify_operation_grant<B: factory_native::execution::VolumeBackend>(
     app: &App<B>,
-    handle: &factory_native::execution::WorkspaceHandle,
+    token: &str,
     operation: &str,
     request_sha256: &str,
 ) -> Option<factory_native::attempt_grant::OperationGrantClaims> {
-    let token = headers
-        .get("x-factory-operation-grant")
-        .and_then(|value| value.to_str().ok())?;
     let claims = factory_native::attempt_grant::parse_operation(token).ok()?;
-    if claims.attempt_id != handle.attempt_id
-        || claims.generation != handle.generation
-        || claims.workspace_id != handle.workspace_id
-        || claims.operation != operation
-        || claims.request_sha256 != request_sha256
-    {
+    if claims.operation != operation || claims.request_sha256 != request_sha256 {
         return None;
     }
     factory_native::attempt_grant::verify_operation(
@@ -1297,36 +1331,89 @@ fn operation_grant<B: factory_native::execution::VolumeBackend>(
         chrono::Utc::now().timestamp_millis(),
     )
     .ok()?;
+    Some(claims)
+}
+
+fn consume_operation_nonce<B: factory_native::execution::VolumeBackend>(
+    app: &App<B>,
+    claims: &factory_native::attempt_grant::OperationGrantClaims,
+) -> bool {
     let now = chrono::Utc::now().timestamp_millis();
-    let mut nonces = app.operation_nonces.lock().ok()?;
+    let Ok(mut nonces) = app.operation_nonces.lock() else {
+        return false;
+    };
     nonces.retain(|_, expiry| *expiry > now);
-    if nonces
+    nonces
         .insert(claims.nonce.clone(), claims.expires_at_ms)
-        .is_some()
+        .is_none()
+}
+
+fn operation_grant<B: factory_native::execution::VolumeBackend>(
+    headers: &HeaderMap,
+    app: &App<B>,
+    handle: &factory_native::execution::WorkspaceHandle,
+    operation: &str,
+    request_sha256: &str,
+) -> Option<factory_native::attempt_grant::OperationGrantClaims> {
+    let token = header_text(headers, "x-factory-operation-grant")?;
+    let claims = verify_operation_grant(app, token, operation, request_sha256)?;
+    if claims.attempt_id != handle.attempt_id
+        || claims.generation != handle.generation
+        || claims.workspace_id != handle.workspace_id
     {
+        return None;
+    }
+    if !consume_operation_nonce(app, &claims) {
         return None;
     }
     Some(claims)
 }
 
+async fn cancel_fenced_workspace<B: factory_native::execution::VolumeBackend>(
+    app: &App<B>,
+    workspace: Option<&(String, i64)>,
+) {
+    let Some((workspace_id, generation)) = workspace else {
+        return;
+    };
+    // Revocation can land between staging and the broker registering the
+    // check container. Retry briefly so a container that appears during that
+    // window is still cancelled, then stop. The cancellation marker also makes
+    // the handler refuse to start a later check.
+    for _ in 0..20 {
+        match app.manager.cancel_active(workspace_id, *generation).await {
+            Ok(true) => return,
+            Ok(false) | Err(_) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+    let _ = app.manager.cancel_active(workspace_id, *generation).await;
+}
+
 fn spawn_operation_fence<B: factory_native::execution::VolumeBackend + 'static>(
     app: Arc<App<B>>,
-    workspace_id: String,
-    generation: i64,
+    workspace: Option<(String, i64)>,
     grant: String,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let client = reqwest::Client::builder()
+        let client = match reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
             .no_proxy()
             .build()
-            .expect("fence client");
-        let url = app
-            .core_url
-            .join("supervisor/workspace_operation_valid")
-            .ok();
-        let Some(url) = url else {
-            return;
+        {
+            Ok(client) => client,
+            Err(_) => {
+                cancel_fenced_workspace(&app, workspace.as_ref()).await;
+                return;
+            }
+        };
+        let url = match app.core_url.join("supervisor/workspace_operation_valid") {
+            Ok(url) => url,
+            Err(_) => {
+                cancel_fenced_workspace(&app, workspace.as_ref()).await;
+                return;
+            }
         };
         let mut failures = 0u8;
         loop {
@@ -1345,20 +1432,7 @@ fn spawn_operation_fence<B: factory_native::execution::VolumeBackend + 'static>(
             } else {
                 failures = failures.saturating_add(1);
                 if failures >= 2 {
-                    // Revocation can land between staging and the broker
-                    // registering the check container. Retry briefly so a
-                    // container that appears during that window is still
-                    // cancelled, then stop. The cancellation marker also makes
-                    // the handler refuse to start a later check.
-                    for _ in 0..20 {
-                        match app.manager.cancel_active(&workspace_id, generation).await {
-                            Ok(true) => return,
-                            Ok(false) | Err(_) => {
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                            }
-                        }
-                    }
-                    let _ = app.manager.cancel_active(&workspace_id, generation).await;
+                    cancel_fenced_workspace(&app, workspace.as_ref()).await;
                     return;
                 }
             }
@@ -1464,21 +1538,33 @@ fn parse_project_roots(raw: &str) -> Result<Vec<PathBuf>, String> {
     Ok(roots)
 }
 
-fn validate_supervisor_token(token: &str) -> Result<(), String> {
+fn validate_supervisor_tokens(admin: &str, worker: &str) -> Result<(), String> {
+    validate_supervisor_token("FACTORY_SUPERVISOR_TOKEN", admin)?;
+    validate_supervisor_token("FACTORY_SUPERVISOR_WORKER_TOKEN", worker)?;
+    if constant_time_eq(admin.as_bytes(), worker.as_bytes()) {
+        return Err(
+            "FACTORY_SUPERVISOR_TOKEN must differ from FACTORY_SUPERVISOR_WORKER_TOKEN".into(),
+        );
+    }
+    Ok(())
+}
+
+fn validate_supervisor_token(variable: &str, token: &str) -> Result<(), String> {
     if token.len() < MIN_TOKEN_BYTES {
         return Err(format!(
-            "FACTORY_SUPERVISOR_TOKEN must be at least {MIN_TOKEN_BYTES} bytes"
+            "{variable} must be at least {MIN_TOKEN_BYTES} bytes"
         ));
     }
     Ok(())
 }
 
-fn ensure_distinct_from_other_roles(token: &str) -> Result<(), String> {
-    for variable in OTHER_SECRET_VARIABLES {
-        if env::var(variable).is_ok_and(|other| other == token) {
-            return Err(format!(
-                "FACTORY_SUPERVISOR_TOKEN must differ from {variable}"
-            ));
+fn ensure_distinct_from_other_roles(variable: &str, token: &str) -> Result<(), String> {
+    for other in OTHER_SECRET_VARIABLES {
+        if other == variable {
+            continue;
+        }
+        if env::var(other).is_ok_and(|value| constant_time_eq(value.as_bytes(), token.as_bytes())) {
+            return Err(format!("{variable} must differ from {other}"));
         }
     }
     Ok(())
@@ -1516,6 +1602,7 @@ mod tests {
     type CancelSignal = std::sync::Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>;
 
     const TEST_TOKEN: &str = "supervisor-token-0123456789abcdef0123456789abcdef";
+    const TEST_WORKER_TOKEN: &str = "supervisor-worker-token-0123456789abcdef01234567";
     const TEST_GRANT_KEY: &[u8] = b"attempt-grant-key-0123456789abcdef";
     const TEST_CAPABILITY_KEY: &[u8] = b"capability-key-0123456789abcdef0";
 
@@ -1738,7 +1825,8 @@ mod tests {
         .unwrap();
         TestFixture {
             app: Arc::new(App {
-                token: TEST_TOKEN.into(),
+                admin_token: TEST_TOKEN.into(),
+                worker_token: TEST_WORKER_TOKEN.into(),
                 manager,
                 max_runtime: MAX_EXECUTION_RUNTIME,
                 allowed_images: images,
@@ -1852,11 +1940,20 @@ mod tests {
                     Some(check) => (&check["argv"], &check["timeoutSecs"]),
                     None => (&body["argv"], &body["timeoutSecs"]),
                 };
-                factory_native::attempt_grant::request_digest(&json!({
-                    "argv": argv,
-                    "timeout_secs": timeout
-                }))
-                .unwrap()
+                let bound = match body.get("check") {
+                    Some(_) => json!({
+                        "image": &body["image"],
+                        "digest": &body["digest"],
+                        "argv": argv,
+                        "timeout_secs": timeout
+                    }),
+                    None => json!({
+                        "image": &body["image"],
+                        "argv": argv,
+                        "timeout_secs": timeout
+                    }),
+                };
+                factory_native::attempt_grant::request_digest(&bound).unwrap()
             }
             "dependencies" => {
                 let request: factory_native::dependency_service::DependencyAcquireRequest =
@@ -1878,6 +1975,29 @@ mod tests {
                 "printf 'http\\n' > result.txt".into(),
             ]],
             request_sha256,
+            nonce: uuid::Uuid::new_v4().to_string(),
+            expires_at_ms: chrono::Utc::now().timestamp_millis() + 60_000,
+        };
+        factory_native::attempt_grant::sign_operation(TEST_GRANT_KEY, &claims).unwrap()
+    }
+
+    fn integrate_grant(repository: &str, base_commit: &str, candidates: &[String]) -> String {
+        let digest = factory_native::attempt_grant::request_digest(&json!({
+            "repository": repository,
+            "baseCommit": base_commit,
+            "candidateCommits": candidates,
+            "operation": "integrate"
+        }))
+        .unwrap();
+        let claims = factory_native::attempt_grant::OperationGrantClaims {
+            attempt_id: "attempt-integration".into(),
+            worker_id: "worker-test".into(),
+            generation: 1,
+            workspace_id: "integration".into(),
+            operation: "integrate".into(),
+            allowed_paths: vec!["src".into()],
+            checks: Vec::new(),
+            request_sha256: digest,
             nonce: uuid::Uuid::new_v4().to_string(),
             expires_at_ms: chrono::Utc::now().timestamp_millis() + 60_000,
         };
@@ -2235,7 +2355,7 @@ mod tests {
                 .clone()
                 .oneshot(json_request(
                     "/v1/workspaces",
-                    Some(TEST_TOKEN),
+                    Some(TEST_WORKER_TOKEN),
                     &allocation_body_for_generation(attempt, &fixture.repository, 1),
                 ))
                 .await
@@ -2253,7 +2373,7 @@ mod tests {
         let response = router
             .oneshot(json_request(
                 "/v1/workspaces",
-                Some(TEST_TOKEN),
+                Some(TEST_WORKER_TOKEN),
                 &allocation_body_for_generation(attempt, &fixture.repository, 2),
             ))
             .await
@@ -2320,12 +2440,21 @@ mod tests {
             .method("POST")
             .uri("/v1/workspaces")
             .header("content-type", "application/json")
-            .header("authorization", format!("Token {TEST_TOKEN}"))
+            .header("authorization", format!("Token {TEST_WORKER_TOKEN}"))
             .body(Body::from(body.to_string()))
             .unwrap();
         assert_eq!(
             status(&router, wrong_scheme).await,
             StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status(
+                &router,
+                json_request("/v1/workspaces", Some(TEST_TOKEN), &body)
+            )
+            .await,
+            StatusCode::UNAUTHORIZED,
+            "the admin/operator token must not allocate Worker workspaces"
         );
         let reconcile = Request::builder()
             .method("POST")
@@ -2333,6 +2462,17 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(status(&router, reconcile).await, StatusCode::UNAUTHORIZED);
+        let worker_reconcile = Request::builder()
+            .method("POST")
+            .uri("/v1/reconcile")
+            .header("authorization", format!("Bearer {TEST_WORKER_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            status(&router, worker_reconcile).await,
+            StatusCode::UNAUTHORIZED,
+            "the Worker token must not authorize reconciliation"
+        );
     }
 
     #[tokio::test]
@@ -2361,7 +2501,11 @@ mod tests {
         let allocate = allocation_body("attempt-deps", &fixture.repository);
         let response = router
             .clone()
-            .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+            .oneshot(json_request(
+                "/v1/workspaces",
+                Some(TEST_WORKER_TOKEN),
+                &allocate,
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -2433,7 +2577,11 @@ mod tests {
         let allocate = allocation_body("attempt-1", &fixture.repository);
         let response = router
             .clone()
-            .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+            .oneshot(json_request(
+                "/v1/workspaces",
+                Some(TEST_WORKER_TOKEN),
+                &allocate,
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -2504,7 +2652,7 @@ mod tests {
                 .clone()
                 .oneshot(json_request(
                     "/v1/workspaces",
-                    Some(TEST_TOKEN),
+                    Some(TEST_WORKER_TOKEN),
                     &allocation_body("attempt-cap-a", &fixture.repository),
                 ))
                 .await
@@ -2516,7 +2664,7 @@ mod tests {
                 .clone()
                 .oneshot(json_request(
                     "/v1/workspaces",
-                    Some(TEST_TOKEN),
+                    Some(TEST_WORKER_TOKEN),
                     &allocation_body("attempt-cap-b", &fixture.repository),
                 ))
                 .await
@@ -2564,7 +2712,7 @@ mod tests {
                 .clone()
                 .oneshot(json_request(
                     "/v1/workspaces",
-                    Some(TEST_TOKEN),
+                    Some(TEST_WORKER_TOKEN),
                     &allocation_body_for_generation(attempt, &fixture.repository, 1),
                 ))
                 .await
@@ -2583,7 +2731,7 @@ mod tests {
         assert_eq!(
             status(
                 &router,
-                json_request("/v1/workspaces", Some(TEST_TOKEN), &forged)
+                json_request("/v1/workspaces", Some(TEST_WORKER_TOKEN), &forged)
             )
             .await,
             StatusCode::FORBIDDEN
@@ -2591,7 +2739,11 @@ mod tests {
 
         let response = router
             .clone()
-            .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &next))
+            .oneshot(json_request(
+                "/v1/workspaces",
+                Some(TEST_WORKER_TOKEN),
+                &next,
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -2627,7 +2779,7 @@ mod tests {
                 .clone()
                 .oneshot(json_request(
                     "/v1/workspaces",
-                    Some(TEST_TOKEN),
+                    Some(TEST_WORKER_TOKEN),
                     &allocation_body("attempt-op", &fixture.repository),
                 ))
                 .await
@@ -2718,7 +2870,7 @@ mod tests {
         assert_eq!(
             status(
                 &router,
-                json_request("/v1/workspaces", Some(TEST_TOKEN), &wrong)
+                json_request("/v1/workspaces", Some(TEST_WORKER_TOKEN), &wrong)
             )
             .await,
             StatusCode::FORBIDDEN
@@ -2728,7 +2880,7 @@ mod tests {
         assert_eq!(
             status(
                 &router,
-                json_request("/v1/workspaces", Some(TEST_TOKEN), &stale_generation)
+                json_request("/v1/workspaces", Some(TEST_WORKER_TOKEN), &stale_generation)
             )
             .await,
             StatusCode::FORBIDDEN
@@ -2748,7 +2900,7 @@ mod tests {
         assert_eq!(
             status(
                 &router,
-                json_request("/v1/workspaces", Some(TEST_TOKEN), &expired)
+                json_request("/v1/workspaces", Some(TEST_WORKER_TOKEN), &expired)
             )
             .await,
             StatusCode::FORBIDDEN
@@ -2781,7 +2933,11 @@ mod tests {
         let handle = body_json(
             router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -2847,7 +3003,11 @@ mod tests {
         let handle = body_json(
             router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -3021,7 +3181,11 @@ mod tests {
         let handle = body_json(
             router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -3093,7 +3257,11 @@ mod tests {
         let handle = body_json(
             router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -3123,7 +3291,11 @@ mod tests {
         loop {
             let response = router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &recovery))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &recovery,
+                ))
                 .await
                 .unwrap();
             if response.status().is_success() {
@@ -3188,7 +3360,11 @@ mod tests {
         let handle = body_json(
             router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -3216,7 +3392,11 @@ mod tests {
         for _ in 0..8 {
             let response = router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &recovery))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &recovery,
+                ))
                 .await
                 .unwrap();
             assert_eq!(
@@ -3233,7 +3413,11 @@ mod tests {
         loop {
             let response = router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &recovery))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &recovery,
+                ))
                 .await
                 .unwrap();
             if response.status().is_success() {
@@ -3285,7 +3469,11 @@ mod tests {
         let handle = body_json(
             router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -3324,7 +3512,11 @@ mod tests {
         );
         let blocked = router
             .clone()
-            .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &recovery))
+            .oneshot(json_request(
+                "/v1/workspaces",
+                Some(TEST_WORKER_TOKEN),
+                &recovery,
+            ))
             .await
             .unwrap();
         assert_eq!(
@@ -3339,7 +3531,11 @@ mod tests {
         loop {
             let response = router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &recovery))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &recovery,
+                ))
                 .await
                 .unwrap();
             if response.status().is_success() {
@@ -3363,7 +3559,11 @@ mod tests {
         let allocate = allocation_body("environment-check-same-generation", &fixture.repository);
         let handle = body_json(
             build_router(fixture.app.clone())
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -3613,7 +3813,7 @@ mod tests {
                 .clone()
                 .oneshot(json_request(
                     "/v1/workspaces",
-                    Some(TEST_TOKEN),
+                    Some(TEST_WORKER_TOKEN),
                     &allocation_body_for_generation(attempt, &fixture.repository, 1),
                 ))
                 .await
@@ -3636,7 +3836,7 @@ mod tests {
                 .clone()
                 .oneshot(json_request(
                     "/v1/workspaces",
-                    Some(TEST_TOKEN),
+                    Some(TEST_WORKER_TOKEN),
                     &allocation_body_for_generation(attempt, &fixture.repository, 2),
                 ))
                 .await
@@ -3690,7 +3890,11 @@ mod tests {
         let handle = body_json(
             router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -3731,6 +3935,16 @@ mod tests {
 
         let mut wrong_image = body.clone();
         wrong_image["image"] = json!("localhost/other-builder:dev");
+        let response = router
+            .clone()
+            .oneshot(operation_request(&uri, &capability, &grant, &wrong_image))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "a valid grant for one image must not authorize another image"
+        );
         let wrong_grant = operation_grant(&handle, "run", &wrong_image);
         let response = router
             .clone()
@@ -3767,7 +3981,11 @@ mod tests {
         let handle = body_json(
             router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -3799,7 +4017,7 @@ mod tests {
         assert_eq!(
             status(
                 &router,
-                json_request("/v1/workspaces", Some(TEST_TOKEN), &outside_body)
+                json_request("/v1/workspaces", Some(TEST_WORKER_TOKEN), &outside_body)
             )
             .await,
             StatusCode::BAD_REQUEST
@@ -3808,7 +4026,11 @@ mod tests {
         let handle = body_json(
             router
                 .clone()
-                .oneshot(json_request("/v1/workspaces", Some(TEST_TOKEN), &allocate))
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocate,
+                ))
                 .await
                 .unwrap(),
         )
@@ -3836,5 +4058,216 @@ mod tests {
                 "unexpected status for {execution}"
             );
         }
+    }
+
+    #[test]
+    fn supervisor_tokens_are_bounded_distinct_and_separate_from_other_roles() {
+        let admin = "a".repeat(32);
+        let worker = "b".repeat(32);
+        assert!(validate_supervisor_tokens(&admin, &worker).is_ok());
+        assert!(validate_supervisor_tokens("short", &worker).is_err());
+        assert!(validate_supervisor_tokens(&admin, "short").is_err());
+        assert!(validate_supervisor_tokens(&admin, &admin).is_err());
+
+        let variable = "FACTORY_REVIEWER_TOKEN";
+        let previous = env::var(variable).ok();
+        unsafe { env::set_var(variable, &worker) };
+        let result = ensure_distinct_from_other_roles("FACTORY_SUPERVISOR_WORKER_TOKEN", &worker);
+        match previous {
+            Some(previous) => unsafe { env::set_var(variable, previous) },
+            None => unsafe { env::remove_var(variable) },
+        }
+        assert!(result.is_err());
+        assert!(
+            result.unwrap_err().contains(
+                "FACTORY_SUPERVISOR_WORKER_TOKEN must differ from FACTORY_REVIEWER_TOKEN"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn run_operation_grant_binds_the_exact_image() {
+        let mut fixture = fixture();
+        Arc::get_mut(&mut fixture.app)
+            .unwrap()
+            .allowed_images
+            .insert("test/image:2".into());
+        let router = build_router(fixture.app.clone());
+        let handle = body_json(
+            router
+                .clone()
+                .oneshot(json_request(
+                    "/v1/workspaces",
+                    Some(TEST_WORKER_TOKEN),
+                    &allocation_body("attempt-run-image", &fixture.repository),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let workspace_id = handle["workspaceId"].as_str().unwrap().to_owned();
+        let capability = handle["capability"].as_str().unwrap().to_owned();
+        let run = json!({
+            "image": "test/image:1",
+            "argv": ["/bin/sh", "-c", "printf 'http\\n' > result.txt"],
+            "timeoutSecs": 30
+        });
+        let grant = operation_grant(&handle, "run", &run);
+        let mut changed = run.clone();
+        changed["image"] = json!("test/image:2");
+        let response = router
+            .clone()
+            .oneshot(operation_request(
+                &format!("/v1/workspaces/{workspace_id}/run"),
+                &capability,
+                &grant,
+                &changed,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "changing the allowlisted image under a valid grant must be rejected"
+        );
+        let response = router
+            .oneshot(operation_request(
+                &format!("/v1/workspaces/{workspace_id}/run"),
+                &capability,
+                &grant,
+                &run,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn integrate_requires_worker_token_and_matching_core_grant() {
+        let fixture = fixture();
+        let repository = &fixture.repository;
+        let base_commit = base(repository);
+        git(
+            repository,
+            &["checkout", "-q", "-b", "candidate-a", &base_commit],
+        );
+        fs::write(repository.join("a.txt"), "a\n").unwrap();
+        git(repository, &["add", "a.txt"]);
+        git(repository, &["commit", "-qm", "candidate a"]);
+        let candidate_a = base(repository);
+        git(repository, &["checkout", "-q", &base_commit]);
+        git(
+            repository,
+            &["checkout", "-q", "-b", "candidate-b", &base_commit],
+        );
+        fs::write(repository.join("b.txt"), "b\n").unwrap();
+        git(repository, &["add", "b.txt"]);
+        git(repository, &["commit", "-qm", "candidate b"]);
+        let candidate_b = base(repository);
+        git(repository, &["checkout", "-q", &base_commit]);
+
+        let candidates = vec![candidate_a.clone(), candidate_b.clone()];
+        let body = json!({
+            "repository": repository.to_string_lossy(),
+            "baseCommit": base_commit,
+            "candidateCommits": candidates
+        });
+        let grant = integrate_grant(&repository.to_string_lossy(), &base_commit, &candidates);
+        let request = |token: &str, grant: Option<&str>| {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri("/v1/integrate")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"));
+            if let Some(grant) = grant {
+                builder = builder.header("x-factory-operation-grant", grant);
+            }
+            builder.body(Body::from(body.to_string())).unwrap()
+        };
+        let router = build_router(fixture.app.clone());
+        assert_eq!(
+            status(&router, request(TEST_WORKER_TOKEN, None)).await,
+            StatusCode::FORBIDDEN,
+            "a Worker token alone cannot integrate"
+        );
+        assert_eq!(
+            status(&router, request(TEST_TOKEN, Some(&grant))).await,
+            StatusCode::UNAUTHORIZED,
+            "the admin token cannot call the Worker integration endpoint"
+        );
+        let mut reordered = body.clone();
+        reordered["candidateCommits"] = json!([candidate_b, candidate_a]);
+        let reordered_request = Request::builder()
+            .method("POST")
+            .uri("/v1/integrate")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {TEST_WORKER_TOKEN}"))
+            .header("x-factory-operation-grant", &grant)
+            .body(Body::from(reordered.to_string()))
+            .unwrap();
+        assert_eq!(
+            status(&router, reordered_request).await,
+            StatusCode::FORBIDDEN,
+            "the grant digest must bind the exact candidate list"
+        );
+        let response = router
+            .clone()
+            .oneshot(request(TEST_WORKER_TOKEN, Some(&grant)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let integrated = body_json(response).await;
+        assert!(integrated["commit_sha"].as_str().is_some());
+        assert_eq!(
+            status(&router, request(TEST_WORKER_TOKEN, Some(&grant))).await,
+            StatusCode::FORBIDDEN,
+            "an integration grant nonce cannot be replayed"
+        );
+    }
+
+    #[tokio::test]
+    async fn fence_client_or_url_failure_cancels_active_check() {
+        let mut fixture = fixture();
+        let handle = fixture
+            .app
+            .manager
+            .allocate(&factory_native::execution::WorkspaceAllocation {
+                attempt_id: "fence-url-failure".into(),
+                repository: fixture.repository.to_string_lossy().into_owned(),
+                base_commit: base(&fixture.repository),
+                generation: 1,
+                action_spec_sha256: String::new(),
+                attempt_grant: String::new(),
+            })
+            .await
+            .unwrap();
+        let workspace_id = handle.workspace_id.clone();
+        let volume = fixture.app.manager.workspace_volume(&workspace_id).unwrap();
+        let _lease = fixture
+            .app
+            .manager
+            .begin_environment_check(
+                &workspace_id,
+                handle.generation,
+                &volume,
+                "fence-token-123456",
+            )
+            .await
+            .unwrap();
+        Arc::get_mut(&mut fixture.app).unwrap().core_url =
+            reqwest::Url::parse("mailto:fence@example.invalid").unwrap();
+        let fence = spawn_operation_fence(
+            fixture.app.clone(),
+            Some((workspace_id, handle.generation)),
+            "grant".into(),
+        );
+        tokio::time::timeout(Duration::from_secs(5), fence)
+            .await
+            .expect("fence task exits without panic")
+            .unwrap();
+        assert!(
+            !fixture.cancel_calls.lock().unwrap().is_empty(),
+            "a fence that cannot join the Core validation URL must still cancel actively"
+        );
     }
 }

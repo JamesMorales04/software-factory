@@ -219,4 +219,84 @@ describe("DeliveryPolicyEditor", () => {
       await screen.findByRole("heading", { name: "Delivery policy" }),
     ).toBeDefined();
   });
+  it("rejects invalid timeout, empty post-merge check and non-ISO expiry before Core", async () => {
+    mocks.getProjectDeliveryPolicy.mockResolvedValue(view);
+    const user = userEvent.setup();
+    renderEditor();
+    await screen.findByRole("heading", { name: "Delivery policy" });
+    const timeout = screen.getByLabelText("Post-merge timeout (seconds)");
+    await user.clear(timeout);
+    await user.type(timeout, "1.5");
+    await user.click(
+      screen.getByRole("button", { name: "Append policy revision" }),
+    );
+    expect(
+      screen.getByText(/whole number between 1 and 1800 seconds/),
+    ).toBeDefined();
+    expect(mocks.updateProjectDeliveryPolicy).not.toHaveBeenCalled();
+
+    await user.clear(timeout);
+    await user.type(timeout, "900");
+    const postMerge = screen.getByLabelText("Post-merge check");
+    await user.clear(postMerge);
+    await user.click(
+      screen.getByRole("button", { name: "Append policy revision" }),
+    );
+    expect(screen.getByText(/Post-merge check id is required/)).toBeDefined();
+    expect(mocks.updateProjectDeliveryPolicy).not.toHaveBeenCalled();
+
+    await user.type(postMerge, "post-merge");
+    await user.type(
+      screen.getByLabelText("Expiry (RFC3339, optional)"),
+      "tomorrow",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Append policy revision" }),
+    );
+    expect(screen.getByText(/ISO-8601 timestamp with timezone/)).toBeDefined();
+    expect(mocks.updateProjectDeliveryPolicy).not.toHaveBeenCalled();
+  });
+
+  it("derives merge_method from the Core policy projection instead of a fixed value", async () => {
+    mocks.getProjectDeliveryPolicy.mockResolvedValue({
+      ...view,
+      merge_method: "rebase",
+    });
+    mocks.updateProjectDeliveryPolicy.mockResolvedValue({
+      policy: {
+        schemaVersion: 1,
+        projectId: "project-1",
+        revision: 1,
+        policySha256: "c".repeat(64),
+        mode: "MANUAL",
+        r1Enabled: false,
+        autoMergeBaseBranch: "main",
+        manualBaseBranches: ["main"],
+        requiredChecks: [],
+        mergeMethod: "rebase",
+        postMergeCheckRequired: true,
+        postMergeCheckId: "post-merge",
+        postMergeTimeoutSecs: 900,
+        killSwitch: false,
+        createdBy: "owner",
+        createdAt: "2026-11-02T00:00:00Z",
+        expiresAt: null,
+      },
+      created: true,
+      binding: view.binding,
+      source: "test",
+    });
+    const user = userEvent.setup();
+    renderEditor();
+    await screen.findByRole("heading", { name: "Delivery policy" });
+    await user.click(
+      screen.getByRole("button", { name: "Append policy revision" }),
+    );
+    await waitFor(() =>
+      expect(mocks.updateProjectDeliveryPolicy).toHaveBeenCalledWith(
+        "project-1",
+        expect.objectContaining({ merge_method: "rebase" }),
+      ),
+    );
+  });
 });

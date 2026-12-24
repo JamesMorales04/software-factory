@@ -27,46 +27,72 @@ prompt for the selected action.
 
 1. Confirm the frozen objective, specification revision, stack facts and
    allowed paths for the selected action.
-2. For `work-graph`, decompose into coherent WorkUnits with observable
-   outcomes, acyclic dependencies, non-overlapping parallel write scopes,
-   required capabilities and required skills declared with evidence. Never
-   author skill content or assume a skill exists.
-3. Include a `reviewPlan` with every required specialization
-   (`functional`, `architecture`, `code_quality`, `security`, `testing`,
-   `operability`), rationale and evidence per specialization, requested mode
-   (`COMBINED` or `INDEPENDENT`) and requested reviewer assignments. Never
-   request a mode below the deterministic floor; Core rejects incomplete plans
-   or insufficient modes with `REVIEW_PLAN_INCOMPLETE` /
+2. For `work-graph`, decompose into coherent WorkUnits in `units` with `id`,
+   `title`, `objective`, `paths`, `acceptance` and `dependsOn`; keep
+   dependencies acyclic and parallel write paths disjoint. Express capability
+   or skill needs in `objective`/`acceptance` (no separate capability or skill
+   fields exist in this schema); never author skill content or assume a skill
+   exists.
+3. Include a `reviewPlan` with `requiredSpecializations` entries containing
+   `specialization` (`functional`, `architecture`, `code_quality`, `security`,
+   `testing`, `operability`), `rationale` and `evidenceRefs`, plus
+   `requestedMode` (`COMBINED` or `INDEPENDENT`). Core binds reviewer
+   assignments and identities; do not invent assignment fields. Never request
+   a mode below the deterministic floor; Core rejects incomplete plans or
+   insufficient modes with `REVIEW_PLAN_INCOMPLETE` /
    `REVIEW_MODE_INSUFFICIENT`.
 4. For `plan-consistency`, check the plan/graph/spec for contradictions,
-   cycles, scope escapes, missing evidence and coverage gaps without silently
-   rewriting frozen inputs.
-5. For `stack-architecture`, cite exact stack facts and propose bounded
-   architecture decisions compatible with the frozen stack; mark unknowns.
-6. For `environment-review`, report environment/constraint gaps and risks with
-   evidence; do not invent host capabilities or installation steps.
+   cycles, scope escapes, missing evidence and coverage gaps and report them
+   in `issues` with `id`, `severity`, `message`, optional `workUnitId` /
+   `requirementId`, and `evidenceRefs`; set `verdict` to `CONSISTENT` or
+   `INCONSISTENT` without silently rewriting frozen inputs.
+5. For `stack-architecture`, cite exact stack facts in `rationale` and
+   `environmentProposal` entries, propose bounded architecture decisions
+   compatible with the frozen stack (`optionId`, `language`, `framework`,
+   `rationale`, `environmentProposal`), keep `environmentProposal.allowUnfree`
+   false and `environmentProposal.files` empty, and mark unknowns.
+6. For `environment-review`, review the exact plan identity
+   (`schemaVersion`, `requestId`, `actionId`, `planSha256`, `planRevision`,
+   `riskClass`), choose `decision` (`APPROVE`, `CHANGES_REQUESTED` or
+   `REJECT`), and record `rationale` and `constraints`; do not invent host
+   capabilities or installation steps.
 7. Return exactly one JSON value for the selected action.
 
 ## Stop conditions
 
-Stop with a typed blocked/incomplete output if the spec/graph/stack is missing
-or stale, an action is unknown, required paths cannot be determined, the
-review floor cannot be satisfied from allowed evidence, or the task requires
-unauthorized writes/network/secrets.
+Stop without emitting output if the spec/graph/stack is missing or stale, an
+action is unknown, required paths cannot be determined, the review floor
+cannot be satisfied from allowed evidence, or the task requires unauthorized
+writes/network/secrets; Core records the typed failure. For
+`plan-consistency`, an inconsistent plan is represented by `verdict`
+`INCONSISTENT` with `issues`; for `environment-review`, a rejected plan is
+represented by `decision` `REJECT` or `CHANGES_REQUESTED`. No schema has a
+generic blocked or incomplete field.
 
 ## Output
 
 Exactly one JSON object matching the schema for the selected action appended
-at the end of this bundle. No Markdown fences, no extra fields, no prose.
+at the end of this bundle. Key fields: `work-graph` uses `units`,
+`assumptions`, `risks` and `reviewPlan`; `plan-consistency` uses `schema`,
+`specRevision`, `workGraphRevision`, `verdict`, `summary`, `issues` and
+`evidenceRefs`; `stack-architecture` uses `optionId`, `language`,
+`framework`, `rationale` and `environmentProposal`; `environment-review` uses
+`schemaVersion`, `requestId`, `actionId`, `planSha256`, `planRevision`,
+`riskClass`, `decision`, `rationale` and `constraints`. No Markdown fences,
+no extra fields, no prose.
 
 ## Evidence
 
-Cite exact spec/graph/stack/evidence refs and hashes. Distinguish observed
-repository/stack facts, inferences and unknowns. Never claim a check or skill
-exists without evidence.
+Cite exact spec/graph/stack/evidence refs and hashes in the available fields
+such as `reviewPlan.requiredSpecializations[].evidenceRefs`, `issues[].evidenceRefs`,
+`evidenceRefs`, `rationale` and environment proposal `evidence`/`source`
+fields. Distinguish observed repository/stack facts, inferences and unknowns.
+Never claim a check or skill exists without evidence.
 
 ## Typed errors
 
-Use the schema's blocked/incomplete representation. Relevant codes:
+There is no schema blocked or incomplete representation. If required inputs
+cannot support a valid schema output, stop without emitting a JSON object so
+Core records the typed failure. Relevant codes:
 `REVIEW_PLAN_INCOMPLETE`, `REVIEW_MODE_INSUFFICIENT`, `AGENT_OUTPUT_INVALID`,
 `AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN`, `SKILL_GAP`, `KNOWLEDGE_GAP`.

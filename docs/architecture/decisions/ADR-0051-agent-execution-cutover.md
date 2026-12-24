@@ -69,3 +69,15 @@ on which path executed.
 - Office local-direct and the private Tailscale Serve origin/socket boundary
   are unchanged. SEC-01 isolation, master-key encryption and Windows/Nix/Podman
   expansion remain out of scope for this ADR.
+
+## Implementation status amendment (2026-12-24)
+
+Implemented in `rework/agent-execution-cutover` with migrations `0123`–`0128`
+(`0127` Skill Registry integrity, `0128` DB/planning integrity), canonical
+`agents/` assets and deterministic cutover/Refactor 2 tests recorded in the
+[cutover verification report](../../implementation/agent-execution-cutover-verification-report.md)
+and [Refactor 2 verification report](../../implementation/refactor-2-verification-report.md).
+Real Compose/Podman, provider/browser and independent acceptance remain
+`NOT_TESTED`/`BLOCKED`. The historical Compose Codex `codex-auth`/`codex-status`
+flow is `NOT_IMPLEMENTED`/protocol-only; see ADR-0032 and
+[codex-review-auth](../../operations/codex-review-auth.md).

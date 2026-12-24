@@ -96,7 +96,7 @@ deterministic Compose E2E still reaches an `ACCEPTED` candidate
 (`b9b22a75-082f-4ca8-bc71-b92a7bbdd697`) and preserves state across restart.
 The owner-authorized live OpenCode container UAT then passed at PR head
 `1225baeb123f7a652bb3a927f53562e28c573e26`; see below. Evidence:
-[container-native hardening](evidence/container-native-hardening-2026-10-27.json).
+[container-native hardening](../evidence/container-native-hardening-2026-10-27.json).
 
 ## Live OpenCode container UAT (2026-10-27)
 
@@ -123,9 +123,9 @@ The Campaign authorization label remains `AUTHORIZED`; the Run (`ACCEPTED`) and
 Quality Gate are the authoritative execution and quality states. This is a
 single real-provider container journey, not independent security certification,
 SEC-01, deployment, Windows or Product Owner personal UAT. Evidence:
-[container-native live UAT](evidence/container-native-live-uat-2026-10-27.json)
+[container-native live UAT](../evidence/container-native-live-uat-2026-10-27.json)
 and the
-[certification manifest](evidence/container-native-live-uat-certification-manifest.json).
+[certification manifest](../evidence/container-native-live-uat-certification-manifest.json).
 
 ## Real-provider acceptance preparation (2026-10-29)
 

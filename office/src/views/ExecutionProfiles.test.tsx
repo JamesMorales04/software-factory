@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CoreApiError, type ExecutionProfile } from "../coreApi";
@@ -399,5 +399,49 @@ describe("ExecutionProfiles", () => {
     expect(screen.queryByLabelText(/Máximo de intentos/)).toBeNull();
     expect(screen.queryByLabelText(/Máximo de turnos/)).toBeNull();
     expect(screen.queryByLabelText(/fecha límite de la Campaña/)).toBeNull();
+  });
+
+  it("localizes new profile defaults instead of hardcoding English", async () => {
+    mockList([]);
+    render(
+      <I18nProvider initialLocale="es">
+        <ExecutionProfiles />
+      </I18nProvider>,
+    );
+    await screen.findByRole("heading", {
+      name: "Perfiles de ejecución (0)",
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Nuevo perfil" }));
+    expect((screen.getByLabelText("Nombre") as HTMLInputElement).value).toBe(
+      "Equilibrado",
+    );
+    expect(
+      (screen.getByLabelText("Descripción") as HTMLTextAreaElement).value,
+    ).toBe("Perfil de ejecución solo-política");
+  });
+
+  it("validates finite bounds for both R0 and R1 autonomy slots", async () => {
+    render(<ExecutionProfiles />);
+    await screen.findByRole("heading", {
+      name: "Execution profiles (2)",
+    });
+    await userEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+    await userEvent.click(screen.getByText("Progress and autonomy"));
+    await userEvent.click(
+      screen.getByLabelText("Enable autonomous diagnosis and bounded repair"),
+    );
+    const r1Points = screen.getByLabelText("R1 repair point budget (max 5)");
+    await userEvent.clear(r1Points);
+    await userEvent.type(r1Points, "6");
+    const save = screen.getByRole("button", { name: "Save revision" });
+    const form = save.closest("form");
+    if (!form) throw new Error("missing profile form");
+    fireEvent.submit(form);
+    expect(
+      await screen.findByText(
+        /Autonomous repair requires a positive R0 budget/,
+      ),
+    ).toBeDefined();
+    expect(mocks.updateExecutionProfile).not.toHaveBeenCalled();
   });
 });

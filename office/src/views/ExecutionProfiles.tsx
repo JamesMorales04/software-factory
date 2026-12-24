@@ -29,6 +29,7 @@ import {
 } from "../executionDefaults";
 import { formatTimestamp } from "../format";
 import { type MessageKey, useI18n } from "../i18n";
+import { errorMessage, isStaleConflict } from "../lib/errors";
 
 const CATEGORIES: ExecutionProfileCategory[] = [
   "BUDGET",
@@ -134,12 +135,12 @@ interface ProfileDraft {
   reviewPolicyReported: boolean;
 }
 
-function newDraft(): ProfileDraft {
+function newDraft(t: ReturnType<typeof useI18n>["t"]): ProfileDraft {
   return {
     id: null,
     expectedRevision: null,
-    name: "Balanced",
-    description: "Policy-only execution profile",
+    name: t("execProfiles.new.defaultName"),
+    description: t("execProfiles.new.defaultDescription"),
     category: "BALANCED",
     operations: { ...DEFAULT_OPERATION_LIMITS },
     progress: { ...DEFAULT_PROGRESS_POLICY },
@@ -188,12 +189,6 @@ function draftToWrite(draft: ProfileDraft): ExecutionProfileWrite {
       ).filter((id) => draft.reviewSpecializations.includes(id)),
     },
   };
-}
-
-function errorMessage(cause: unknown, fallback: string): string {
-  if (cause instanceof CoreApiError) return cause.message;
-  if (cause instanceof Error && cause.message !== "") return cause.message;
-  return fallback;
 }
 
 function validateDraft(
@@ -252,15 +247,15 @@ function validateDraft(
   if (autonomy?.enabled) {
     const points = autonomy.repairPointBudgets;
     const cycles = autonomy.repairCycleBudgets;
+    const inRange = (value: number, min: number, max: number) =>
+      Number.isFinite(value) && value >= min && value <= max;
     if (
-      !Number.isFinite(points[0]) ||
-      points[0] < 1 ||
-      points[0] > 40 ||
-      !Number.isFinite(cycles[0]) ||
-      cycles[0] < 1 ||
-      cycles[0] > 10 ||
-      points[1] > 5 ||
-      cycles[1] > 1 ||
+      points.length !== 4 ||
+      cycles.length !== 4 ||
+      !inRange(points[0], 1, 40) ||
+      !inRange(cycles[0], 1, 10) ||
+      !inRange(points[1], 0, 5) ||
+      !inRange(cycles[1], 0, 1) ||
       points[2] !== 0 ||
       cycles[2] !== 0 ||
       points[3] !== 0 ||
@@ -297,7 +292,7 @@ function reviewPolicySummary(
 }
 
 export function ExecutionProfiles() {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, locale } = useI18n();
   const [profiles, setProfiles] = useState<ExecutionProfile[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -402,7 +397,7 @@ export function ExecutionProfiles() {
 
   function startNewProfile() {
     setSelectedId(null);
-    setDraft(newDraft());
+    setDraft(newDraft(t));
     setFormError(null);
     setStale(false);
     setNotice(null);
@@ -465,11 +460,7 @@ export function ExecutionProfiles() {
       );
       await load();
     } catch (cause) {
-      if (
-        cause instanceof CoreApiError &&
-        cause.status === 409 &&
-        cause.message.includes("stale")
-      ) {
+      if (isStaleConflict(cause, "EXECUTION_PROFILE_STALE")) {
         setStale(true);
         setFormError(null);
       } else {
@@ -583,9 +574,15 @@ export function ExecutionProfiles() {
         </div>
 
         <p className="muted">
+          <span className="ui-visually-hidden">
+            {t("execProfiles.metaAria", {
+              date: lastLoadedAt ? formatTimestamp(lastLoadedAt, locale) : "—",
+              projects: projects.length,
+            })}
+          </span>
           {t("execProfiles.meta", {
-            date: lastLoadedAt ? formatTimestamp(lastLoadedAt) : "—",
-            providers: projects.length,
+            date: lastLoadedAt ? formatTimestamp(lastLoadedAt, locale) : "—",
+            projects: projects.length,
           })}
         </p>
         <p className="muted">{t("execProfiles.routeSourceNote")}</p>
@@ -616,7 +613,7 @@ export function ExecutionProfiles() {
           />
         ) : (
           <div className="execution-profiles-table">
-            <table>
+            <table aria-label={t("execProfiles.table.aria")}>
               <thead>
                 <tr>
                   <th scope="col">{t("execProfiles.table.profile")}</th>
@@ -668,7 +665,9 @@ export function ExecutionProfiles() {
                         <Badge
                           tone={profile.executable ? "success" : "attention"}
                         >
-                          {profile.executable ? "EXECUTABLE" : "DRAFT"}
+                          {profile.executable
+                            ? t("execProfiles.badge.executable")
+                            : t("execProfiles.badge.draft")}
                         </Badge>
                       )}
                       {(profile.warnings?.length ?? 0) > 0 && (
@@ -725,7 +724,9 @@ export function ExecutionProfiles() {
                 <Badge
                   tone={selectedProfile.executable ? "success" : "attention"}
                 >
-                  {selectedProfile.executable ? "EXECUTABLE" : "DRAFT"}
+                  {selectedProfile.executable
+                    ? t("execProfiles.badge.executable")
+                    : t("execProfiles.badge.draft")}
                 </Badge>
               )}
               <span>

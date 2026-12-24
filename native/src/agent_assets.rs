@@ -24,7 +24,7 @@ pub const AGENT_ASSET_REVISION: &str = "agent-assets.v1";
 /// SHA-256 of the sorted `path<TAB>sha256` manifest of all code-owned assets.
 /// `assert_contract()` fails closed when an asset changes without updating it.
 pub const CODE_OWNED_MANIFEST_SHA256: &str =
-    "23458fc138c558e7b81ff847ef7003cf2855811a1d0f4fba0372d85906203c1f";
+    "fb733699621c6c790a281d9f48550d1c60e3b01a34a9f1994232e6893c6f6318";
 
 pub const MAX_COMMON_PROMPT_BYTES: usize = 24 * 1024;
 pub const MAX_PROMPT_BYTES: usize = 32 * 1024;
@@ -1475,7 +1475,7 @@ pub fn compose_bundle(
     })
 }
 
-fn expected_contract_paths() -> BTreeSet<&'static str> {
+fn expected_contract_paths() -> Result<BTreeSet<&'static str>, AgentAssetError> {
     let mut expected = BTreeSet::new();
     for path in COMMON_PROMPT_PATHS {
         expected.insert(path);
@@ -1484,7 +1484,7 @@ fn expected_contract_paths() -> BTreeSet<&'static str> {
         expected.insert(path);
     }
     for role in CANONICAL_ROLES {
-        expected.insert(match role {
+        let system_path = match role {
             "lead" => "prompts/lead/SYSTEM.md",
             "triage" => "prompts/triage/SYSTEM.md",
             "planner" => "prompts/planner/SYSTEM.md",
@@ -1495,9 +1495,14 @@ fn expected_contract_paths() -> BTreeSet<&'static str> {
             "repairer" => "prompts/repairer/SYSTEM.md",
             "reviewer" => "prompts/reviewer/SYSTEM.md",
             "operation_manager" => "prompts/operation_manager/SYSTEM.md",
-            _ => unreachable!(),
-        });
-        expected.insert(match role {
+            other => {
+                return Err(AgentAssetError::invalid(format!(
+                    "canonical role `{other}` has no SYSTEM prompt path"
+                )));
+            }
+        };
+        expected.insert(system_path);
+        let skill_path = match role {
             "lead" => "skills/role/lead/SKILL.md",
             "triage" => "skills/role/triage/SKILL.md",
             "planner" => "skills/role/planner/SKILL.md",
@@ -1508,11 +1513,16 @@ fn expected_contract_paths() -> BTreeSet<&'static str> {
             "repairer" => "skills/role/repairer/SKILL.md",
             "reviewer" => "skills/role/reviewer/SKILL.md",
             "operation_manager" => "skills/role/operation_manager/SKILL.md",
-            _ => unreachable!(),
-        });
+            other => {
+                return Err(AgentAssetError::invalid(format!(
+                    "canonical role `{other}` has no role skill path"
+                )));
+            }
+        };
+        expected.insert(skill_path);
     }
     for spec in ACTION_SPECS {
-        expected.insert(match (spec.role, spec.action) {
+        let action_path = match (spec.role, spec.action) {
             ("lead", "route") => "prompts/lead/actions/route.md",
             ("triage", "assess") => "prompts/triage/actions/assess.md",
             ("planner", "work-graph") => "prompts/planner/actions/work-graph.md",
@@ -1531,8 +1541,13 @@ fn expected_contract_paths() -> BTreeSet<&'static str> {
             ("reviewer", "review") => "prompts/reviewer/actions/review.md",
             ("reviewer", "combined-review") => "prompts/reviewer/actions/combined-review.md",
             ("operation_manager", "supervise") => "prompts/operation_manager/actions/supervise.md",
-            _ => unreachable!(),
-        });
+            (role, action) => {
+                return Err(AgentAssetError::invalid(format!(
+                    "action spec `{role}/{action}` has no prompt action path"
+                )));
+            }
+        };
+        expected.insert(action_path);
     }
     expected.insert("skills/role/reviewer/base/SKILL.md");
     expected.insert("skills/role/reviewer/functional/SKILL.md");
@@ -1541,7 +1556,7 @@ fn expected_contract_paths() -> BTreeSet<&'static str> {
     expected.insert("skills/role/reviewer/security/SKILL.md");
     expected.insert("skills/role/reviewer/testing/SKILL.md");
     expected.insert("skills/role/reviewer/operability/SKILL.md");
-    expected
+    Ok(expected)
 }
 
 /// Fail-closed contract validation of the entire code-owned asset tree.
@@ -1635,7 +1650,7 @@ pub fn assert_contract() -> Result<(), AgentAssetError> {
         )));
     }
 
-    let expected = expected_contract_paths();
+    let expected = expected_contract_paths()?;
     if observed_paths != expected {
         let missing: Vec<&str> = expected.difference(&observed_paths).copied().collect();
         let unexpected: Vec<&str> = observed_paths.difference(&expected).copied().collect();
@@ -1699,6 +1714,7 @@ mod tests {
     fn contract_assets_match_expected_tree() {
         assert_contract().expect("contract must pass");
         let expected: BTreeSet<String> = expected_contract_paths()
+            .expect("expected prompt paths")
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -2421,6 +2437,409 @@ mod tests {
                 let bundle = compose_bundle(role, spec.action, &options).unwrap();
                 assert_eq!(bundle.schema_id, spec.output_schema);
             }
+        }
+    }
+
+    const ALL_CONTRACT_SCHEMAS: &[&str] = &[
+        "factory.change_set.v1",
+        "factory.combined_review_receipt.v1",
+        "factory.environment_review.v1",
+        "factory.evidence_pack.v1",
+        "factory.knowledge_pack.v1",
+        "factory.license_evidence_review.v1",
+        "factory.plan_consistency.v1",
+        "factory.review_receipt.v1",
+        "factory.routing_decision.v1",
+        "factory.skill_proposal.v1",
+        "factory.spec_draft.v1",
+        "factory.stack_architecture.v1",
+        "factory.supervision_finding.v1",
+        "factory.triage_decision.v1",
+        "factory.work_graph.v1",
+    ];
+    const PLANNER_SCHEMAS: &[&str] = &[
+        "factory.work_graph.v1",
+        "factory.plan_consistency.v1",
+        "factory.stack_architecture.v1",
+        "factory.environment_review.v1",
+    ];
+    const LIBRARIAN_SCHEMAS: &[&str] = &[
+        "factory.knowledge_pack.v1",
+        "factory.skill_proposal.v1",
+        "factory.license_evidence_review.v1",
+    ];
+    const REVIEWER_SCHEMAS: &[&str] = &[
+        "factory.review_receipt.v1",
+        "factory.combined_review_receipt.v1",
+    ];
+
+    /// Explicit code-owned prompt/skill to output-schema mapping. Every asset
+    /// is listed so a prompt can only reference fields present in the schema
+    /// it is composed with.
+    const PROMPT_SCHEMA_MAP: &[(&str, &[&str])] = &[
+        ("prompts/common/policy.md", ALL_CONTRACT_SCHEMAS),
+        (
+            "prompts/common/authority-boundaries.md",
+            ALL_CONTRACT_SCHEMAS,
+        ),
+        ("prompts/common/untrusted-data.md", ALL_CONTRACT_SCHEMAS),
+        ("prompts/common/evidence-contract.md", ALL_CONTRACT_SCHEMAS),
+        ("prompts/common/output-contract.md", ALL_CONTRACT_SCHEMAS),
+        (
+            "prompts/common/tool-and-scope-rules.md",
+            ALL_CONTRACT_SCHEMAS,
+        ),
+        (
+            "skills/factory-core-protocol/SKILL.md",
+            ALL_CONTRACT_SCHEMAS,
+        ),
+        (
+            "skills/factory-self-maintenance/SKILL.md",
+            ALL_CONTRACT_SCHEMAS,
+        ),
+        (
+            "skills/factory-repo-operations/SKILL.md",
+            ALL_CONTRACT_SCHEMAS,
+        ),
+        ("prompts/lead/SYSTEM.md", &["factory.routing_decision.v1"]),
+        ("prompts/triage/SYSTEM.md", &["factory.triage_decision.v1"]),
+        ("prompts/planner/SYSTEM.md", PLANNER_SCHEMAS),
+        ("prompts/spec_manager/SYSTEM.md", &["factory.spec_draft.v1"]),
+        ("prompts/explorer/SYSTEM.md", &["factory.evidence_pack.v1"]),
+        ("prompts/librarian/SYSTEM.md", LIBRARIAN_SCHEMAS),
+        ("prompts/implementer/SYSTEM.md", &["factory.change_set.v1"]),
+        ("prompts/repairer/SYSTEM.md", &["factory.change_set.v1"]),
+        ("prompts/reviewer/SYSTEM.md", REVIEWER_SCHEMAS),
+        (
+            "prompts/operation_manager/SYSTEM.md",
+            &["factory.supervision_finding.v1"],
+        ),
+        (
+            "prompts/lead/actions/route.md",
+            &["factory.routing_decision.v1"],
+        ),
+        (
+            "prompts/triage/actions/assess.md",
+            &["factory.triage_decision.v1"],
+        ),
+        (
+            "prompts/planner/actions/work-graph.md",
+            &["factory.work_graph.v1"],
+        ),
+        (
+            "prompts/planner/actions/plan-consistency.md",
+            &["factory.plan_consistency.v1"],
+        ),
+        (
+            "prompts/planner/actions/stack-architecture.md",
+            &["factory.stack_architecture.v1"],
+        ),
+        (
+            "prompts/planner/actions/environment-review.md",
+            &["factory.environment_review.v1"],
+        ),
+        (
+            "prompts/spec_manager/actions/specify.md",
+            &["factory.spec_draft.v1"],
+        ),
+        (
+            "prompts/explorer/actions/explore.md",
+            &["factory.evidence_pack.v1"],
+        ),
+        (
+            "prompts/librarian/actions/research.md",
+            &["factory.knowledge_pack.v1"],
+        ),
+        (
+            "prompts/librarian/actions/skill-author.md",
+            &["factory.skill_proposal.v1"],
+        ),
+        (
+            "prompts/librarian/actions/source-license-review.md",
+            &["factory.license_evidence_review.v1"],
+        ),
+        (
+            "prompts/implementer/actions/implement.md",
+            &["factory.change_set.v1"],
+        ),
+        (
+            "prompts/repairer/actions/repair.md",
+            &["factory.change_set.v1"],
+        ),
+        (
+            "prompts/reviewer/actions/review.md",
+            &["factory.review_receipt.v1"],
+        ),
+        (
+            "prompts/reviewer/actions/combined-review.md",
+            &["factory.combined_review_receipt.v1"],
+        ),
+        (
+            "prompts/operation_manager/actions/supervise.md",
+            &["factory.supervision_finding.v1"],
+        ),
+        (
+            "skills/role/lead/SKILL.md",
+            &["factory.routing_decision.v1"],
+        ),
+        (
+            "skills/role/triage/SKILL.md",
+            &["factory.triage_decision.v1"],
+        ),
+        ("skills/role/planner/SKILL.md", PLANNER_SCHEMAS),
+        (
+            "skills/role/spec_manager/SKILL.md",
+            &["factory.spec_draft.v1"],
+        ),
+        (
+            "skills/role/explorer/SKILL.md",
+            &["factory.evidence_pack.v1"],
+        ),
+        ("skills/role/librarian/SKILL.md", LIBRARIAN_SCHEMAS),
+        (
+            "skills/role/implementer/SKILL.md",
+            &["factory.change_set.v1"],
+        ),
+        ("skills/role/repairer/SKILL.md", &["factory.change_set.v1"]),
+        ("skills/role/reviewer/SKILL.md", REVIEWER_SCHEMAS),
+        (
+            "skills/role/operation_manager/SKILL.md",
+            &["factory.supervision_finding.v1"],
+        ),
+        ("skills/role/reviewer/base/SKILL.md", REVIEWER_SCHEMAS),
+        ("skills/role/reviewer/functional/SKILL.md", REVIEWER_SCHEMAS),
+        (
+            "skills/role/reviewer/architecture/SKILL.md",
+            REVIEWER_SCHEMAS,
+        ),
+        (
+            "skills/role/reviewer/code-quality/SKILL.md",
+            REVIEWER_SCHEMAS,
+        ),
+        ("skills/role/reviewer/security/SKILL.md", REVIEWER_SCHEMAS),
+        ("skills/role/reviewer/testing/SKILL.md", REVIEWER_SCHEMAS),
+        (
+            "skills/role/reviewer/operability/SKILL.md",
+            REVIEWER_SCHEMAS,
+        ),
+    ];
+
+    fn collect_schema_properties(value: &serde_json::Value, out: &mut BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(properties) = map.get("properties").and_then(|value| value.as_object())
+                {
+                    for (name, schema) in properties {
+                        out.insert(name.clone());
+                        collect_schema_properties(schema, out);
+                    }
+                }
+                for (key, nested) in map {
+                    if key != "properties" {
+                        collect_schema_properties(nested, out);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect_schema_properties(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn field_path_segments(token: &str) -> Option<Vec<String>> {
+        if token.is_empty()
+            || token.starts_with("factory.")
+            || token.contains(char::is_whitespace)
+            || token
+                .chars()
+                .any(|character| matches!(character, '{' | '}' | '(' | ')' | '|' | ':' | ',' | '/'))
+        {
+            return None;
+        }
+        let mut segments = Vec::new();
+        for raw in token.split('.') {
+            let segment = raw
+                .trim_end_matches("[]")
+                .trim_end_matches("()")
+                .trim_start_matches('[')
+                .trim_end_matches(']');
+            if segment.is_empty() {
+                return None;
+            }
+            let bytes = segment.as_bytes();
+            if !bytes[0].is_ascii_lowercase()
+                || !bytes
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            {
+                return None;
+            }
+            segments.push(segment.to_owned());
+        }
+        Some(segments)
+    }
+
+    fn prompt_field_reference_tokens(content: &str) -> BTreeSet<String> {
+        let mut tokens = BTreeSet::new();
+        let mut rest = content;
+        while let Some(start) = rest.find('`') {
+            let after = &rest[start + 1..];
+            let Some(end) = after.find('`') else {
+                break;
+            };
+            let token = &after[..end];
+            if let Some(segments) = field_path_segments(token) {
+                tokens.extend(segments);
+            }
+            rest = &after[end + 1..];
+        }
+        // Unquoted camelCase field names in prose are also checked; this
+        // catches references that were not wrapped in backticks without
+        // treating ordinary prose words as fields.
+        for word in content
+            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        {
+            if word.len() > 1
+                && word
+                    .chars()
+                    .next()
+                    .is_some_and(|character| character.is_ascii_lowercase())
+                && word.bytes().any(|byte| byte.is_ascii_uppercase())
+            {
+                tokens.insert(word.to_owned());
+            }
+        }
+        tokens
+    }
+
+    #[test]
+    fn prompt_field_references_match_registered_output_schemas() {
+        let mut mapped_paths = BTreeSet::new();
+        for (path, schema_ids) in PROMPT_SCHEMA_MAP {
+            assert!(
+                mapped_paths.insert(*path),
+                "prompt schema map repeats {path}"
+            );
+            assert!(!schema_ids.is_empty(), "no schema mapped for {path}");
+            let mut allowed_fields = BTreeSet::new();
+            for schema_id in *schema_ids {
+                let contract = crate::output_contracts::contract_by_schema_id(schema_id)
+                    .unwrap_or_else(|| panic!("unregistered schema {schema_id} for {path}"));
+                collect_schema_properties(&contract.schema, &mut allowed_fields);
+            }
+            assert!(
+                !allowed_fields.is_empty(),
+                "schema {schema_ids:?} for {path} exposes no properties"
+            );
+            let content = asset_content(path).unwrap_or_else(|| panic!("missing asset {path}"));
+            for token in prompt_field_reference_tokens(content) {
+                if allowed_fields.contains(&token) {
+                    continue;
+                }
+                // Roles, action names and enum/literal keywords are vocabulary,
+                // not output fields.
+                const NON_FIELD_WORDS: &[&str] = &[
+                    "lead",
+                    "triage",
+                    "planner",
+                    "spec_manager",
+                    "explorer",
+                    "librarian",
+                    "implementer",
+                    "repairer",
+                    "reviewer",
+                    "operation_manager",
+                    "route",
+                    "assess",
+                    "plan",
+                    "work-graph",
+                    "plan-consistency",
+                    "stack-architecture",
+                    "environment-review",
+                    "specify",
+                    "explore",
+                    "research",
+                    "skill-author",
+                    "source-license-review",
+                    "implement",
+                    "repair",
+                    "review",
+                    "combined-review",
+                    "supervise",
+                    "functional",
+                    "architecture",
+                    "code_quality",
+                    "security",
+                    "testing",
+                    "operability",
+                    "owner",
+                    "none",
+                    "null",
+                ];
+                if NON_FIELD_WORDS.contains(&token.as_str()) {
+                    continue;
+                }
+                // Explicitly prohibited names may be mentioned to forbid them,
+                // but must never exist in a schema.
+                const PROHIBITED_FIELD_MENTIONS: &[&str] = &["scopeGrant"];
+                if PROHIBITED_FIELD_MENTIONS.contains(&token.as_str()) {
+                    assert!(
+                        !allowed_fields.contains(&token),
+                        "prohibited field {token} exists in {schema_ids:?}"
+                    );
+                    continue;
+                }
+                panic!(
+                    "{path} references `{token}` but mapped schemas {schema_ids:?} have no such property"
+                );
+            }
+        }
+        let expected: BTreeSet<String> = expected_contract_paths()
+            .expect("expected prompt paths")
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mapped: BTreeSet<String> = mapped_paths.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            mapped, expected,
+            "every code-owned prompt/skill must have an explicit schema mapping"
+        );
+        let mut all_fields = BTreeSet::new();
+        for contract in crate::output_contracts::contracts() {
+            collect_schema_properties(&contract.schema, &mut all_fields);
+        }
+        for forbidden in [
+            "scopeGrant",
+            "independent",
+            "outcome",
+            "limitations",
+            "blocked",
+            "incomplete",
+            "requestedAssignments",
+            "reviewerAssignments",
+        ] {
+            assert!(
+                !all_fields.contains(forbidden),
+                "forbidden field {forbidden} must not exist in any output contract"
+            );
+        }
+        for path in [
+            "prompts/operation_manager/SYSTEM.md",
+            "prompts/operation_manager/actions/supervise.md",
+            "skills/role/operation_manager/SKILL.md",
+        ] {
+            let content = asset_content(path).expect("operation manager asset exists");
+            assert!(
+                content.contains("`finding`") && content.contains("`proposal`"),
+                "{path} must document the finding/proposal wrapper"
+            );
+            assert!(
+                content.contains("factory.intervention_proposal.v1"),
+                "{path} must document the nested proposal schema id"
+            );
         }
     }
 

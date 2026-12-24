@@ -16,7 +16,7 @@ export function ReceiptEvidenceTable({
 }: {
   receipts: QualityReceipt[];
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const roles: QualityRole[] = ["verifier", "reviewer"];
   return (
     <div className="table-responsive">
@@ -77,7 +77,7 @@ export function ReceiptEvidenceTable({
                   className="muted"
                   data-label={t("evidence.receipts.received")}
                 >
-                  {formatTimestamp(receipt.received_at)}
+                  {formatTimestamp(receipt.received_at, locale)}
                   <div>
                     {t("evidence.receipts.receipt", {
                       id: shortId(receipt.receipt_id),
@@ -98,7 +98,7 @@ export function ReceiptModelProvenance({
 }: {
   receipts: QualityReceipt[];
 }) {
-  const { t } = useI18n();
+  const { t, locale, formatNumber } = useI18n();
   const modelReceipts = receipts.filter(
     (receipt) => receipt.mechanism !== "DETERMINISTIC",
   );
@@ -120,10 +120,10 @@ export function ReceiptModelProvenance({
               : t("common.notRecorded"),
             usage: receipt.usage_known
               ? t("evidence.usage", {
-                  input: receipt.input_tokens.toLocaleString(),
-                  output: receipt.output_tokens.toLocaleString(),
-                  total: receipt.total_tokens.toLocaleString(),
-                  cost: formatCostMicros(receipt.cost_micros),
+                  input: formatNumber(receipt.input_tokens),
+                  output: formatNumber(receipt.output_tokens),
+                  total: formatNumber(receipt.total_tokens),
+                  cost: formatCostMicros(receipt.cost_micros, locale),
                 })
               : t("evidence.usageUnmeasured"),
           })}
@@ -197,7 +197,7 @@ export function QualityGatePanel({
   candidateId: string;
   finalSource?: CandidateFinalSource | null;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   if (!gate) {
     return (
       <div className="ui-callout ui-callout--attention" role="status">
@@ -217,7 +217,7 @@ export function QualityGatePanel({
         <StatusBadge status={gate.outcome} />{" "}
         <span className="muted">
           {t("evidence.gate.decided", {
-            date: formatTimestamp(gate.decided_at),
+            date: formatTimestamp(gate.decided_at, locale),
           })}
         </span>
       </p>
@@ -292,7 +292,7 @@ export function CandidateFinalSourceBadge({
 }
 
 export function CandidateIdentity({ candidate }: { candidate: Candidate }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   return (
     <dl className="detail">
       <dt>{t("evidence.identity.commit")}</dt>
@@ -320,7 +320,7 @@ export function CandidateIdentity({ candidate }: { candidate: Candidate }) {
         <CandidateFinalSourceBadge source={candidate.final_source} />
       </dd>
       <dt>{t("evidence.identity.recorded")}</dt>
-      <dd>{formatTimestamp(candidate.created_at)}</dd>
+      <dd>{formatTimestamp(candidate.created_at, locale)}</dd>
     </dl>
   );
 }

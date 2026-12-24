@@ -63,7 +63,7 @@ credential confinement are not certified. The current executable next step is
 the real OpenCode prompt/abort/cleanup HTTP path with a local fake server,
 followed by in-flight WorkGraph restart and security closure. See the
 [closure ledger](native-rust-closure.md) and
-[deletion map](native-rust-deletion-map.md) for exact blockers and files.
+[deletion map](../evidence/history/implementation/native-rust-deletion-map.md) for exact blockers and files.
 
 **Date:** 2026-10-23 UTC. **Repository:** `JamesMorales04/software-factory`. **Branch:** `native-rust-replacement-20261023`. **Base and entry HEAD:** `102d7ba29295554bd61ae71956347a025d219d7b` (`origin/main`). **Verified code commit:** `f255f0c348838e36d15555d7db7242e36d10f842`. Run `git rev-parse HEAD` for the current documentation tip; a commit cannot embed its own SHA. The entry S4-D checkout was dirty at `9c6aa4a` with seven tracked modifications and was left untouched. This branch was created as a separate worktree at `/home/james/Escritorio/Development/software-factory-native-rust`.
 
@@ -127,7 +127,7 @@ At campaign entry, only PR #16 was open: `f1-s4-d-intelligent-lead` head `19cb49
 
 The code tree described below is committed on this branch. Run `git log -1 --format=%H` for the exact candidate SHA; this text cannot embed its own commit. Evidence was rerun at that tree before commit and remains author-run until independent review. The dated evidence above for `f255f0c` remains historical and does not describe this slice.
 
-The intended cutover layout remains to move the staged Rust backend from `native/` into `core/` after verified Go deletion. The migration matrix is [native-rust-migration-matrix.md](native-rust-migration-matrix.md); all rows remain incomplete and legacy deletion is not yet ready. The Rust implementation is still additive beside the active Go Core/Worker and old Office integration.
+The intended cutover layout remains to move the staged Rust backend from `native/` into `core/` after verified Go deletion. The migration matrix is [native-rust-migration-matrix.md](../evidence/history/implementation/native-rust-migration-matrix.md); all rows remain incomplete and legacy deletion is not yet ready. The Rust implementation is still additive beside the active Go Core/Worker and old Office integration.
 
 ### Current implementation and evidence
 
@@ -169,8 +169,8 @@ New normative and recovery artifacts:
 
 - [Rust engineering standards](../engineering/rust-standards.md) — canonical Rust design, ownership, errors, async/process lifecycle, security, transactions, protocols, testing, dependencies, observability, performance and review rules.
 - [Rust engineering skill](../../.agents/skills/rust-engineering/SKILL.md) with six focused references; frontmatter and reference links validated locally. The skill is discoverable under the repository `.agents/skills/` convention and referenced from `AGENTS.md`.
-- [S4-D Rust recovery matrix](s4d-rust-recovery-matrix.md) — every material PR #16 capability is accounted for with source commit/paths, invariants, Rust destination, reusable oracle, adaptations, truthful status and deletion readiness.
-- [Migration matrix](native-rust-migration-matrix.md) updated to link the S4-D inventory and reconcile the 313 hygiene findings and Podman fixture result.
+- [S4-D Rust recovery matrix](../evidence/history/implementation/s4d-rust-recovery-matrix.md) — every material PR #16 capability is accounted for with source commit/paths, invariants, Rust destination, reusable oracle, adaptations, truthful status and deletion readiness.
+- [Migration matrix](../evidence/history/implementation/native-rust-migration-matrix.md) updated to link the S4-D inventory and reconcile the 313 hygiene findings and Podman fixture result.
 
 S4-D Rust status remains `RUST_NOT_IMPLEMENTED` for semantic assessment, standing delegation, autonomous start/revocation, WorkGraph scheduling, deterministic integration, CAP-014 Rust evaluation and the Rust Office journey. Historical PR #16 evidence is provenance only; it does not certify the Rust branch. ADR-0017 remains Proposed and unratified; no live grant or provider spend is authorized.
 

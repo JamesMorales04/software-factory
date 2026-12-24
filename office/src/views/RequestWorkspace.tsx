@@ -2,11 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { LinkedIssues } from "../components/office/LinkedIssues";
 import { StatusBadge } from "../components/office/StatusBadge";
+import { RequestConversationPanel } from "../components/request/RequestConversationPanel";
+import {
+  type ExtraUsageLoadState,
+  RequestSubscriptionSection,
+} from "../components/request/RequestSubscriptionSection";
 import { Badge } from "../components/ui/Badge";
 import { Button, buttonClass } from "../components/ui/Button";
 import { Checkbox, Select, Textarea } from "../components/ui/Field";
 import {
-  EmptyState,
   ErrorState,
   LoadingState,
   PageHeader,
@@ -23,6 +27,12 @@ import {
 } from "../coreApi";
 import { shortId } from "../format";
 import { useI18n } from "../i18n";
+import {
+  errorMessage,
+  isNotFound,
+  isSubscriptionProvider,
+  subscriptionProviderLabel,
+} from "../lib/errors";
 import { EnvironmentPanel, environmentStatusLabel } from "./EnvironmentPanel";
 import { FundingReadinessPanel } from "./FundingReadiness";
 import { RequestAssessment } from "./RequestAssessment";
@@ -35,27 +45,6 @@ import {
   supportsIntakeFollowUp,
 } from "./RequestState";
 import { RequestTrace } from "./RequestTrace";
-
-function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError
-    ? cause.message
-    : cause instanceof Error
-      ? cause.message
-      : fallback;
-}
-
-function isNotFound(cause: unknown): boolean {
-  return cause instanceof CoreApiError && cause.status === 404;
-}
-
-function messageRoleLabel(
-  role: string,
-  t: ReturnType<typeof useI18n>["t"],
-): string {
-  if (role === "operator") return t("request.conversation.roleOperator");
-  if (role === "system") return t("request.conversation.roleSystem");
-  return role.replaceAll("_", " ");
-}
 
 export function RequestWorkspace() {
   const { requestId = "" } = useParams<{ requestId: string }>();
@@ -78,6 +67,11 @@ export function RequestWorkspace() {
   const [extraUsage, setExtraUsage] = useState<ProviderExtraUsageView | null>(
     null,
   );
+  const [extraUsageState, setExtraUsageState] =
+    useState<ExtraUsageLoadState>("idle");
+  const [extraUsageError, setExtraUsageError] = useState<unknown>(null);
+  const [extraUsageReload, setExtraUsageReload] = useState(0);
+  const [detectedProvider, setDetectedProvider] = useState("");
   const [messageBody, setMessageBody] = useState("");
   const [cancelOpen, setCancelOpen] = useState(false);
   const [repairOpen, setRepairOpen] = useState(false);
@@ -192,20 +186,77 @@ export function RequestWorkspace() {
   useEffect(() => {
     latestRequestId.current = requestId;
     let active = true;
-    coreApi
-      .getProviderExtraUsage("opencode-go")
-      .then((view) => {
-        if (active && latestRequestId.current === requestId)
-          setExtraUsage(view);
-      })
-      .catch(() => {
-        if (active && latestRequestId.current === requestId)
-          setExtraUsage(null);
-      });
+    setDetectedProvider("");
+    void (async () => {
+      try {
+        const readiness = await coreApi.getIntakeFundingReadiness(requestId);
+        if (active && readiness.provider) {
+          setDetectedProvider(readiness.provider);
+          return;
+        }
+      } catch {
+        // Older Core builds may not expose request-scoped funding readiness.
+      }
+      try {
+        const listing = await coreApi.listProviders();
+        const candidate = listing.providers
+          .filter(
+            (entry) =>
+              isSubscriptionProvider(entry.provider) &&
+              entry.configured &&
+              entry.enabled,
+          )
+          .sort(
+            (left, right) => Number(right.isDefault) - Number(left.isDefault),
+          )[0];
+        if (active && candidate) setDetectedProvider(candidate.provider);
+      } catch {
+        // Provider discovery is best-effort; the section stays hidden.
+      }
+    })();
     return () => {
       active = false;
     };
   }, [requestId]);
+
+  const routeProvider =
+    data?.campaign?.authorization?.provider ??
+    data?.proposal?.route?.provider ??
+    "";
+  const resolvedProvider = routeProvider || detectedProvider;
+  const subscriptionProvider = isSubscriptionProvider(resolvedProvider)
+    ? resolvedProvider
+    : null;
+
+  useEffect(() => {
+    void extraUsageReload;
+    let active = true;
+    if (!subscriptionProvider) {
+      setExtraUsage(null);
+      setExtraUsageState("idle");
+      setExtraUsageError(null);
+      return;
+    }
+    setExtraUsageState("loading");
+    setExtraUsageError(null);
+    setExtraUsage(null);
+    coreApi
+      .getProviderExtraUsage(subscriptionProvider)
+      .then((view) => {
+        if (!active || latestRequestId.current !== requestId) return;
+        setExtraUsage(view);
+        setExtraUsageState("ready");
+      })
+      .catch((cause: unknown) => {
+        if (!active || latestRequestId.current !== requestId) return;
+        setExtraUsage(null);
+        setExtraUsageError(cause);
+        setExtraUsageState("error");
+      });
+    return () => {
+      active = false;
+    };
+  }, [requestId, subscriptionProvider, extraUsageReload]);
 
   useEffect(() => {
     setData(null);
@@ -219,6 +270,9 @@ export function RequestWorkspace() {
     setRationale("");
     setApprovedScope(false);
     setExtraUsageConfirmed(false);
+    setExtraUsage(null);
+    setExtraUsageState("idle");
+    setExtraUsageError(null);
     setMessageBody("");
     setCancelOpen(false);
     setCancelReason("");
@@ -458,16 +512,22 @@ export function RequestWorkspace() {
   }
 
   async function saveExtraUsageDeclaration() {
-    if (!extraUsageConfirmed) return;
+    if (!extraUsageConfirmed || !subscriptionProvider) return;
+    const providerLabel = subscriptionProviderLabel(subscriptionProvider);
     await runAction(
       "extra-usage",
       async () => {
-        const next = await coreApi.declareProviderExtraUsage("opencode-go", {
-          statement:
-            "I confirm OpenCode Go Extra Usage is disabled for this Factory provider configuration.",
-          idempotency_key: newIdempotencyKey(),
-        });
+        const next = await coreApi.declareProviderExtraUsage(
+          subscriptionProvider,
+          {
+            statement: t("request.subscription.statementConfig", {
+              provider: providerLabel,
+            }),
+            idempotency_key: newIdempotencyKey(),
+          },
+        );
         setExtraUsage(next);
+        setExtraUsageState("ready");
         setExtraUsageConfirmed(false);
       },
       t("request.subscription.savedOnce"),
@@ -475,11 +535,14 @@ export function RequestWorkspace() {
   }
 
   async function revokeExtraUsageDeclaration() {
+    if (!subscriptionProvider) return;
     await runAction(
       "extra-usage",
       async () => {
-        const next = await coreApi.revokeProviderExtraUsage("opencode-go");
+        const next =
+          await coreApi.revokeProviderExtraUsage(subscriptionProvider);
         setExtraUsage(next);
+        setExtraUsageState("ready");
       },
       t("request.subscription.revoked"),
     );
@@ -487,7 +550,9 @@ export function RequestWorkspace() {
 
   async function confirmSubscription() {
     const persisted = extraUsage?.active === true;
-    if (!data || (!persisted && !extraUsageConfirmed)) return;
+    if (!data || !subscriptionProvider || (!persisted && !extraUsageConfirmed))
+      return;
+    const providerLabel = subscriptionProviderLabel(subscriptionProvider);
     await runAction(
       "subscription",
       async () => {
@@ -498,9 +563,10 @@ export function RequestWorkspace() {
           confirmed_at_ms: now,
           valid_until_ms: now + 24 * 60 * 60 * 1000,
           extra_usage_disabled: persisted ? undefined : true,
-          statement:
-            "I confirm OpenCode Go Extra Usage is disabled for this Factory subscription route.",
-          test_profile_id: "opencode-go-subscription",
+          statement: t("request.subscription.statementRoute", {
+            provider: providerLabel,
+          }),
+          test_profile_id: `${subscriptionProvider}-subscription`,
           idempotency_key: newIdempotencyKey(),
         });
       },
@@ -985,69 +1051,32 @@ export function RequestWorkspace() {
                           ? t("request.next.assessing")
                           : t("request.next.assess")}
                       </Button>
-                      <details className="request-subscription">
-                        <summary>{t("request.subscription.title")}</summary>
-                        <p className="muted">
-                          {t("request.subscription.help")}
-                        </p>
-                        {extraUsage?.active && extraUsage.declaration ? (
-                          <>
-                            <p className="muted" role="status">
-                              {t("request.subscription.persisted").replace(
-                                "{date}",
-                                formatDate(extraUsage.declaration.declaredAt),
-                              )}
-                            </p>
-                            <p className="muted">
-                              {t("request.subscription.persistedHelp")}
-                            </p>
-                            <Button
-                              variant="secondary"
-                              disabled={busy !== null || offline}
-                              onClick={() => void revokeExtraUsageDeclaration()}
-                            >
-                              {busy === "extra-usage"
-                                ? t("request.subscription.saving")
-                                : t("request.subscription.revoke")}
-                            </Button>
-                          </>
-                        ) : (
-                          <>
-                            <Checkbox
-                              label={t("request.subscription.confirm")}
-                              checked={extraUsageConfirmed}
-                              onChange={(event) =>
-                                setExtraUsageConfirmed(event.target.checked)
-                              }
-                              disabled={busy !== null || offline}
-                            />
-                            <Button
-                              variant="secondary"
-                              disabled={
-                                busy !== null || offline || !extraUsageConfirmed
-                              }
-                              onClick={() => void saveExtraUsageDeclaration()}
-                            >
-                              {busy === "extra-usage"
-                                ? t("request.subscription.saving")
-                                : t("request.subscription.saveOnce")}
-                            </Button>
-                          </>
-                        )}
-                        <Button
-                          variant="secondary"
-                          disabled={
-                            busy !== null ||
-                            offline ||
-                            (!extraUsage?.active && !extraUsageConfirmed)
+                      {subscriptionProvider && (
+                        <RequestSubscriptionSection
+                          providerLabel={subscriptionProviderLabel(
+                            subscriptionProvider,
+                          )}
+                          state={extraUsageState}
+                          view={extraUsage}
+                          error={extraUsageError}
+                          confirmed={extraUsageConfirmed}
+                          busy={busy}
+                          offline={offline}
+                          onToggle={setExtraUsageConfirmed}
+                          onRetry={() =>
+                            setExtraUsageReload((value) => value + 1)
                           }
-                          onClick={() => void confirmSubscription()}
-                        >
-                          {busy === "subscription"
-                            ? t("request.subscription.saving")
-                            : t("request.subscription.save")}
-                        </Button>
-                      </details>
+                          onSaveDeclaration={() =>
+                            void saveExtraUsageDeclaration()
+                          }
+                          onRevokeDeclaration={() =>
+                            void revokeExtraUsageDeclaration()
+                          }
+                          onConfirmSubscription={() =>
+                            void confirmSubscription()
+                          }
+                        />
+                      )}
                     </>
                   )}
                   {data.state === "ASSESSING" && (
@@ -1612,112 +1641,17 @@ export function RequestWorkspace() {
             </Panel>
           )}
 
-          <Panel className="request-panel">
-            <div className="section-heading">
-              <h2>{t("request.conversation.title")}</h2>
-              <span className="muted">
-                {t("request.conversation.count", {
-                  count: formatNumber(data.messages.length),
-                })}
-              </span>
-            </div>
-            <p className="muted">
-              {canFollowUp
-                ? t("request.conversation.followUpDescription")
-                : t("request.conversation.description")}
-            </p>
-            {data.parentRequestId && (
-              <p className="muted request-follow-up-parent">
-                {t("request.conversation.followUpFrom")}{" "}
-                <Link
-                  to={`/requests/${encodeURIComponent(data.parentRequestId)}`}
-                >
-                  {shortId(data.parentRequestId)}
-                </Link>
-              </p>
-            )}
-            {followUpRequest && (
-              <div className="ui-callout request-follow-up" role="status">
-                <p>
-                  {t("request.conversation.followUpCreated")}{" "}
-                  <IntakeStateBadge state={followUpRequest.state} />
-                </p>
-                <Link
-                  className={buttonClass("secondary")}
-                  to={`/requests/${encodeURIComponent(followUpRequest.id)}`}
-                >
-                  {t("request.conversation.openFollowUp")}
-                </Link>
-              </div>
-            )}
-            {data.messages.length === 0 ? (
-              <EmptyState
-                title={t("request.conversation.emptyTitle")}
-                description={t("request.conversation.emptyDescription")}
-              />
-            ) : (
-              <ol className="request-messages">
-                {data.messages.map((message) => (
-                  <li
-                    key={message.id}
-                    className={`request-message request-message--${message.role}`}
-                  >
-                    <div className="request-message-head">
-                      <strong>{messageRoleLabel(message.role, t)}</strong>
-                      <time dateTime={message.createdAt}>
-                        {formatDate(message.createdAt)}
-                      </time>
-                    </div>
-                    <p className="request-message-body">{message.body}</p>
-                  </li>
-                ))}
-              </ol>
-            )}
-            {canMessage ? (
-              <form
-                className="request-message-form"
-                onSubmit={(event) => void sendMessage(event)}
-              >
-                <Textarea
-                  label={
-                    canFollowUp
-                      ? t("request.conversation.followUpLabel")
-                      : t("request.conversation.messageLabel")
-                  }
-                  value={messageBody}
-                  onChange={(event) => setMessageBody(event.target.value)}
-                  placeholder={
-                    canFollowUp
-                      ? t("request.conversation.followUpPlaceholder")
-                      : t("request.conversation.messagePlaceholder")
-                  }
-                  disabled={offline}
-                />
-                <div className="request-form-actions">
-                  <Button
-                    type="submit"
-                    disabled={
-                      busy !== null || offline || messageBody.trim() === ""
-                    }
-                  >
-                    {busy === "message"
-                      ? t("request.conversation.sending")
-                      : canFollowUp
-                        ? t("request.conversation.startFollowUp")
-                        : t("request.conversation.send")}
-                  </Button>
-                </div>
-              </form>
-            ) : followUpRequest !== null ? (
-              <p className="muted">
-                {t("request.conversation.followUpExists")}
-              </p>
-            ) : data.plan !== null ? (
-              <p className="muted">{t("request.conversation.frozen")}</p>
-            ) : (
-              <p className="muted">{t("request.conversation.terminal")}</p>
-            )}
-          </Panel>
+          <RequestConversationPanel
+            data={data}
+            canFollowUp={canFollowUp}
+            canMessage={canMessage}
+            followUpRequest={followUpRequest}
+            messageBody={messageBody}
+            onMessageBodyChange={setMessageBody}
+            onSendMessage={(event) => void sendMessage(event)}
+            busy={busy}
+            offline={offline}
+          />
         </div>
 
         <aside className="request-side" aria-label={t("request.details.aria")}>

@@ -6,9 +6,9 @@
 -- Mapping (lossless; row identity, request hashes, amounts and states are
 -- preserved):
 --   * model_call_reservations.role SEMANTIC_REVIEWER -> AGENT, the canonical
---     per-role agent runtime reservation role. If an exact duplicate AGENT
---     identity already exists (same objective/request/state class) the legacy
---     row falls back to the next free canonical role so no evidence is lost.
+--     per-role agent runtime reservation role. The original role is retained
+--     in `legacy_role` so historical attribution stays auditable and a legacy
+--     row never masquerades as a LEAD/EVALUATION decision.
 --   * inference_reservations.role SEMANTIC_REVIEWER -> AUXILIARY, matching the
 --     shared inference ledger's canonical role for per-role agent model work.
 --
@@ -20,18 +20,10 @@
 PRAGMA defer_foreign_keys = ON;
 
 -- ---------------------------------------------------------------------------
--- 1. Runtime settings: semantic review is always enabled; no toggle exists.
+-- 1. Runtime settings: semantic review is always enabled; no toggle exists
+--    and the orphaned compatibility table is retired.
 -- ---------------------------------------------------------------------------
-CREATE TABLE factory_settings_new (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  updated_at TEXT NOT NULL
-);
-
-INSERT INTO factory_settings_new (id, updated_at)
-SELECT id, updated_at FROM factory_settings;
-
-DROP TABLE factory_settings;
-ALTER TABLE factory_settings_new RENAME TO factory_settings;
+DROP TABLE IF EXISTS factory_settings;
 
 -- ---------------------------------------------------------------------------
 -- 2. Shared inference ledger reservations: remap legacy active role.
@@ -90,6 +82,7 @@ DROP INDEX IF EXISTS model_call_ledger_reservation_idx;
 CREATE TABLE model_call_reservations_new (
   reservation_id TEXT PRIMARY KEY,
   role TEXT NOT NULL CHECK (role IN ('LEAD','EVALUATION','AGENT')),
+  legacy_role TEXT NOT NULL DEFAULT '' CHECK (legacy_role IN ('', 'SEMANTIC_REVIEWER')),
   principal_id TEXT NOT NULL,
   project_id TEXT NOT NULL,
   objective_id TEXT NOT NULL,
@@ -121,35 +114,15 @@ CREATE TABLE model_call_reservations_new (
 );
 
 INSERT INTO model_call_reservations_new
-  (reservation_id,role,principal_id,project_id,objective_id,scope_id,provider,model,
+  (reservation_id,role,legacy_role,principal_id,project_id,objective_id,scope_id,provider,model,
    purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
    max_cost_micros,input_tokens,output_tokens,total_tokens,cost_micros,usage_known,
    response_text,state,error,expires_at_ms,created_at,updated_at,
    ledger_reservation_id,dispatched_at_ms,provider_request_id)
 SELECT
    reservation_id,
-   CASE
-     WHEN role <> 'SEMANTIC_REVIEWER' THEN role
-     WHEN NOT EXISTS (
-       SELECT 1 FROM model_call_reservations other
-       WHERE other.role = 'AGENT'
-         AND other.objective_id = m.objective_id
-         AND other.request_sha256 = m.request_sha256
-         AND ((other.state = 'SETTLED' AND m.state = 'SETTLED')
-           OR (other.state IN ('RESERVED','AMBIGUOUS','UNKNOWN')
-               AND m.state IN ('RESERVED','AMBIGUOUS','UNKNOWN')))
-     ) THEN 'AGENT'
-     WHEN NOT EXISTS (
-       SELECT 1 FROM model_call_reservations other
-       WHERE other.role = 'EVALUATION'
-         AND other.objective_id = m.objective_id
-         AND other.request_sha256 = m.request_sha256
-         AND ((other.state = 'SETTLED' AND m.state = 'SETTLED')
-           OR (other.state IN ('RESERVED','AMBIGUOUS','UNKNOWN')
-               AND m.state IN ('RESERVED','AMBIGUOUS','UNKNOWN')))
-     ) THEN 'EVALUATION'
-     ELSE 'LEAD'
-   END,
+   CASE WHEN role = 'SEMANTIC_REVIEWER' THEN 'AGENT' ELSE role END,
+   CASE WHEN role = 'SEMANTIC_REVIEWER' THEN 'SEMANTIC_REVIEWER' ELSE '' END,
    principal_id,project_id,objective_id,scope_id,provider,model,
    purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
    max_cost_micros,input_tokens,output_tokens,total_tokens,cost_micros,usage_known,
@@ -161,10 +134,10 @@ DROP TABLE model_call_reservations;
 ALTER TABLE model_call_reservations_new RENAME TO model_call_reservations;
 
 CREATE UNIQUE INDEX IF NOT EXISTS model_call_settled_identity_idx
-  ON model_call_reservations(role, objective_id, request_sha256)
+  ON model_call_reservations(role, legacy_role, objective_id, request_sha256)
   WHERE state='SETTLED';
 CREATE UNIQUE INDEX IF NOT EXISTS model_call_unresolved_identity_idx
-  ON model_call_reservations(role, objective_id, request_sha256)
+  ON model_call_reservations(role, legacy_role, objective_id, request_sha256)
   WHERE state IN ('RESERVED','AMBIGUOUS','UNKNOWN');
 CREATE INDEX IF NOT EXISTS model_call_scope_idx
   ON model_call_reservations(scope_id, state);
@@ -174,6 +147,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS model_call_ledger_reservation_idx
   ON model_call_reservations(ledger_reservation_id)
   WHERE ledger_reservation_id IS NOT NULL;
 
+-- Carries legacy attribution across migration 0128's idempotent rebuild so a
+-- database that already applied this migration keeps the exact audit trail.
+CREATE TABLE IF NOT EXISTS model_call_legacy_roles_cutover (
+  reservation_id TEXT PRIMARY KEY,
+  legacy_role TEXT NOT NULL CHECK (legacy_role IN ('SEMANTIC_REVIEWER'))
+);
+INSERT OR REPLACE INTO model_call_legacy_roles_cutover (reservation_id, legacy_role)
+SELECT reservation_id, legacy_role FROM model_call_reservations
+WHERE legacy_role <> '';
+
 -- ---------------------------------------------------------------------------
 -- 4. Gate evidence links canonical role verdicts without faking quality rows.
 -- ---------------------------------------------------------------------------
@@ -182,3 +165,26 @@ CREATE TABLE gate_decision_role_verdicts (
   verdict_id TEXT NOT NULL REFERENCES role_verdicts(verdict_id) ON DELETE RESTRICT,
   PRIMARY KEY (candidate_id, verdict_id)
 );
+
+CREATE INDEX gate_decision_role_verdicts_verdict_idx
+  ON gate_decision_role_verdicts(verdict_id);
+
+CREATE TRIGGER gate_decision_role_verdicts_reviewer_only_insert
+BEFORE INSERT ON gate_decision_role_verdicts
+WHEN NOT EXISTS (
+  SELECT 1 FROM role_verdicts v
+  WHERE v.verdict_id = NEW.verdict_id AND v.role = 'reviewer'
+)
+BEGIN
+  SELECT RAISE(ABORT, 'gate decision role verdict must be a reviewer verdict');
+END;
+
+CREATE TRIGGER gate_decision_role_verdicts_reviewer_only_update
+BEFORE UPDATE ON gate_decision_role_verdicts
+WHEN NOT EXISTS (
+  SELECT 1 FROM role_verdicts v
+  WHERE v.verdict_id = NEW.verdict_id AND v.role = 'reviewer'
+)
+BEGIN
+  SELECT RAISE(ABORT, 'gate decision role verdict must be a reviewer verdict');
+END;

@@ -86,6 +86,28 @@ Schemas por acción (contrato de cutover §1): `factory.routing_decision.v1`,
 `factory.change_set.v1`, `factory.review_receipt.v1`,
 `factory.combined_review_receipt.v1` y `factory.supervision_finding.v1`.
 
+Todos los schemas son cerrados y no existe un campo genérico `blocked` o
+`incomplete`. Los prompts, skills y acciones solo pueden citar campos presentes
+en el schema real de cada acción; si la acción no puede completarse de forma
+segura, el modelo no emite un objeto JSON y Core registra el error tipado
+(`AGENT_OUTPUT_INVALID` o el código de la acción). El test de contrato de
+`agent_assets.rs` compara las referencias de campos de prompts/skills contra
+las propiedades del JSON Schema generado de cada contrato.
+
+`factory.supervision_finding.v1` es el schema de transporte generado desde
+`SupervisorModelOutput { finding, proposal }`: el objeto de nivel superior tiene
+exactamente `finding` (con `schema: "factory.supervision_finding.v1"`) y
+`proposal` (`null` o un objeto con `schema: "factory.intervention_proposal.v1"`).
+No existen campos de finding en el nivel superior. Los demás contratos tienen
+la forma directa indicada por su struct Rust: por ejemplo `factory.change_set.v1`
+usa `schema`, `workUnitId`, `baseSha`, `candidateOrdinal`, `parentCandidateSha`,
+`repairPacketId`, `changes`, `tests`, `commands` y `summary` sin campos de
+outcome/status/hashes; `factory.triage_decision.v1` usa `requestKind`, `route`,
+`assurance`, `stack`, `files`, `domains`, `risk`, `expectedWorkUnits`, flags,
+`skillNeeds` y `unknowns` sin `rationale`; `factory.routing_decision.v1` usa
+`schema`, `campaignId`, `operationId`, `nextRole`, `task`, `reason`,
+`escalateToOwner` y `confidence` sin `evidenceRefs`.
+
 Cada sesión, verdict, fila de `role_usage` y fila del inference-ledger registra:
 role-definition revision, route revision, prompt-bundle revision/hash, lista de
 skill revision/hash, schema id/hash y reviewer mode/specialization.
@@ -106,7 +128,9 @@ skill revision/hash, schema id/hash y reviewer mode/specialization.
   política del Owner solo puede endurecer el piso.
 - `COMBINED`: una sesión/principal/modelo, bundle base del reviewer más los
   skills de todas las especialidades requeridas, un solo receipt con
-  `independent=false`; el Gate lo rechaza si el piso exige independencia.
+  `reviewerMode: COMBINED` y `specializations`; el Gate deriva la
+  independencia (no existe campo `independent` en el receipt) y lo rechaza si
+  el piso exige independencia.
 - `INDEPENDENT`: una sesión/principal/receipt por especialidad requerida;
   compartir provider/model está permitido; los overrides opcionales de ruta se
   aplican sobre la ruta base `reviewer` y se heredan si faltan.

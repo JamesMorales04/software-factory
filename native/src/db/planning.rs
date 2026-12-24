@@ -146,9 +146,9 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        let existing: Option<(String, String)> = sqlx::query_as::query_as(
-            "SELECT content_json,content_sha256 FROM planning_artifacts
+        let mut transaction = self.begin_write().await?;
+        let existing: Option<(String, String, String)> = sqlx::query_as::query_as(
+            "SELECT content_json,content_sha256,created_at FROM planning_artifacts
              WHERE request_id=?1 AND kind=?2 AND revision=?3",
         )
         .bind(request_id)
@@ -156,7 +156,7 @@ impl Database {
         .bind(i64::from(revision))
         .fetch_optional(&mut *transaction)
         .await?;
-        if let Some((stored_json, stored_sha256)) = existing {
+        if let Some((stored_json, stored_sha256, stored_created_at)) = existing {
             transaction.commit().await?;
             if stored_sha256 != content_sha256 || stored_json != content_json {
                 return Err(Error::Conflict(
@@ -169,7 +169,7 @@ impl Database {
                 revision,
                 content_json: stored_json,
                 content_sha256: stored_sha256,
-                created_at: now,
+                created_at: stored_created_at,
             });
         }
         sqlx::query::query(
@@ -292,7 +292,7 @@ impl Database {
             ));
         }
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         // A review is an operator decision on a live request. Check the durable
         // withdrawal marker in the same immediate transaction that writes the
         // decision, so a withdrawal committed before this write can never be
@@ -322,7 +322,7 @@ impl Database {
         let latest: Option<ReviewRow> = sqlx::query_as::query_as(
             "SELECT id,request_id,plan_revision,plan_sha256,status,principal_id,rationale,points,reviewed_at
              FROM plan_reviews WHERE request_id=?1
-             ORDER BY rowid DESC LIMIT 1",
+             ORDER BY sequence DESC, rowid DESC LIMIT 1",
         )
         .bind(request_id)
         .fetch_optional(&mut *transaction)
@@ -340,10 +340,16 @@ impl Database {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let reviewed_at = Utc::now().to_rfc3339();
+        let sequence: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT COALESCE(MAX(sequence),0)+1 FROM plan_reviews WHERE request_id=?1",
+        )
+        .bind(request_id)
+        .fetch_one(&mut *transaction)
+        .await?;
         sqlx::query::query(
             "INSERT INTO plan_reviews
-             (id,request_id,plan_revision,plan_sha256,status,principal_id,rationale,points,reviewed_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+             (id,request_id,plan_revision,plan_sha256,status,principal_id,rationale,points,reviewed_at,sequence)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         )
         .bind(&id)
         .bind(request_id)
@@ -354,6 +360,7 @@ impl Database {
         .bind(rationale)
         .bind(i64::from(points))
         .bind(&reviewed_at)
+        .bind(sequence)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -372,13 +379,11 @@ impl Database {
 
     pub async fn latest_plan_review(&self, request_id: &str) -> Result<PlanReviewRecord, Error> {
         let row: Option<ReviewRow> = sqlx::query_as::query_as(
-            // Insertion order, not wall-clock text, is the decision sequence.
-            // `plan_reviews` is append-only and a real SQLite VACUUM preserves
-            // relative rowid order for this TEXT-primary-key table; a future
-            // delete/reinsert path would need an explicit sequence instead.
+            // The monotonic per-request sequence written under the write lock is
+            // the contractual decision order; rowid is only a legacy tie-break.
             "SELECT id,request_id,plan_revision,plan_sha256,status,principal_id,rationale,points,reviewed_at
              FROM plan_reviews WHERE request_id=?1
-             ORDER BY rowid DESC LIMIT 1",
+             ORDER BY sequence DESC, rowid DESC LIMIT 1",
         )
         .bind(request_id)
         .fetch_optional(&self.pool)
@@ -390,7 +395,7 @@ impl Database {
         let rows: Vec<ReviewRow> = sqlx::query_as::query_as(
             "SELECT id,request_id,plan_revision,plan_sha256,status,principal_id,rationale,points,reviewed_at
              FROM plan_reviews WHERE request_id=?1
-             ORDER BY rowid",
+             ORDER BY sequence, rowid",
         )
         .bind(request_id)
         .fetch_all(&self.pool)
@@ -572,6 +577,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replay.content_sha256, first.content_sha256);
+        assert_eq!(
+            replay.created_at, first.created_at,
+            "an idempotent replay returns the persisted timestamp"
+        );
         assert!(
             db.save_planning_artifact("request-artifact", "PLAN", 1, r#"{"lane":"FORMAL_SPEC"}"#)
                 .await
@@ -873,6 +882,89 @@ mod tests {
                 .unwrap()
                 .status,
             "OWNER_APPROVED"
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_review_sequence_is_monotonic_and_contractual() {
+        let db = seeded_db("request-review-sequence-column").await;
+        let plan = db
+            .save_planning_artifact(
+                "request-review-sequence-column",
+                "PLAN",
+                1,
+                r#"{"lane":"DELEGATED"}"#,
+            )
+            .await
+            .unwrap();
+        let review = |status: &'static str, rationale: &'static str| NewPlanReview {
+            request_id: "request-review-sequence-column",
+            plan_revision: 1,
+            plan_sha256: &plan.content_sha256,
+            status,
+            principal_id: "operator",
+            rationale,
+            points: 0,
+        };
+        let first = db
+            .save_plan_review(review("OWNER_APPROVED", "first decision"))
+            .await
+            .unwrap();
+        let second = db
+            .save_plan_review(review("REJECTED", "second decision"))
+            .await
+            .unwrap();
+        let rows: Vec<(String, i64)> = sqlx::query_as::query_as(
+            "SELECT id,sequence FROM plan_reviews WHERE request_id=?1 ORDER BY sequence",
+        )
+        .bind("request-review-sequence-column")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, vec![(first.id.clone(), 1), (second.id.clone(), 2)]);
+        // An out-of-order direct insert (legacy writer) receives the next
+        // sequence from the trigger, not a rowid-dependent position.
+        sqlx::query::query(
+            "INSERT INTO plan_reviews
+             (id,request_id,plan_revision,plan_sha256,status,principal_id,rationale,points,reviewed_at)
+             VALUES ('external-review','request-review-sequence-column',1,?1,'PENDING',
+                     'operator','external decision',0,'2026-01-01T00:00:00Z')",
+        )
+        .bind(&plan.content_sha256)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let latest = db
+            .latest_plan_review("request-review-sequence-column")
+            .await
+            .unwrap();
+        assert_eq!(latest.id, "external-review");
+        let external_sequence: (i64,) = sqlx::query_as::query_as(
+            "SELECT sequence FROM plan_reviews WHERE id='external-review'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(external_sequence.0, 3);
+        // Ordering follows sequence even if an older row has a larger rowid.
+        sqlx::query::query("UPDATE plan_reviews SET sequence=99 WHERE id=?1")
+            .bind(&first.id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let ordered = db
+            .plan_reviews("request-review-sequence-column")
+            .await
+            .unwrap();
+        assert_eq!(ordered[0].id, second.id);
+        assert_eq!(ordered[1].id, "external-review");
+        assert_eq!(ordered[2].id, first.id);
+        assert_eq!(
+            db.latest_plan_review("request-review-sequence-column")
+                .await
+                .unwrap()
+                .id,
+            first.id
         );
     }
 
@@ -1251,7 +1343,7 @@ impl Database {
         }
         let now = Utc::now().to_rfc3339();
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         let latest: Option<i64> = sqlx::query_scalar::query_scalar(
             "SELECT MAX(revision) FROM openspec_projections WHERE request_id=?1",
         )
@@ -1383,7 +1475,7 @@ impl Database {
             .map_err(|_| Error::Validation("finding evidence encoding".into()))?;
         let now = Utc::now().to_rfc3339();
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let existing: Option<FindingDispositionRow> = sqlx::query_as::query_as(
             "SELECT id,request_id,candidate_id,finding_id,route,status,reviewer_principal,
                     resolved_by,evidence_refs_json,owner_principal,owner_decision,created_at,updated_at

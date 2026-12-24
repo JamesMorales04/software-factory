@@ -22,7 +22,7 @@ export interface HandoffBusy {
 }
 
 function HandoffDetail({ detail }: { detail: AgentHandoffDetailDto }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const handoff = detail.handoff;
   return (
     <section
@@ -180,7 +180,7 @@ function HandoffDetail({ detail }: { detail: AgentHandoffDetailDto }) {
                     className="muted"
                     data-label={t("agentRuntime.handoffs.receiptCreated")}
                   >
-                    {formatTimestamp(receipt.createdAt)}
+                    {formatTimestamp(receipt.createdAt, locale)}
                   </td>
                 </tr>
               ))}
@@ -229,7 +229,7 @@ export function AgentRuntimeHandoffs({
   onConfirmCancel: () => void;
   onDismissCancel: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   useEffect(() => {
     if (!cancelTarget) return;
@@ -402,17 +402,17 @@ export function AgentRuntimeHandoffs({
                       >
                         <span className="agent-runtime-note">
                           {t("agentRuntime.handoffs.created", {
-                            date: formatTimestamp(handoff.createdAt),
+                            date: formatTimestamp(handoff.createdAt, locale),
                           })}
                         </span>
                         <span className="agent-runtime-note">
                           {t("agentRuntime.handoffs.updated", {
-                            date: formatTimestamp(handoff.updatedAt),
+                            date: formatTimestamp(handoff.updatedAt, locale),
                           })}
                         </span>
                         <span className="agent-runtime-note">
                           {t("agentRuntime.handoffs.expires", {
-                            date: formatTimestamp(handoff.expiresAt),
+                            date: formatTimestamp(handoff.expiresAt, locale),
                           })}
                         </span>
                       </td>

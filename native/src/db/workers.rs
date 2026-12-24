@@ -1330,7 +1330,7 @@ impl Database {
     ) -> Result<WorkspaceOperationAuthorization, Error> {
         if !matches!(
             operation,
-            "write" | "run" | "finalize" | "apply" | "execute" | "dependencies"
+            "write" | "run" | "finalize" | "apply" | "execute" | "dependencies" | "integrate"
         ) {
             return Err(Error::Invalid("workspace operation"));
         }
@@ -1381,6 +1381,8 @@ impl Database {
             operation,
             "write" | "run" | "finalize" | "apply" | "dependencies"
         ) {
+            // Integration is a provider-free Git merge on a leased Attempt; it
+            // deliberately does not require an active provider session.
             let provider_state: Option<(String,)> = sqlx::query_as::query_as(
                 "SELECT state FROM provider_sessions WHERE attempt_id=?1 AND generation=?2",
             )
@@ -1777,6 +1779,27 @@ mod tests {
     #[test]
     fn fixture_assignments_do_not_require_provider_route_identity() {
         assert!(validate_assignment_provider_route("FIXTURE", "", "", "", "", false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn workspace_operation_authorization_admits_integrate_shape() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-worker-integrate-grant-{}.sqlite",
+            Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        assert!(matches!(
+            db.workspace_operation_authorization("missing-attempt", "worker-1", 1, "integrate")
+                .await,
+            Err(Error::NotFound)
+        ));
+        assert!(matches!(
+            db.workspace_operation_authorization("missing-attempt", "worker-1", 1, "unknown")
+                .await,
+            Err(Error::Invalid(_))
+        ));
+        db.close().await;
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

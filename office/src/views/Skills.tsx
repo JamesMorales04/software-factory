@@ -11,25 +11,21 @@ import {
 } from "../components/ui/Surface";
 import {
   type AgenticSkillRegistryEntry,
+  coreApi,
   type KnowledgeGapRecord,
   type SkillGapRecord,
   type SkillRefreshPackStatus,
   type SkillRefreshStatus,
   type SkillRevision,
-  CoreApiError,
-  coreApi,
 } from "../coreApi";
 import { formatTimestamp, shortId } from "../format";
 import { useI18n } from "../i18n";
+import { errorText } from "../lib/errors";
 import "./knowledge.css";
 
 interface GapProjection {
   knowledge: KnowledgeGapRecord[] | null;
   skills: SkillGapRecord[] | null;
-}
-
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
 }
 
 function scopeTone(scope: string) {
@@ -68,9 +64,8 @@ function packTone(state: SkillRefreshPackStatus["state"]) {
 }
 
 function verifiedSuccesses(entry: AgenticSkillRegistryEntry): number {
-  return entry.uses.filter(
-    (use) => use.outcome === "SUCCESS" && use.verified,
-  ).length;
+  return entry.uses.filter((use) => use.outcome === "SUCCESS" && use.verified)
+    .length;
 }
 
 function failedUses(entry: AgenticSkillRegistryEntry): number {
@@ -80,10 +75,14 @@ function failedUses(entry: AgenticSkillRegistryEntry): number {
 function licenseLabel(
   revision: SkillRevision,
   licenseReviewed: boolean,
+  t: ReturnType<typeof useI18n>["t"],
+  locale: ReturnType<typeof useI18n>["locale"],
 ): string {
-  const reviewed = licenseReviewed ? "REVIEWED" : "UNREVIEWED";
+  const reviewed = licenseReviewed
+    ? t("skills.license.reviewed")
+    : t("skills.license.unreviewed");
   const reviewedAt = revision.licenseReviewedAt
-    ? ` · ${formatTimestamp(revision.licenseReviewedAt)}${
+    ? ` · ${formatTimestamp(revision.licenseReviewedAt, locale)}${
         revision.licenseReviewedBy ? ` (${revision.licenseReviewedBy})` : ""
       }`
     : "";
@@ -207,7 +206,7 @@ function GapLists({ gaps }: { gaps: GapProjection | undefined }) {
 }
 
 export function Skills() {
-  const { t, formatDate } = useI18n();
+  const { t, formatDate, locale } = useI18n();
   const [entries, setEntries] = useState<AgenticSkillRegistryEntry[] | null>(
     null,
   );
@@ -494,7 +493,9 @@ export function Skills() {
                       <p className="muted">
                         {t("skills.license.label")}:{" "}
                         {pack.license ?? t("skills.none")} ·{" "}
-                        {pack.licenseReviewed ? "REVIEWED" : "UNREVIEWED"}
+                        {pack.licenseReviewed
+                          ? t("skills.license.reviewed")
+                          : t("skills.license.unreviewed")}
                       </p>
                       {pack.supersedesRevisionId && (
                         <p className="muted">
@@ -505,8 +506,8 @@ export function Skills() {
                       {pack.revisionId && (
                         <p className="muted">
                           {t("skills.status")}:{" "}
-                          {pack.status ?? t("agentRuntime.value.notRecorded")}{" "}
-                          · {t("skills.scope")}:{" "}
+                          {pack.status ?? t("agentRuntime.value.notRecorded")} ·{" "}
+                          {t("skills.scope")}:{" "}
                           {pack.scope ?? t("agentRuntime.value.notRecorded")}
                         </p>
                       )}
@@ -619,20 +620,22 @@ export function Skills() {
                   </div>
                   <div>
                     <dt>{t("skills.license.label")}</dt>
-                    <dd>{licenseLabel(revision, entry.licenseReviewed)}</dd>
+                    <dd>
+                      {licenseLabel(revision, entry.licenseReviewed, t, locale)}
+                    </dd>
                   </div>
                   <div>
                     <dt>{t("skills.freshness")}</dt>
                     <dd>
                       {t("skills.reviewAfter", {
-                        date: formatTimestamp(revision.reviewAfter),
+                        date: formatTimestamp(revision.reviewAfter, locale),
                       })}
                       {entry.stale ? ` · ${t("skills.reviewDue")}` : ""}
                     </dd>
                   </div>
                   <div>
                     <dt>{t("skills.createdAt")}</dt>
-                    <dd>{formatTimestamp(revision.createdAt)}</dd>
+                    <dd>{formatTimestamp(revision.createdAt, locale)}</dd>
                   </div>
                   <div>
                     <dt>{t("skills.supersedes")}</dt>
@@ -655,7 +658,7 @@ export function Skills() {
                   {revision.expiresAt && (
                     <div>
                       <dt>{t("skills.expires")}</dt>
-                      <dd>{formatTimestamp(revision.expiresAt)}</dd>
+                      <dd>{formatTimestamp(revision.expiresAt, locale)}</dd>
                     </div>
                   )}
                 </dl>
@@ -714,18 +717,7 @@ export function Skills() {
                   >
                     {t("skills.review.action")}
                   </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled
-                    title={t("skills.refreshRevision.unavailable")}
-                  >
-                    {t("skills.refreshRevision.action")}
-                  </Button>
                 </div>
-                <p className="muted">
-                  {t("skills.refreshRevision.unavailable")}
-                </p>
                 {revision.scope === "RUN" && (
                   <>
                     <Button

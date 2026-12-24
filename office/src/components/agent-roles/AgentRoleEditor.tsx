@@ -94,7 +94,7 @@ export function AgentRoleEditor({
   ) => Promise<void>;
   disabled: boolean;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, locale } = useI18n();
   const initialDraft = useMemo(
     () => roleDraftFromRoute(role.configuredRoute),
     [role.configuredRoute],
@@ -242,12 +242,13 @@ export function AgentRoleEditor({
       <dl className="agent-role-meta">
         <div>
           <dt>{t("agentRoles.editor.currentUpdated")}</dt>
-          <dd>{formatTimestamp(role.currentUpdatedAt)}</dd>
+          <dd>{formatTimestamp(role.currentUpdatedAt, locale)}</dd>
         </div>
         <div>
           <dt>{t("agentRoles.editor.defaultRevision")}</dt>
           <dd>
-            {role.defaultRevision} · {formatTimestamp(role.defaultUpdatedAt)}
+            {role.defaultRevision} ·{" "}
+            {formatTimestamp(role.defaultUpdatedAt, locale)}
           </dd>
         </div>
         <div>

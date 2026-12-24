@@ -255,4 +255,54 @@ describe("Access & Devices", () => {
     );
     expect(screen.queryByText("Cancel pairing code")).toBeNull();
   });
+  it("uses an accessible confirmation dialog before revoking a device session", async () => {
+    const user = userEvent.setup();
+    mocks.listDeviceSessions.mockResolvedValue({
+      devices: [
+        {
+          id: "other-1",
+          name: "Phone",
+          status: "CONNECTED",
+          createdAt: "2026-10-27T21:00:00Z",
+          lastActivityAt: "2026-10-27T21:00:00Z",
+          expiresAt: "2026-11-27T22:00:00Z",
+        },
+      ],
+    });
+    render(<AccessDevices />);
+    const revoke = await screen.findByRole("button", { name: "Revoke" });
+    await user.click(revoke);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Revoke Phone's device session?");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.revokeDevice).not.toHaveBeenCalled();
+
+    await user.click(revoke);
+    const confirm = await screen.findByRole("dialog");
+    const confirmButton = Array.from(confirm.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Revoke",
+    );
+    expect(confirmButton).toBeDefined();
+    if (!confirmButton) throw new Error("missing confirm button");
+    await user.click(confirmButton);
+    await waitFor(() =>
+      expect(mocks.revokeDevice).toHaveBeenCalledWith("other-1"),
+    );
+  });
+
+  it("requires dialog confirmation before revoking every device", async () => {
+    const user = userEvent.setup();
+    render(<AccessDevices />);
+    await user.click(
+      await screen.findByRole("button", { name: "Revoke all devices" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(
+      "Revoke every enrolled device session, including this device?",
+    );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.logoutAllDevices).not.toHaveBeenCalled();
+  });
 });

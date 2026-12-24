@@ -32,11 +32,37 @@ pub struct RepositoryInventory {
     pub evidence_refs: Vec<String>,
 }
 
+fn is_pinned_library_version(version: &str) -> bool {
+    let version = version.trim();
+    !version.is_empty() && version != "*" && !version.starts_with("workspace:")
+}
+
 impl RepositoryInventory {
     pub fn library(&self, name: &str) -> Option<&ManifestLibrary> {
         self.libraries
             .iter()
             .find(|library| library.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Normalized package names whose manifest/lockfile version is pinned.
+    /// Evidence paths are intentionally excluded: paths are provenance, not
+    /// installed libraries.
+    pub fn pinned_libraries(&self) -> Vec<String> {
+        let mut names = self
+            .libraries
+            .iter()
+            .filter(|library| {
+                library
+                    .version
+                    .as_deref()
+                    .is_some_and(is_pinned_library_version)
+            })
+            .map(|library| library.name.trim().to_ascii_lowercase())
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>();
+        names.sort();
+        names.dedup();
+        names
     }
 }
 
@@ -159,28 +185,45 @@ pub fn detect_knowledge_gap(
     if mentioned_in_skills {
         reasons.push("semantic skill needs request external library knowledge".into());
     }
-    let manifest_version = inventory
-        .library(library)
-        .and_then(|library| library.version.clone());
-    if let Some(version) = &manifest_version {
-        if version != "*" && !version.starts_with("workspace:") {
+    if let Some(manifest_library) = inventory.library(library) {
+        let manifest_version = manifest_library.version.clone();
+        if manifest_version
+            .as_deref()
+            .is_some_and(is_pinned_library_version)
+        {
             return Err(
                 "the library version is already pinned in the repository manifest; no knowledge gap"
                     .into(),
             );
         }
-        reasons.push(format!(
-            "repository manifest contains an unpinned {} version",
-            library
-        ));
-    } else {
-        reasons.push("the library is absent from known repository manifests".into());
+        if manifest_version
+            .as_deref()
+            .is_some_and(|version| !version.trim().is_empty())
+        {
+            reasons.push(format!(
+                "repository manifest contains an unpinned {} version",
+                library
+            ));
+        } else {
+            reasons.push(format!(
+                "repository manifest records {} without a pinned version",
+                library
+            ));
+        }
+        return Ok(KnowledgeGap {
+            library: library.to_owned(),
+            query: query.to_owned(),
+            reasons,
+            manifest_version,
+            evidence_refs: inventory.evidence_refs.clone(),
+        });
     }
+    reasons.push("the library is absent from known repository manifests".into());
     Ok(KnowledgeGap {
         library: library.to_owned(),
         query: query.to_owned(),
         reasons,
-        manifest_version,
+        manifest_version: None,
         evidence_refs: inventory.evidence_refs.clone(),
     })
 }
@@ -308,5 +351,43 @@ mod tests {
         );
         assert_eq!(libraries.len(), 2);
         assert_eq!(libraries[0].name, "react");
+    }
+
+    #[test]
+    fn pinned_libraries_are_libraries_not_evidence_refs() {
+        let inventory = RepositoryInventory {
+            manifests: vec!["Cargo.toml".into()],
+            libraries: vec![
+                ManifestLibrary {
+                    name: "Chrono".into(),
+                    version: Some("0.4.42".into()),
+                    manifest: "Cargo.toml".into(),
+                },
+                ManifestLibrary {
+                    name: "wildcard".into(),
+                    version: Some("*".into()),
+                    manifest: "Cargo.toml".into(),
+                },
+                ManifestLibrary {
+                    name: "workspace-crate".into(),
+                    version: Some("workspace:1".into()),
+                    manifest: "Cargo.toml".into(),
+                },
+                ManifestLibrary {
+                    name: "unpinned".into(),
+                    version: None,
+                    manifest: "Cargo.toml".into(),
+                },
+            ],
+            evidence_refs: vec!["Cargo.toml".into(), "Cargo.lock".into()],
+        };
+        assert_eq!(inventory.pinned_libraries(), vec!["chrono".to_string()]);
+        assert!(
+            !inventory
+                .pinned_libraries()
+                .iter()
+                .any(|entry| entry == "Cargo.lock" || entry == "Cargo.toml"),
+            "evidence paths must remain separate from installed libraries"
+        );
     }
 }

@@ -105,6 +105,81 @@ class ComposePolicyTests(unittest.TestCase):
             "read-only root filesystem",
         )
 
+    def test_rejects_worker_project_mount(self):
+        self.assert_rejected(
+            lambda c: c["services"]["worker"]["volumes"].append(
+                {
+                    "type": "volume",
+                    "source": "factory-projects",
+                    "target": "/projects",
+                    "read_only": True,
+                }
+            ),
+            "worker: must not mount factory-projects or /projects",
+        )
+
+    def test_rejects_worker_admin_supervisor_token(self):
+        self.assert_rejected(
+            lambda c: c["services"]["worker"]["environment"].__setitem__(
+                "FACTORY_SUPERVISOR_TOKEN_FILE", "/config/supervisor.token"
+            ),
+            "worker: must not receive the admin supervisor token",
+        )
+
+    def test_rejects_worker_wrong_or_missing_worker_token_file(self):
+        def missing(config):
+            config["services"]["worker"]["environment"].pop(
+                "FACTORY_SUPERVISOR_WORKER_TOKEN_FILE", None
+            )
+
+        self.assert_rejected(
+            missing,
+            "worker: must read the dedicated supervisor-worker token file",
+        )
+        self.assert_rejected(
+            lambda c: c["services"]["worker"]["environment"].__setitem__(
+                "FACTORY_SUPERVISOR_WORKER_TOKEN_FILE", "/config/supervisor.token"
+            ),
+            "worker: must read the dedicated supervisor-worker token file",
+        )
+
+    def test_rejects_worker_plaintext_secret(self):
+        self.assert_rejected(
+            lambda c: c["services"]["worker"]["environment"].__setitem__(
+                "FACTORY_SUPERVISOR_WORKER_TOKEN", "leaked-token"
+            ),
+            "worker: secrets must be file-backed",
+        )
+
+    def test_rejects_supervisor_missing_or_swapped_token_files(self):
+        def missing_worker(config):
+            config["services"]["supervisor"]["environment"].pop(
+                "FACTORY_SUPERVISOR_WORKER_TOKEN_FILE", None
+            )
+
+        self.assert_rejected(
+            missing_worker,
+            "supervisor: must read the dedicated worker token file",
+        )
+        self.assert_rejected(
+            lambda c: c["services"]["supervisor"]["environment"].__setitem__(
+                "FACTORY_SUPERVISOR_WORKER_TOKEN_FILE", "/config/supervisor.token"
+            ),
+            "supervisor: must read the dedicated worker token file",
+        )
+        self.assert_rejected(
+            lambda c: c["services"]["supervisor"]["environment"].__setitem__(
+                "FACTORY_SUPERVISOR_TOKEN_FILE", "/config/supervisor-worker.token"
+            ),
+            "supervisor: must read its own admin/operator token file",
+        )
+        self.assert_rejected(
+            lambda c: c["services"]["supervisor"]["environment"].__setitem__(
+                "FACTORY_SUPERVISOR_TOKEN", "plaintext-admin-token"
+            ),
+            "supervisor: secrets must be file-backed",
+        )
+
     def test_rejects_init_bridge_network(self):
         self.assert_rejected(
             lambda c: c["services"]["init"].__setitem__("network_mode", "bridge"),

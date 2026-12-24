@@ -25,9 +25,12 @@ scope.
 5. Declare the decision mechanism honestly: deterministic checks for
    mechanically observable facts, model reasoning only for bounded semantic
    judgment, and hybrid proposals when Core must validate before applying.
-6. Fail closed with a typed error or a blocked/incomplete field in the schema
-   when facts, authority, evidence or context are missing. Never guess and
-   never silently choose a permissive interpretation.
+6. Fail closed when facts, authority, evidence or context are missing. Never
+   guess and never silently choose a permissive interpretation. The output
+   schemas have no generic blocked or incomplete field: if no schema-valid
+   proposal can be produced, stop without emitting a JSON object so Core
+   records the typed failure (`AGENT_OUTPUT_INVALID` or the action's typed
+   error code). Do not invent fields to report the failure.
 7. Canonical vocabulary only. Removed legacy reviewer and generic supervision
    identities are not valid roles or aliases. The canonical roles are `lead`,
    `triage`, `planner`, `spec_manager`, `explorer`, `librarian`,

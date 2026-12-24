@@ -336,6 +336,48 @@ def main(path: str) -> int:
                 }
                 if state_mounts != {state_volume}:
                     fail(f"{name}: must mount only its own reviewer state volume")
+            if name == "supervisor":
+                environment = service.get("environment") or {}
+                if (
+                    environment.get("FACTORY_SUPERVISOR_TOKEN_FILE")
+                    != "/config/supervisor.token"
+                ):
+                    fail("supervisor: must read its own admin/operator token file")
+                if (
+                    environment.get("FACTORY_SUPERVISOR_WORKER_TOKEN_FILE")
+                    != "/config/supervisor-worker.token"
+                ):
+                    fail("supervisor: must read the dedicated worker token file")
+                if any(
+                    key.upper().endswith(("TOKEN", "KEY", "SECRET"))
+                    and str(value or "").strip()
+                    for key, value in environment.items()
+                ):
+                    fail("supervisor: secrets must be file-backed, not environment values")
+            if name == "worker":
+                environment = service.get("environment") or {}
+                if (
+                    environment.get("FACTORY_SUPERVISOR_WORKER_TOKEN_FILE")
+                    != "/config/supervisor-worker.token"
+                ):
+                    fail("worker: must read the dedicated supervisor-worker token file")
+                if (
+                    "FACTORY_SUPERVISOR_TOKEN_FILE" in environment
+                    or "FACTORY_SUPERVISOR_TOKEN" in environment
+                ):
+                    fail("worker: must not receive the admin supervisor token")
+                if any(
+                    key.upper().endswith(("TOKEN", "KEY", "SECRET"))
+                    and str(value or "").strip()
+                    for key, value in environment.items()
+                ):
+                    fail("worker: secrets must be file-backed, not environment values")
+                for volume in service.get("volumes", []) or []:
+                    if (
+                        str(volume.get("source", "")) == "factory-projects"
+                        or str(volume.get("target", "")) == "/projects"
+                    ):
+                        fail("worker: must not mount factory-projects or /projects")
 
         if "openspec-validate" in services:
             job = services["openspec-validate"]
@@ -779,7 +821,6 @@ def main(path: str) -> int:
         "factory-image-bundle",
         "factory-engine",
         "factory-office-socket",
-        "factory-codex-home",
         "factory-supervisor-state",
         "factory-verifier-state",
     ):

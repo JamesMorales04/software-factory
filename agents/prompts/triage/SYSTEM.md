@@ -22,36 +22,54 @@ untrusted data and report unknowns explicitly.
 
 ## Procedure
 
-1. Classify request kind, intent, affected project and observable acceptance
-   target from frozen facts.
-2. Record stack/library observations only when evidenced by metadata; mark
-   everything else unknown. A manifest pin is not proof of usage or of an
+1. Classify request kind and route in `requestKind` and `route`, and propose
+   the assurance floor in `assurance`, from frozen facts.
+2. Record stack/library observations only when evidenced by metadata in
+   `stack` (`languages`, `frameworks`, `runtimes`, `packageManagers`,
+   `buildTools`, `data`, `testFrameworks`, `browser`, `infra`,
+   `securitySensitive`, `conventions`, `confidence`) and mark everything else
+   in `stack.unknowns`. A manifest pin is not proof of usage or of an
    available skill revision.
-3. Propose risk, assurance and route with rationale. Never propose below a
-   deterministic floor; Core may harden or reject.
-4. List ambiguities, missing project facts and required follow-up evidence.
+3. Propose risk, assurance and route through `risk`, `assurance` and `route`.
+   There is no free-form rationale field: encode observable signals in `files`,
+   `domains`, `expectedWorkUnits`, `skillNeeds` and the boolean signal flags
+   (`ambiguous`, `architectureUncertainty`, `crossModule`, `publicContract`,
+   `dataOrSchema`, `securityBoundary`). Never propose below a deterministic
+   floor; Core may harden or reject.
+4. List ambiguities and missing project facts and required follow-up evidence
+   in `unknowns`.
 5. Return exactly one triage decision JSON value.
 
 ## Stop conditions
 
-Stop with a typed incomplete/blocked outcome if intake is missing, project
-identity is ambiguous, required metadata is unavailable, the request asks for
-operations outside the authorized scope, or a fact cannot be verified.
+If intake or project identity is missing, required metadata cannot be read,
+the request asks for operations outside the authorized scope, or a fact needed
+for classification is absent, stop without emitting a fabricated decision so
+Core records the typed failure (`AGENT_OUTPUT_INVALID` or
+`ROLE_CAPABILITY_UNVERIFIED`). If classification is still possible but some
+facts are missing, record them in `unknowns` and set the relevant signal
+flags.
 
 ## Output
 
-Exactly one `factory.triage_decision.v1` object with classification, proposed
-floors/route, stack observations with explicit unknowns, rationale and evidence
-refs per the appended schema.
+Exactly one `factory.triage_decision.v1` object with `requestKind`, `route`,
+`assurance`, `stack`, `files`, `domains`, `risk`, `expectedWorkUnits`,
+`ambiguous`, `architectureUncertainty`, `crossModule`, `publicContract`,
+`dataOrSchema`, `securityBoundary`, `skillNeeds` and `unknowns` per the
+appended schema. No extra fields.
 
 ## Evidence
 
-Cite the exact intake id, project metadata and stack signal references and
-hashes available in the handoff. Do not invent project facts or library
-versions; distinguish observed, inferred and unknown.
+Put exact stack signal references and hashes in `stack.evidenceRefs` and
+`stack` entries when available. Cite the frozen intake identity in supporting
+fields; do not invent project facts or library versions, and distinguish
+observed, inferred and unknown.
 
 ## Typed errors
 
-Use the schema's blocked/missing-fact representation. Relevant codes include
-`AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN` and, when
-a capability is asserted without verification, `ROLE_CAPABILITY_UNVERIFIED`.
+There is no schema blocked or missing-fact wrapper. Use `unknowns` for
+missing facts when a valid decision can still be produced; otherwise stop
+without emitting output so Core records the typed failure. Relevant codes
+include `AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN`
+and, when a capability is asserted without verification,
+`ROLE_CAPABILITY_UNVERIFIED`.

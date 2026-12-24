@@ -4,21 +4,21 @@
 # This is a development harness, not acceptance evidence. It submits committed
 # flakes containing (1) a long-whitespace/nested-let merged config key and (2) a
 # let-bound variable alias to the builder and requires ENVIRONMENT_SANDBOX_DENIED
-# before any Nix realisation. `--privileged` is only the host namespace
-# workaround for Nix sandboxing.
+# before any Nix realisation. It runs rootless without `--privileged` or
+# `label=disable`; if the host cannot run the sandbox rootless, report BLOCKED
+# instead of adding privilege flags.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${FACTORY_ENVIRONMENT_BUILDER_IMAGE:-localhost/software-factory-environment-builder:dev}"
 PIN="${FACTORY_ENVIRONMENT_REAL_NIXPKGS:-github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d}"
+if ! podman image exists "$IMAGE"; then
+  echo "BLOCKED: builder image $IMAGE is not present; build it with compose first" >&2
+  exit 2
+fi
 DIGEST="sha256:$(podman image inspect --format '{{.Id}}' "$IMAGE")"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/factory-real-config-bypass.XXXXXX")"
 trap 'podman unshare rm -rf "$TMP" 2>/dev/null || rm -rf "$TMP"' EXIT
-
-if ! podman image exists "$IMAGE"; then
-  echo "builder image $IMAGE is not present; build it with compose first" >&2
-  exit 2
-fi
 
 mkdir -p "$TMP/cache" "$TMP/src"
 chmod 0777 "$TMP/cache" "$TMP/src"
@@ -150,7 +150,7 @@ for case in merged alias computed; do
   mkdir -p "$TMP/cache/run-$case"
   chmod 0777 "$TMP/cache/run-$case"
   set +e
-  output="$(podman run --rm --privileged --security-opt label=disable \
+  output="$(podman run --rm \
     --entrypoint /usr/local/bin/factory-environment-builder \
     -v "$TMP/cache:/cache:Z" \
     -v "$TMP/src-$case:/inputs/workspace:Z" \

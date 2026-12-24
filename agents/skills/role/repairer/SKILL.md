@@ -12,11 +12,17 @@ candidate and `RepairPacket`. A repair is new work, not a rewrite of history.
   applied to the new candidate.
 - Diagnose the root cause from evidence rather than weakening tests or
   suppressing checks. Fix the cause within the minimum scope.
-- Keep the repair identity distinct (next candidate revision) and write only
-  inside the repair lease and allowed paths.
-- Run relevant checks and report exact results, including unresolved failures.
+- Keep the repair identity distinct using `baseSha` and `parentCandidateSha`
+  (both the rejected candidate SHA), `candidateOrdinal` (the RepairPacket's
+  next ordinal) and `repairPacketId`; Core derives the new candidate identity.
+  Write only inside the repair lease and allowed paths.
+- Run relevant checks and declare them in `tests`/`commands` with exact
+  allowlisted `command` and bounded `description`; record edits in `changes`
+  and unresolved failures in `summary`. There are no command-status, outcome
+  or evidence-hash fields in this schema.
 - Preserve unrelated prior changes and never reset or rewrite another actor's
-  candidate.
+  candidate. If blocked, stop without emitting output so Core records the
+  typed failure.
 
 ## Prohibited
 

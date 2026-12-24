@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n";
 import { ProviderFundingStatus } from "./ProviderFundingStatus";
@@ -9,6 +10,14 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../coreApi", () => ({
   coreApi: mocks,
+  CoreApiError: class CoreApiError extends Error {
+    readonly status: number;
+    readonly code: string | null = null;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  },
 }));
 
 const status = {
@@ -81,5 +90,39 @@ describe("ProviderFundingStatus", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByText("UNSCOPED_PROVIDER_STATUS")).toBeNull();
+  });
+  it("renders a loading state instead of nothing while Core responds", () => {
+    mocks.getSubscriptionFunding.mockReturnValue(new Promise(() => {}));
+    renderStatus();
+    expect(screen.getByText("Loading provider funding status…")).toBeDefined();
+    expect(screen.queryByText("UNSCOPED_PROVIDER_STATUS")).toBeNull();
+  });
+
+  it("keeps a retryable error visible instead of treating it as undeclared", async () => {
+    const user = userEvent.setup();
+    mocks.getSubscriptionFunding
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(status);
+    renderStatus();
+    expect(
+      await screen.findByText(
+        "Provider funding status is unavailable from this Core build.",
+      ),
+    ).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toContain("offline");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("UNSCOPED_PROVIDER_STATUS")).toBeDefined();
+    expect(mocks.getSubscriptionFunding).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders Core-verifiable and admissible fields when Core reports them", async () => {
+    mocks.getSubscriptionFunding.mockResolvedValue({
+      ...status,
+      coreVerifiable: true,
+      admissible: true,
+    });
+    renderStatus();
+    expect(await screen.findByText("VERIFIED")).toBeDefined();
+    expect(screen.getByText("Satisfied")).toBeDefined();
   });
 });

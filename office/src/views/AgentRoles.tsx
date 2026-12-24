@@ -123,7 +123,7 @@ function probeError(
 }
 
 export function AgentRoles() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const [roles, setRoles] = useState<AgentRoleConfigView[]>([]);
   const [capabilities, setCapabilities] = useState<AgentModelCapabilities[]>(
@@ -880,7 +880,7 @@ export function AgentRoles() {
           </span>
           <span className="muted">
             {t("agentRoles.meta.fetched", {
-              date: lastLoadedAt ? formatTimestamp(lastLoadedAt) : "—",
+              date: lastLoadedAt ? formatTimestamp(lastLoadedAt, locale) : "—",
             })}
           </span>
           {refreshing && (

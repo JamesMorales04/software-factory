@@ -69,6 +69,8 @@ pub enum Error {
     PortableConfig(#[from] crate::portable_config::PortableConfigError),
     #[error("quality receipt rejected ({code}): {message}")]
     QualityReceipt { code: String, message: String },
+    #[error("skill registry: {0}")]
+    SkillRegistry(#[from] crate::skill_registry::SkillRegistryError),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -835,6 +837,15 @@ pub struct Database {
 }
 
 impl Database {
+    /// Start one writer transaction with `BEGIN IMMEDIATE` so separate SQLite
+    /// connections and processes contend on the write lock up front instead of
+    /// failing with `SQLITE_BUSY` after a deferred read-to-write upgrade.
+    pub(crate) async fn begin_write(
+        &self,
+    ) -> Result<sqlx_sqlite::SqliteTransaction<'static>, Error> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
     /// Open or create the database through versioned migrations. Existing
     /// experimental rows are adopted by `0001_initial.sql`; an incompatible
     /// schema fails with a database error instead of being recreated.
@@ -996,7 +1007,7 @@ impl Database {
         detail: &str,
     ) -> Result<i64, Error> {
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         record_event(&mut transaction, subject_id, kind, detail).await?;
         let (sequence,): (i64,) =
             sqlx::query_as::query_as("SELECT sequence FROM events ORDER BY sequence DESC LIMIT 1")
@@ -1016,7 +1027,7 @@ impl Database {
         detail: &str,
     ) -> Result<bool, Error> {
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let existing: Option<(i64,)> = sqlx::query_as::query_as(
             "SELECT sequence FROM events
              WHERE subject_id=?1 AND kind=?2 AND detail=?3 LIMIT 1",
@@ -1348,7 +1359,6 @@ pub use subscription_admissions::{
     subscription_request_fingerprint,
 };
 mod projects;
-mod runtime_settings;
 pub use projects::{ProjectCampaignSummary, ProjectDiscoveryRecord, RegisterProjectSource};
 mod planning;
 #[cfg(feature = "test-support")]
@@ -1432,7 +1442,7 @@ impl Database {
     }
 
     pub(crate) async fn test_ensure_project_config(&self, project_id: &str) -> Result<(), Error> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         self.ensure_project_config(&mut transaction, project_id)
             .await?;
         transaction.commit().await?;

@@ -64,7 +64,7 @@ export function RuntimePolicyEditor({
   onRetryAudit: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, locale } = useI18n();
   const initialDraft = useMemo(
     () => runtimeDraftFromPolicy(view.effectivePolicy),
     [view.effectivePolicy],
@@ -129,13 +129,13 @@ export function RuntimePolicyEditor({
         {t("agentRoles.policy.sourceNote", {
           source: view.source,
           revision: view.revision,
-          date: formatTimestamp(view.currentUpdatedAt),
+          date: formatTimestamp(view.currentUpdatedAt, locale),
         })}
       </p>
       <p className="muted">
         {t("agentRoles.runtime.defaultNote", {
           revision: view.defaultRevision,
-          date: formatTimestamp(view.defaultUpdatedAt),
+          date: formatTimestamp(view.defaultUpdatedAt, locale),
         })}
       </p>
 
@@ -423,7 +423,7 @@ export function SupervisorPolicyEditor({
   onEditRoute: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, locale } = useI18n();
   const initialDraft = useMemo(
     () => supervisorDraftFromPolicy(view.effectivePolicy),
     [view.effectivePolicy],
@@ -499,13 +499,13 @@ export function SupervisorPolicyEditor({
         {t("agentRoles.policy.sourceNote", {
           source: view.source,
           revision: view.revision,
-          date: formatTimestamp(view.currentUpdatedAt),
+          date: formatTimestamp(view.currentUpdatedAt, locale),
         })}
       </p>
       <p className="muted">
         {t("agentRoles.supervisor.defaultNote", {
           revision: view.defaultRevision,
-          date: formatTimestamp(view.defaultUpdatedAt),
+          date: formatTimestamp(view.defaultUpdatedAt, locale),
         })}
       </p>
 

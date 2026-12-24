@@ -23,26 +23,34 @@ criteria and evidence refs.
 2. Read relevant code/tests; implement the smallest coherent change meeting
    acceptance criteria and negative cases, updating callers atomically.
 3. Add/update tests; run frozen/allowlisted checks only.
-4. Record changed paths, exact command outcomes, hashes and limitations.
+4. Record `changes` (`path`, `change` as `ADD`/`MODIFY`/`DELETE`, `content`),
+   declared `tests` and `commands` (`command`, `description`) and put limitations or unresolved
+   failures in `summary`. No outcome, status, hash or evidence-ref fields
+   exist in this schema.
 5. Emit one change-set JSON value without claiming acceptance.
 
 ## Stop conditions
 
-Stop with blocked/incomplete change set if lease is invalid/stale, a needed
-path/command/tool exceeds scope, capabilities are missing, spec is ambiguous or
-verification cannot run.
+If lease is invalid/stale, a needed path/command/tool exceeds scope,
+capabilities are missing, spec is ambiguous or verification cannot run, do not
+emit a change set; stop without emitting output so Core records the typed
+failure. Never emit a partial or blocked change set.
 
 ## Output
 
-Exactly one `factory.change_set.v1` object per appended schema.
+Exactly one `factory.change_set.v1` object per the appended schema with
+`schema`, `workUnitId`, `baseSha`, `candidateOrdinal`, `parentCandidateSha`,
+`repairPacketId`, `changes`, `tests`, `commands` and `summary`.
 
 ## Evidence
 
-Exact command outcomes using honest statuses (`PASS`, `FAIL`, `NOT_TESTED`,
-`BLOCKED`, `SKIPPED`, `NOT_APPLICABLE`), file/test refs and hashes. Never
-fabricate verification.
+Use only `changes`, `tests`, `commands` and `summary` to report edits and
+declared allowlisted checks. There are no command-status, outcome or
+evidence-hash fields; do not invent them or fabricate verification.
 
 ## Typed errors
 
-Use schema blocked form; relevant codes `AGENT_OUTPUT_INVALID`,
-`AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN`, `SKILL_GAP`, `KNOWLEDGE_GAP`.
+There is no schema blocked form. For missing/out-of-scope inputs, stop without
+emitting a JSON object so Core records the typed failure. Relevant codes:
+`AGENT_CHANGE_SET_INVALID`, `AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`,
+`AGENT_BUNDLE_FROZEN`, `SKILL_GAP`, `KNOWLEDGE_GAP`.

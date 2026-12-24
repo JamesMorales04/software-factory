@@ -223,14 +223,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "FACTORY_SUPERVISOR_URL",
             &["supervisor"],
         )?,
-        token: factory_native::secrets::required("FACTORY_SUPERVISOR_TOKEN")?,
+        token: factory_native::secrets::required("FACTORY_SUPERVISOR_WORKER_TOKEN")?,
         image: env::var("FACTORY_WORKER_FIXTURE_IMAGE").unwrap_or_else(|_| "alpine:3.20".into()),
         timeout_secs: env::var("FACTORY_WORKER_FIXTURE_TIMEOUT_SECS")
             .unwrap_or_else(|_| "120".into())
             .parse()?,
     };
     if supervisor.token.len() < 32 {
-        return Err("FACTORY_SUPERVISOR_TOKEN must be at least 32 bytes".into());
+        return Err("FACTORY_SUPERVISOR_WORKER_TOKEN must be at least 32 bytes".into());
     }
     if supervisor.timeout_secs == 0 || supervisor.timeout_secs > 600 {
         return Err("FACTORY_WORKER_FIXTURE_TIMEOUT_SECS must be between 1 and 600".into());
@@ -626,7 +626,14 @@ async fn container_recovery_receipt(directory: &str) -> Result<&'static str, Str
             return Err("provider container survived reconciliation".into());
         }
         Ok(_) => {}
-        Err(_) => {}
+        Err(factory_native::runtime_broker::BrokerError::RefusedCode { status: 404, .. }) => {}
+        Err(factory_native::runtime_broker::BrokerError::Refused(message))
+            if message.starts_with("HTTP 404 ") || message.starts_with("HTTP 404:") => {}
+        Err(error) => {
+            return Err(format!(
+                "provider container absence could not be confirmed: {error}"
+            ));
+        }
     }
     if existed {
         let _ = std::fs::remove_dir_all(path);
@@ -1111,13 +1118,6 @@ async fn execute_provider_assignment(
         let status = profile.status();
         if status.is_success() {
             Some(profile.json::<ProviderProfile>().await?)
-        } else if configured_kind == "fixture"
-            && matches!(
-                status,
-                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::CONFLICT
-            )
-        {
-            None
         } else {
             let body = profile.text().await.unwrap_or_default();
             return Err(format!(
@@ -1173,8 +1173,13 @@ async fn execute_provider_assignment(
     let intent: serde_json::Value = match intent_result {
         Ok(intent) => intent,
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&provider_dir);
-            return Err(error.into());
+            return match std::fs::remove_dir_all(&provider_dir) {
+                Ok(()) => Err(error.into()),
+                Err(cleanup_error) => Err(format!(
+                    "{error}; provider directory cleanup pending reconciliation: {cleanup_error}"
+                )
+                .into()),
+            };
         }
     };
     let session_record_id = intent
@@ -1235,8 +1240,21 @@ async fn execute_provider_assignment(
                 cleanup_receipt: "no_external_session".into(),
                 error: error.to_string(),
             };
-            let _ = post_provider_terminal(client, core, session_token, &terminal).await;
-            let _ = std::fs::remove_dir_all(&provider_dir);
+            let terminal_error = post_provider_terminal(client, core, session_token, &terminal)
+                .await
+                .err();
+            let directory_removed = std::fs::remove_dir_all(&provider_dir).is_ok();
+            if let Some(terminal_error) = terminal_error {
+                return Err(format!(
+                    "{error}; provider terminal pending reconciliation: {terminal_error}"
+                )
+                .into());
+            }
+            if !directory_removed {
+                return Err(
+                    format!("{error}; provider directory cleanup pending reconciliation").into(),
+                );
+            }
             return Err(error);
         }
     };
@@ -1323,6 +1341,7 @@ async fn execute_provider_assignment(
         .and_then(|session| session.clone())
         .unwrap_or_default();
     let container_provider = env::var("FACTORY_PROVIDER_SANDBOX").as_deref() == Ok("container");
+    let result_succeeded = result.is_ok();
     let cleanup_receipt = if provider_session_id.is_empty() {
         "no_external_session".to_owned()
     } else if container_provider {
@@ -1339,6 +1358,8 @@ async fn execute_provider_assignment(
         )
         .unwrap_or("sandbox_stopped_cleanup_unconfirmed")
         .to_owned()
+    } else if result_succeeded {
+        "session_delete_verified_absent".to_owned()
     } else {
         "unconfined_cleanup_unconfirmed".to_owned()
     };
@@ -1349,12 +1370,17 @@ async fn execute_provider_assignment(
     } else {
         std::fs::remove_dir_all(&provider_dir).is_ok()
     };
-    let cleanup_confirmed = !cleanup_receipt.is_empty()
-        && !cleanup_receipt.contains("unconfirmed")
-        && directory_removed;
+    let cleanup_confirmed =
+        confirmed_cleanup_receipt(&cleanup_receipt) && directory_removed && sandbox_clean;
     match result {
         Ok(run) => {
-            if !run.usage.known || !cleanup_confirmed || !sandbox_clean {
+            if !cleanup_confirmed {
+                return Err(format!(
+                    "provider cleanup was not confirmed ({cleanup_receipt}); provider session {session_record_id} remains pending reconciliation"
+                )
+                .into());
+            }
+            if !run.usage.known {
                 let terminal = ProviderTerminal {
                     session_record_id: session_record_id.clone(),
                     worker_id: worker_id.into(),
@@ -1368,18 +1394,16 @@ async fn execute_provider_assignment(
                     cost_micros: run.usage.cost_micros,
                     usage_known: run.usage.known,
                     cleanup_receipt: cleanup_receipt.clone(),
-                    error: if !cleanup_confirmed || !sandbox_clean {
-                        "provider cleanup was not confirmed".into()
-                    } else {
-                        "provider usage was not measurable".into()
-                    },
+                    error: "provider usage was not measurable".into(),
                 };
-                let _ = post_provider_terminal(client, core, session_token, &terminal).await;
-                return Err(if !cleanup_confirmed || !sandbox_clean {
-                    "provider cleanup was not confirmed; refusing an unaccounted candidate".into()
-                } else {
-                    "provider usage was not measurable; refusing an unaccounted candidate".into()
-                });
+                post_provider_terminal(client, core, session_token, &terminal)
+                    .await
+                    .map_err(|error| {
+                        format!("provider terminal pending reconciliation: {error}")
+                    })?;
+                return Err(
+                    "provider usage was not measurable; refusing an unaccounted candidate".into(),
+                );
             }
             let terminal = ProviderTerminal {
                 session_record_id: session_record_id.clone(),
@@ -1393,14 +1417,12 @@ async fn execute_provider_assignment(
                 total_tokens: run.usage.total_tokens,
                 cost_micros: run.usage.cost_micros,
                 usage_known: run.usage.known,
-                cleanup_receipt: if codex {
-                    cleanup_receipt.clone()
-                } else {
-                    "session_delete_verified_absent".into()
-                },
+                cleanup_receipt: cleanup_receipt.clone(),
                 error: String::new(),
             };
-            post_provider_terminal(client, core, session_token, &terminal).await?;
+            post_provider_terminal(client, core, session_token, &terminal)
+                .await
+                .map_err(|error| format!("provider terminal pending reconciliation: {error}"))?;
             Ok(FinalizedCandidate {
                 candidate: run.candidate,
                 final_source: run.final_source,
@@ -1408,6 +1430,12 @@ async fn execute_provider_assignment(
             })
         }
         Err(error) => {
+            if !cleanup_confirmed {
+                return Err(format!(
+                    "{error}; provider cleanup was not confirmed ({cleanup_receipt}); provider session {session_record_id} remains pending reconciliation"
+                )
+                .into());
+            }
             let tracked_usage = usage_tracker.lock().map(|usage| *usage).unwrap_or_default();
             let terminal = ProviderTerminal {
                 session_record_id: session_record_id.clone(),
@@ -1424,7 +1452,14 @@ async fn execute_provider_assignment(
                 cleanup_receipt: cleanup_receipt.clone(),
                 error: error.to_string(),
             };
-            let _ = post_provider_terminal(client, core, session_token, &terminal).await;
+            if let Err(terminal_error) =
+                post_provider_terminal(client, core, session_token, &terminal).await
+            {
+                return Err(format!(
+                    "{error}; provider terminal pending reconciliation: {terminal_error}"
+                )
+                .into());
+            }
             Err(error)
         }
     }
@@ -1889,8 +1924,13 @@ async fn start_provider_runtime(
             )
             .await
             {
-                let _ = sandbox.stop().await;
-                return Err(error);
+                return match sandbox.stop().await {
+                    Ok(()) => Err(error),
+                    Err(stop_error) => Err(format!(
+                        "{error}; provider container cleanup pending reconciliation: {stop_error}"
+                    )
+                    .into()),
+                };
             }
             Ok(ProviderRuntime::Http {
                 base_url: sandbox.base_url().to_owned(),
@@ -1936,10 +1976,8 @@ async fn start_provider_runtime(
 fn validate_provider_tools(allowed_tools: &[String]) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     if allowed_tools.iter().any(|tool| {
-        !matches!(
-            tool.as_str(),
-            "write_file" | "run_command" | "gateway_call" | "read_file" | "list_dir" | "grep"
-        ) || !seen.insert(tool.as_str())
+        !matches!(tool.as_str(), "write_file" | "run_command" | "gateway_call")
+            || !seen.insert(tool.as_str())
     }) {
         return Err("provider assignment has an unsupported tool permission".into());
     }
@@ -2063,8 +2101,8 @@ fn opencode_sandbox_config(
     provider: &str,
     model: &str,
     egress_token: &str,
-    _context_limit: u64,
-    _output_limit: u64,
+    context_limit: u64,
+    output_limit: u64,
 ) -> serde_json::Value {
     json!({
         "$schema": "https://opencode.ai/config.json",
@@ -2078,7 +2116,11 @@ fn opencode_sandbox_config(
                 },
                 "models": {
                     model: {
-                        "name": model
+                        "name": model,
+                        "limit": {
+                            "context": context_limit,
+                            "output": output_limit
+                        }
                     }
                 }
             }
@@ -2133,19 +2175,42 @@ fn heartbeat_failure_action(status: u16) -> HeartbeatFailureAction {
     }
 }
 
-fn operation_limits(context: &ProviderContext<'_>) -> OperationLimits {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperationLimitsError {
+    MissingPolicy,
+    UnsupportedPolicy,
+}
+
+impl std::fmt::Display for OperationLimitsError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingPolicy => {
+                formatter.write_str("provider assignment has no Execution Policy")
+            }
+            Self::UnsupportedPolicy => {
+                formatter.write_str("provider assignment has no Execution Policy V2/V3")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OperationLimitsError {}
+
+fn operation_limits(
+    context: &ProviderContext<'_>,
+) -> Result<OperationLimits, OperationLimitsError> {
     let policy = context
         .assignment
         .execution_policy
         .as_ref()
-        .expect("provider assignment is validated before the runtime loop starts");
+        .ok_or(OperationLimitsError::MissingPolicy)?;
     if let Some(v2) = policy.v2() {
-        return v2.operations;
+        return Ok(v2.operations);
     }
     if let Some(v3) = policy.v3() {
-        return v3.operations;
+        return Ok(v3.operations);
     }
-    panic!("provider assignment has no V2/V3 execution policy");
+    Err(OperationLimitsError::UnsupportedPolicy)
 }
 
 /// Typed Worker outcome when deterministic progress supervision stops an
@@ -3148,39 +3213,6 @@ fn append_codex_context_note(prompt: &mut String, note: Option<&str>) {
     }
 }
 
-fn read_only_tool_unavailable_reason(tool: &str) -> String {
-    // Pending integration: the Supervisor owns the Attempt worktree and the
-    // Worker has no sandboxed workspace read endpoint. Never fall back to host
-    // filesystem access; expose only bounded source context and gateway_call.
-    format!(
-        "read-only tool {tool} is validated but unavailable: the Worker has no sandboxed workspace read path; use the bounded source context or authorized gateway_call"
-    )
-}
-
-fn read_only_query(tool: &str, arguments: &Value) -> Result<Option<String>, String> {
-    if tool != "grep" {
-        if arguments != &Value::Null {
-            return Err("arguments are only accepted by gateway_call or grep".into());
-        }
-        return Ok(None);
-    }
-    let object = arguments
-        .as_object()
-        .ok_or_else(|| "grep requires arguments with a query string".to_string())?;
-    if object.keys().any(|key| key != "query") {
-        return Err("grep arguments only accept query".into());
-    }
-    let query = object
-        .get("query")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "grep requires arguments.query".to_string())?;
-    let query = query.trim();
-    if query.is_empty() || query.len() > 200 {
-        return Err("grep query must be between 1 and 200 bytes".into());
-    }
-    Ok(Some(query.to_owned()))
-}
-
 async fn run_provider_tool_loop(
     context: &ProviderContext<'_>,
 ) -> Result<ProviderRun, Box<dyn std::error::Error>> {
@@ -3643,50 +3675,21 @@ async fn run_provider_tool_loop(
                     );
                     continue;
                 }
-                let query = if matches!(tool.as_str(), "read_file" | "list_dir" | "grep") {
-                    match read_only_query(&tool, &arguments) {
-                        Ok(query) => query,
-                        Err(reason) => {
-                            post_tool_event(context, &call_id, &tool, "DENY", &reason).await?;
-                            context_runtime.push_tool_result(&call_id, &reason);
-                            prompt = tool_result(
-                                context.assignment.provider.as_str(),
-                                context.assignment.model.as_str(),
-                                &call_id,
-                                "denied",
-                                &reason,
-                                None,
-                            );
-                            continue;
-                        }
-                    }
-                } else {
-                    if arguments != Value::Null {
-                        let reason =
-                            factory_native::worker_protocol::INVALID_TOOL_ARGUMENTS_FEEDBACK;
-                        post_tool_event(context, &call_id, &tool, "DENY", reason).await?;
-                        context_runtime.push_tool_result(&call_id, reason);
-                        prompt = tool_result(
-                            context.assignment.provider.as_str(),
-                            context.assignment.model.as_str(),
-                            &call_id,
-                            "denied",
-                            reason,
-                            None,
-                        );
-                        continue;
-                    }
-                    None
-                };
-                let decision = decide_tool(
-                    context,
-                    &tool,
-                    &path,
-                    &content,
-                    &argv,
-                    timeout_secs,
-                    query.as_deref(),
-                );
+                if arguments != Value::Null {
+                    let reason = factory_native::worker_protocol::INVALID_TOOL_ARGUMENTS_FEEDBACK;
+                    post_tool_event(context, &call_id, &tool, "DENY", reason).await?;
+                    context_runtime.push_tool_result(&call_id, reason);
+                    prompt = tool_result(
+                        context.assignment.provider.as_str(),
+                        context.assignment.model.as_str(),
+                        &call_id,
+                        "denied",
+                        reason,
+                        None,
+                    );
+                    continue;
+                }
+                let decision = decide_tool(context, &tool, &path, &content, &argv, timeout_secs);
                 match decision {
                     Ok(ToolDecision::Write) => {
                         if progress.content_unchanged(&path, &content) {
@@ -3926,19 +3929,6 @@ async fn run_provider_tool_loop(
                             }
                         }
                     }
-                    Ok(ToolDecision::ReadOnly) => {
-                        let reason = read_only_tool_unavailable_reason(&tool);
-                        post_tool_event(context, &call_id, &tool, "DENY", &reason).await?;
-                        context_runtime.push_tool_result(&call_id, &reason);
-                        prompt = tool_result(
-                            context.assignment.provider.as_str(),
-                            context.assignment.model.as_str(),
-                            &call_id,
-                            "denied",
-                            &reason,
-                            None,
-                        );
-                    }
                     Err(reason) => {
                         post_tool_event(context, &call_id, &tool, "DENY", &reason).await?;
                         context_runtime.push_tool_result(&call_id, &reason);
@@ -3988,51 +3978,6 @@ fn codex_upstream_tools(allowed_tools: &[String]) -> Vec<Value> {
                 "properties": {
                     "argv": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 300}
-                }
-            },
-            "strict": false
-        }));
-    }
-    if allowed_tools.iter().any(|tool| tool == "read_file") {
-        tools.push(json!({
-            "type": "function",
-            "name": "read_file",
-            "description": "Read one bounded authorized repository file when a sandboxed workspace read path is available.",
-            "parameters": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["path"],
-                "properties": {"path": {"type": "string"}}
-            },
-            "strict": false
-        }));
-    }
-    if allowed_tools.iter().any(|tool| tool == "list_dir") {
-        tools.push(json!({
-            "type": "function",
-            "name": "list_dir",
-            "description": "List one bounded authorized repository directory when a sandboxed workspace read path is available.",
-            "parameters": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["path"],
-                "properties": {"path": {"type": "string"}}
-            },
-            "strict": false
-        }));
-    }
-    if allowed_tools.iter().any(|tool| tool == "grep") {
-        tools.push(json!({
-            "type": "function",
-            "name": "grep",
-            "description": "Search bounded authorized repository files when a sandboxed workspace read path is available.",
-            "parameters": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["path", "query"],
-                "properties": {
-                    "path": {"type": "string"},
-                    "query": {"type": "string", "minLength": 1, "maxLength": 200}
                 }
             },
             "strict": false
@@ -4100,60 +4045,6 @@ fn codex_dynamic_tools(context: &ProviderContext<'_>) -> Vec<DynamicToolSpec> {
                 "properties": {
                     "argv": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 300}
-                }
-            }),
-        });
-    }
-    if context
-        .assignment
-        .allowed_tools
-        .iter()
-        .any(|tool| tool == "read_file")
-    {
-        tools.push(DynamicToolSpec::Function {
-            name: "read_file".into(),
-            description: "Read one bounded authorized repository file when a sandboxed workspace read path is available.".into(),
-            input_schema: json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["path"],
-                "properties": {"path": {"type": "string"}}
-            }),
-        });
-    }
-    if context
-        .assignment
-        .allowed_tools
-        .iter()
-        .any(|tool| tool == "list_dir")
-    {
-        tools.push(DynamicToolSpec::Function {
-            name: "list_dir".into(),
-            description: "List one bounded authorized repository directory when a sandboxed workspace read path is available.".into(),
-            input_schema: json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["path"],
-                "properties": {"path": {"type": "string"}}
-            }),
-        });
-    }
-    if context
-        .assignment
-        .allowed_tools
-        .iter()
-        .any(|tool| tool == "grep")
-    {
-        tools.push(DynamicToolSpec::Function {
-            name: "grep".into(),
-            description: "Search bounded authorized repository files when a sandboxed workspace read path is available.".into(),
-            input_schema: json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["path", "query"],
-                "properties": {
-                    "path": {"type": "string"},
-                    "query": {"type": "string", "minLength": 1, "maxLength": 200}
                 }
             }),
         });
@@ -4317,11 +4208,7 @@ async fn execute_codex_tool(
         }
         return call_gateway_tool(context, call_id, &arguments).await;
     }
-    let allowed_argument_keys: &[&str] = match tool {
-        "read_file" | "list_dir" => &["path"],
-        "grep" => &["path", "query"],
-        _ => &["path", "content", "argv", "timeout_secs"],
-    };
+    let allowed_argument_keys: &[&str] = &["path", "content", "argv", "timeout_secs"];
     if arguments.as_object().is_some_and(|object| {
         object
             .keys()
@@ -4343,14 +4230,6 @@ async fn execute_codex_tool(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let query = if tool == "grep" {
-        arguments
-            .get("query")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    } else {
-        None
-    };
     let argv = arguments
         .get("argv")
         .and_then(Value::as_array)
@@ -4384,21 +4263,8 @@ async fn execute_codex_tool(
         .await?;
         return Ok((false, "provider cancellation was requested".into()));
     }
-    let decision = decide_tool(
-        context,
-        tool,
-        &path,
-        &content,
-        &argv,
-        timeout_secs,
-        query.as_deref(),
-    );
+    let decision = decide_tool(context, tool, &path, &content, &argv, timeout_secs);
     match decision {
-        Ok(ToolDecision::ReadOnly) => {
-            let reason = read_only_tool_unavailable_reason(tool);
-            post_tool_event(context, call_id, tool, "DENY", &reason).await?;
-            Ok((false, reason))
-        }
         Ok(ToolDecision::Write) => {
             if progress.content_unchanged(&path, &content) {
                 post_tool_event(context, call_id, tool, "DENY", "identical content").await?;
@@ -4632,8 +4498,13 @@ async fn run_codex_tool_loop(
     let prompt_text = match codex_prompt(context) {
         Ok(prompt) => prompt,
         Err(error) => {
-            let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-            return Err(error);
+            return Err(cleanup_after_failure(
+                context.supervisor,
+                &handle.workspace_id,
+                &handle.capability,
+                error.to_string(),
+            )
+            .await);
         }
     };
     let thread = match rpc
@@ -4656,26 +4527,40 @@ async fn run_codex_tool_loop(
     {
         Ok(thread) => thread,
         Err(error) => {
-            let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-            return Err(error.into());
+            return Err(cleanup_after_failure(
+                context.supervisor,
+                &handle.workspace_id,
+                &handle.capability,
+                error.to_string(),
+            )
+            .await);
         }
     };
     let thread_id = thread.thread.id.clone();
     if let Some(model) = thread.model.as_deref()
         && model != context.assignment.model
     {
-        let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-        return Err(format!(
-            "Codex thread model mismatch: requested {:?}, received {model:?}",
-            context.assignment.model
+        return Err(cleanup_after_failure(
+            context.supervisor,
+            &handle.workspace_id,
+            &handle.capability,
+            format!(
+                "Codex thread model mismatch: requested {:?}, received {model:?}",
+                context.assignment.model
+            ),
         )
-        .into());
+        .await);
     }
     if let Some(provider) = thread.model_provider.as_deref()
         && provider != "factory"
     {
-        let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-        return Err(format!("Codex thread provider mismatch: {provider:?}").into());
+        return Err(cleanup_after_failure(
+            context.supervisor,
+            &handle.workspace_id,
+            &handle.capability,
+            format!("Codex thread provider mismatch: {provider:?}"),
+        )
+        .await);
     }
     if let Ok(mut session) = context.provider_session.lock() {
         *session = Some(thread_id.clone());
@@ -4702,16 +4587,26 @@ async fn run_codex_tool_loop(
     let active = match active_result {
         Ok(active) => active,
         Err(error) => {
-            let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-            return Err(error);
+            return Err(cleanup_after_failure(
+                context.supervisor,
+                &handle.workspace_id,
+                &handle.capability,
+                error.to_string(),
+            )
+            .await);
         }
     };
     if active.get("state").and_then(Value::as_str) != Some("ACTIVE") {
-        let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-        return Err("Core did not bind the Codex provider session as ACTIVE".into());
+        return Err(cleanup_after_failure(
+            context.supervisor,
+            &handle.workspace_id,
+            &handle.capability,
+            "Core did not bind the Codex provider session as ACTIVE".into(),
+        )
+        .await);
     }
     let mut prompt = prompt_text;
-    let operations = operation_limits(context);
+    let operations = operation_limits(context)?;
     let tool_timeout = Duration::from_secs(u64::from(operations.tool_call_timeout_secs.get()));
     let mut usage = ProviderUsage::default();
     let mut usage_before = factory_native::protocol::TokenUsageBreakdown {
@@ -5189,10 +5084,7 @@ async fn run_codex_tool_loop(
                     timeout_secs,
                     arguments: gateway_arguments,
                 } => {
-                    if tool != "gateway_call"
-                        && tool != "grep"
-                        && gateway_arguments != Value::Null
-                    {
+                    if tool != "gateway_call" && gateway_arguments != Value::Null {
                         post_tool_event(
                             context,
                             &call_id,
@@ -5211,23 +5103,6 @@ async fn run_codex_tool_loop(
                     }
                     let arguments = if tool == "gateway_call" {
                         gateway_arguments
-                    } else if tool == "grep" {
-                        match read_only_query("grep", &gateway_arguments) {
-                            Ok(Some(query)) => json!({"path": path, "query": query}),
-                            Ok(None) => json!({"path": path}),
-                            Err(reason) => {
-                                post_tool_event(context, &call_id, &tool, "DENY", &reason)
-                                    .await?;
-                                context_runtime.push_tool_result(&call_id, &reason);
-                                prompt =
-                                    factory_native::worker_protocol::tool_result_message(
-                                        false, &reason,
-                                    );
-                                continue;
-                            }
-                        }
-                    } else if matches!(tool.as_str(), "read_file" | "list_dir") {
-                        json!({"path": path})
                     } else {
                         json!({
                             "path": path,
@@ -5254,20 +5129,27 @@ async fn run_codex_tool_loop(
         }
     }
     .await;
-    if result.is_err() {
-        if let Some(reservation_id) = active_reservation.as_deref() {
-            release_provider_turn(context, reservation_id).await;
+    match result {
+        Ok(run) => Ok(run),
+        Err(error) => {
+            if let Some(reservation_id) = active_reservation.as_deref() {
+                release_provider_turn(context, reservation_id).await;
+            }
+            Err(cleanup_after_failure(
+                context.supervisor,
+                &handle.workspace_id,
+                &handle.capability,
+                error.to_string(),
+            )
+            .await)
         }
-        let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
     }
-    result
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ToolDecision {
     Write,
     Run { check_id: String, timeout_secs: u64 },
-    ReadOnly,
 }
 
 fn gateway_call_arguments(arguments: &Value) -> Result<(String, Value), String> {
@@ -5343,7 +5225,7 @@ async fn call_gateway_tool(
         None
     };
     let timeout_secs =
-        u64::from(operation_limits(context).tool_call_timeout_secs.get()).clamp(1, 300);
+        u64::from(operation_limits(context)?.tool_call_timeout_secs.get()).clamp(1, 300);
     let response = context
         .client
         .post(context.core.join("worker/tool_gateway")?)
@@ -5422,7 +5304,7 @@ fn validate_assignment_tool_grant(
         Some(assignment.work_item_id.as_str()),
         Utc::now().timestamp_millis(),
         match tool {
-            "write_file" | "read_file" | "list_dir" | "grep" => Some(path),
+            "write_file" => Some(path),
             _ => None,
         },
         argv,
@@ -5453,7 +5335,6 @@ fn decide_tool(
     content: &str,
     argv: &[String],
     timeout_secs: u64,
-    query: Option<&str>,
 ) -> Result<ToolDecision, String> {
     if !context
         .assignment
@@ -5480,6 +5361,7 @@ fn decide_tool(
             Ok(ToolDecision::Write)
         }
         "run_command" => {
+            let operations = operation_limits(context).map_err(|error| error.to_string())?;
             let check = context
                 .assignment
                 .action_spec
@@ -5489,7 +5371,7 @@ fn decide_tool(
                 .ok_or_else(|| "command does not match a frozen acceptance check".to_string())?;
             if timeout_secs == 0
                 || timeout_secs > u64::from(check.timeout_secs.min(300))
-                || timeout_secs > u64::from(operation_limits(context).tool_call_timeout_secs.get())
+                || timeout_secs > u64::from(operations.tool_call_timeout_secs.get())
             {
                 return Err("command timeout exceeds the frozen check or assignment bound".into());
             }
@@ -5499,28 +5381,8 @@ fn decide_tool(
             // the same frozen bound.
             Ok(ToolDecision::Run {
                 check_id: check.id.clone(),
-                timeout_secs: effective_check_timeout(context, check),
+                timeout_secs: effective_check_timeout(context, check)?,
             })
-        }
-        "read_file" | "list_dir" | "grep" => {
-            authorize_write_path(
-                path,
-                &context.assignment.action_spec.allowed_paths,
-                &context.assignment.action_spec.excluded_paths,
-            )
-            .map_err(|_| "read path is outside the allowed scope".to_string())?;
-            if tool == "grep" {
-                let query = query.unwrap_or_default().trim();
-                if query.is_empty() || query.len() > 200 {
-                    return Err("grep query must be between 1 and 200 bytes".into());
-                }
-                Ok(ToolDecision::ReadOnly)
-            } else {
-                if query.is_some() {
-                    return Err(format!("{tool} does not accept a query"));
-                }
-                Ok(ToolDecision::ReadOnly)
-            }
         }
         _ => Err(format!("unknown tool {tool}")),
     }
@@ -5583,14 +5445,17 @@ fn check_execution_target(
 fn effective_check_timeout(
     context: &ProviderContext<'_>,
     check: &factory_native::lead::SpecCheck,
-) -> u64 {
+) -> Result<u64, String> {
     // The model-supplied `timeout_secs` argument is advisory and remains
     // schema-bound; the frozen check owns the real execution budget up to the
     // assignment policy's tool-call timeout (600s default, 600s max check).
-    bounded_check_timeout(
+    Ok(bounded_check_timeout(
         check.timeout_secs,
-        operation_limits(context).tool_call_timeout_secs.get(),
-    )
+        operation_limits(context)
+            .map_err(|error| error.to_string())?
+            .tool_call_timeout_secs
+            .get(),
+    ))
 }
 
 fn bounded_check_timeout(check_timeout_secs: u32, policy_timeout_secs: u32) -> u64 {
@@ -5726,7 +5591,7 @@ async fn execute_frozen_checks(
             "exact frozen acceptance check",
         )
         .await?;
-        let timeout_secs = effective_check_timeout(context, check);
+        let timeout_secs = effective_check_timeout(context, check)?;
         let target = check_execution_target(context, check)?;
         let (exit_code, stdout, stderr, output_truncated) = if let Some(target) = target {
             let execution = context
@@ -6208,7 +6073,14 @@ async fn supervisor_run(
     argv: &[String],
     timeout_secs: u64,
 ) -> Result<ExecutionResult, Box<dyn std::error::Error>> {
-    let digest = request_digest(&json!({"argv": argv, "timeout_secs": timeout_secs}))?;
+    let image = image
+        .map(str::to_owned)
+        .unwrap_or_else(|| context.supervisor.image.clone());
+    let digest = request_digest(&json!({
+        "image": &image,
+        "argv": argv,
+        "timeout_secs": timeout_secs
+    }))?;
     let operation = request_workspace_operation(WorkspaceOperation {
         client: context.client,
         core: context.core,
@@ -6233,9 +6105,7 @@ async fn supervisor_run(
         .bearer_auth(capability)
         .header("x-factory-operation-grant", operation)
         .json(&ToolRunRequest {
-            image: image
-                .map(str::to_owned)
-                .unwrap_or_else(|| context.supervisor.image.clone()),
+            image,
             argv: argv.to_vec(),
             timeout_secs,
         })
@@ -6258,6 +6128,8 @@ async fn supervisor_environment_check(
     check: &factory_native::runtime_broker::EnvironmentCheckSpec,
 ) -> Result<factory_native::runtime_broker::EnvironmentCheckResult, Box<dyn std::error::Error>> {
     let digest = request_digest(&json!({
+        "image": &execution.spec.builder_image,
+        "digest": &execution.spec.builder_image_digest,
         "argv": &check.argv,
         "timeout_secs": check.timeout_secs
     }))?;
@@ -6655,68 +6527,54 @@ async fn run_provider_patch(
             content: file.content,
         })
         .collect::<Vec<_>>();
-    if context.assignment.allowed_tools.is_empty() {
-        if dependency_acquisition_request(&context.assignment.action_spec, context.directory)?
-            .is_some()
-        {
-            let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-            return Err(
-                "brokered dependency acquisition requires the write/run/finalize path; refusing an apply-only candidate"
-                    .into(),
-            );
-        }
-        let apply = ApplyFilesRequest {
-            allowed_paths: context.assignment.action_spec.allowed_paths.clone(),
-            files,
-        };
-        let digest = request_digest(&json!({"files": &apply.files, "operation": "apply"}))?;
-        let operation = request_workspace_operation(WorkspaceOperation {
-            client: context.client,
-            core: context.core,
-            session_token: context.session_token,
-            worker_id: context.worker_id,
-            attempt_id: &context.assignment.lease.attempt_id,
-            generation: context.assignment.lease.generation,
-            workspace_id: &handle.workspace_id,
-            operation: "apply",
-            request_sha256: digest,
-        })
-        .await?;
-        let response = context
-            .supervisor
-            .client
-            .post(
-                context
-                    .supervisor
-                    .base
-                    .join(&format!("v1/workspaces/{}/apply", handle.workspace_id))?,
-            )
-            .bearer_auth(&handle.capability)
-            .header("x-factory-operation-grant", operation)
-            .json(&apply)
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-            return Err(format!("Supervisor provider apply failed: {status} {body}").into());
-        }
-        let candidate: factory_native::workspace::CandidateRevision = response.json().await?;
-        cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await?;
-        return Ok(ProviderRun {
-            candidate,
-            provider_session_id: session_id,
-            turn_id,
-            usage,
-            final_source: factory_native::quality::CandidateFinalSource::ModelFinal,
-            salvage: None,
-        });
+    if !plan.commands.is_empty() {
+        return Err(cleanup_after_failure(
+            context.supervisor,
+            &handle.workspace_id,
+            &handle.capability,
+            "provider patch commands require the write/run/finalize tool loop".into(),
+        )
+        .await);
     }
-    let write = WriteFilesRequest {
+    if dependency_acquisition_request(&context.assignment.action_spec, context.directory)?.is_some()
+    {
+        return Err(cleanup_after_failure(
+            context.supervisor,
+            &handle.workspace_id,
+            &handle.capability,
+            "brokered dependency acquisition requires the write/run/finalize path; refusing an apply-only candidate"
+                .into(),
+        )
+        .await);
+    }
+    let apply = ApplyFilesRequest {
         allowed_paths: context.assignment.action_spec.allowed_paths.clone(),
         files,
-        reset: true,
+    };
+    let digest = request_digest(&json!({"files": &apply.files, "operation": "apply"}))?;
+    let operation = match request_workspace_operation(WorkspaceOperation {
+        client: context.client,
+        core: context.core,
+        session_token: context.session_token,
+        worker_id: context.worker_id,
+        attempt_id: &context.assignment.lease.attempt_id,
+        generation: context.assignment.lease.generation,
+        workspace_id: &handle.workspace_id,
+        operation: "apply",
+        request_sha256: digest,
+    })
+    .await
+    {
+        Ok(operation) => operation,
+        Err(error) => {
+            return Err(cleanup_after_failure(
+                context.supervisor,
+                &handle.workspace_id,
+                &handle.capability,
+                format!("Core refused workspace apply grant: {error}"),
+            )
+            .await);
+        }
     };
     let response = context
         .supervisor
@@ -6725,72 +6583,23 @@ async fn run_provider_patch(
             context
                 .supervisor
                 .base
-                .join(&format!("v1/workspaces/{}/write", handle.workspace_id))?,
+                .join(&format!("v1/workspaces/{}/apply", handle.workspace_id))?,
         )
         .bearer_auth(&handle.capability)
-        .json(&write)
+        .header("x-factory-operation-grant", operation)
+        .json(&apply)
         .send()
         .await?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-        return Err(format!("Supervisor provider write failed: {status} {body}").into());
-    }
-    let mut dependencies = DependencyAcquisitionState::default();
-    ensure_dependencies(context, &handle, &mut dependencies).await?;
-    for command in plan.commands {
-        let response = context
-            .supervisor
-            .client
-            .post(
-                context
-                    .supervisor
-                    .base
-                    .join(&format!("v1/workspaces/{}/run", handle.workspace_id))?,
-            )
-            .bearer_auth(&handle.capability)
-            .json(&ToolRunRequest {
-                image: context.supervisor.image.clone(),
-                argv: command.argv.clone(),
-                timeout_secs: command.timeout_secs,
-            })
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-            return Err(format!("Supervisor tool run failed: {status} {body}").into());
-        }
-        let result: ExecutionResult = response.json().await?;
-        if result.exit_code != Some(0) {
-            let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-            return Err(format!(
-                "provider command {:?} failed with {:?}: {}",
-                command.argv, result.exit_code, result.stderr
-            )
-            .into());
-        }
-    }
-    ensure_dependencies(context, &handle, &mut dependencies).await?;
-    let response = context
-        .supervisor
-        .client
-        .post(
-            context
-                .supervisor
-                .base
-                .join(&format!("v1/workspaces/{}/finalize", handle.workspace_id))?,
+        return Err(cleanup_after_failure(
+            context.supervisor,
+            &handle.workspace_id,
+            &handle.capability,
+            format!("Supervisor provider apply failed: {status} {body}"),
         )
-        .bearer_auth(&handle.capability)
-        .send()
-        .await?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        let _ = cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await;
-        return Err(format!("Supervisor finalize failed: {status} {body}").into());
+        .await);
     }
     let candidate: factory_native::workspace::CandidateRevision = response.json().await?;
     cleanup(context.supervisor, &handle.workspace_id, &handle.capability).await?;
@@ -6802,6 +6611,18 @@ async fn run_provider_patch(
         final_source: factory_native::quality::CandidateFinalSource::ModelFinal,
         salvage: None,
     })
+}
+
+const CONFIRMED_CLEANUP_RECEIPTS: &[&str] = &[
+    "no_external_session",
+    "session_delete_verified_absent",
+    "container_removed_verified_absent",
+    "sandbox_process_identity_absent",
+    "sandbox_process_terminated_verified",
+];
+
+fn confirmed_cleanup_receipt(receipt: &str) -> bool {
+    CONFIRMED_CLEANUP_RECEIPTS.contains(&receipt)
 }
 
 async fn post_provider_terminal(
@@ -6820,6 +6641,20 @@ async fn post_provider_terminal(
     Ok(())
 }
 
+async fn cleanup_after_failure(
+    supervisor: &Supervisor,
+    workspace_id: &str,
+    capability: &str,
+    original: String,
+) -> Box<dyn std::error::Error> {
+    match cleanup(supervisor, workspace_id, capability).await {
+        Ok(()) => original.into(),
+        Err(cleanup_error) => {
+            format!("{original}; workspace cleanup pending reconciliation: {cleanup_error}").into()
+        }
+    }
+}
+
 async fn execute_assignment(
     client: &reqwest::Client,
     core: &reqwest::Url,
@@ -6830,7 +6665,15 @@ async fn execute_assignment(
 ) -> Result<factory_native::workspace::CandidateRevision, Box<dyn std::error::Error>> {
     validate_assignment_contract(assignment)?;
     if assignment.kind == "INTEGRATION" {
-        return integrate_assignment(assignment, supervisor).await;
+        return integrate_assignment(
+            client,
+            core,
+            session_token,
+            worker_id,
+            assignment,
+            supervisor,
+        )
+        .await;
     }
     if assignment.execution_mode == "FIXTURE"
         && let Some(reason) = fixture_dependency_blocker(&assignment.action_spec)
@@ -6940,8 +6783,13 @@ async fn execute_assignment(
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let _ = cleanup(supervisor, &handle.workspace_id, &handle.capability).await;
-        return Err(format!("Supervisor execution failed: {status} {body}").into());
+        return Err(cleanup_after_failure(
+            supervisor,
+            &handle.workspace_id,
+            &handle.capability,
+            format!("Supervisor execution failed: {status} {body}"),
+        )
+        .await);
     }
     let result: ExecutionResult = response.json().await?;
     let cleanup_result = cleanup(supervisor, &handle.workspace_id, &handle.capability).await;
@@ -6952,29 +6800,67 @@ async fn execute_assignment(
             .take(5)
             .collect::<Vec<_>>()
             .join(" | ");
-        return Err(format!("sandbox exited with {:?}: {stderr}", result.exit_code).into());
+        let failure = format!("sandbox exited with {:?}: {stderr}", result.exit_code);
+        return Err(match cleanup_result {
+            Ok(()) => failure.into(),
+            Err(error) => {
+                format!("{failure}; workspace cleanup pending reconciliation: {error}").into()
+            }
+        });
     };
-    if let Err(error) = cleanup_result {
-        log_line!("Supervisor workspace cleanup failed: {error}");
-    }
+    cleanup_result.map_err(|error| {
+        format!("workspace cleanup pending reconciliation after candidate finalize: {error}")
+    })?;
     Ok(candidate)
 }
 
 async fn integrate_assignment(
+    client: &reqwest::Client,
+    core: &reqwest::Url,
+    session_token: &str,
+    worker_id: &str,
     assignment: &Assignment,
     supervisor: &Supervisor,
 ) -> Result<factory_native::workspace::CandidateRevision, Box<dyn std::error::Error>> {
     if assignment.integration_candidates.len() < 2 {
         return Err("integration assignment has fewer than two candidates".into());
     }
+    let repository = assignment.repository.clone();
+    let base_commit = assignment.action_spec.base_commit.clone();
+    let candidate_commits = assignment.integration_candidates.clone();
+    let request = json!({
+        "repository": &repository,
+        "baseCommit": &base_commit,
+        "candidateCommits": &candidate_commits,
+        "operation": "integrate"
+    });
+    let digest = request_digest(&request)?;
+    let workspace_id = if assignment.work_item_id.trim().is_empty() {
+        "integration".to_owned()
+    } else {
+        assignment.work_item_id.clone()
+    };
+    let operation = request_workspace_operation(WorkspaceOperation {
+        client,
+        core,
+        session_token,
+        worker_id,
+        attempt_id: &assignment.lease.attempt_id,
+        generation: assignment.lease.generation,
+        workspace_id: &workspace_id,
+        operation: "integrate",
+        request_sha256: digest,
+    })
+    .await?;
     let response = supervisor
         .client
         .post(supervisor.base.join("v1/integrate")?)
         .bearer_auth(&supervisor.token)
+        .header("x-factory-operation-grant", operation)
         .json(&json!({
-            "repository": assignment.repository,
-            "baseCommit": assignment.action_spec.base_commit,
-            "candidateCommits": assignment.integration_candidates
+            "repository": repository,
+            "baseCommit": base_commit,
+            "candidateCommits": candidate_commits
         }))
         .send()
         .await?;
@@ -7182,7 +7068,7 @@ mod tests {
     }
 
     #[test]
-    fn opencode_provider_config_does_not_hardcode_retry_suppression() {
+    fn opencode_provider_config_applies_model_token_limits() {
         let config = opencode_sandbox_config(
             "opencode-go",
             "deepseek-v4.1-flash",
@@ -7194,15 +7080,199 @@ mod tests {
             config.pointer("/provider/opencode-go/options/maxRetries"),
             None
         );
+        assert_eq!(
+            config.pointer("/provider/opencode-go/models/deepseek-v4.1-flash/limit/context"),
+            Some(&json!(128_000))
+        );
+        assert_eq!(
+            config.pointer("/provider/opencode-go/models/deepseek-v4.1-flash/limit/output"),
+            Some(&json!(8_192))
+        );
+    }
+
+    #[test]
+    fn only_confirmed_cleanup_receipts_satisfy_the_worker_allowlist() {
+        for receipt in [
+            "no_external_session",
+            "session_delete_verified_absent",
+            "container_removed_verified_absent",
+            "sandbox_process_identity_absent",
+            "sandbox_process_terminated_verified",
+        ] {
+            assert!(super::confirmed_cleanup_receipt(receipt), "{receipt}");
+        }
+        for receipt in [
+            "",
+            "container_cleanup_unconfirmed",
+            "sandbox_stopped_cleanup_unconfirmed",
+            "unconfined_cleanup_unconfirmed",
+            "session_delete_verified_absent ",
+            "unknown_cleanup_receipt",
+        ] {
+            assert!(!super::confirmed_cleanup_receipt(receipt), "{receipt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn integrate_assignment_requests_and_sends_the_core_operation_grant() {
+        use axum::{Json, extract::State, http::HeaderMap, routing::post};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct IntegrationMock {
+            operations: Arc<Mutex<Vec<serde_json::Value>>>,
+            supervisor_auth: Arc<Mutex<Vec<String>>>,
+            integration_grants: Arc<Mutex<Vec<String>>>,
+            integration_bodies: Arc<Mutex<Vec<serde_json::Value>>>,
+        }
+        async fn workspace_operation(
+            State(state): State<IntegrationMock>,
+            Json(body): Json<serde_json::Value>,
+        ) -> Json<serde_json::Value> {
+            state.operations.lock().unwrap().push(body);
+            Json(json!({"grant": "signed-integration-grant"}))
+        }
+        async fn integrate(
+            State(state): State<IntegrationMock>,
+            headers: HeaderMap,
+            Json(body): Json<serde_json::Value>,
+        ) -> Json<serde_json::Value> {
+            if let Some(auth) = headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+            {
+                state.supervisor_auth.lock().unwrap().push(auth.to_owned());
+            }
+            if let Some(grant) = headers
+                .get("x-factory-operation-grant")
+                .and_then(|value| value.to_str().ok())
+            {
+                state
+                    .integration_grants
+                    .lock()
+                    .unwrap()
+                    .push(grant.to_owned());
+            }
+            state.integration_bodies.lock().unwrap().push(body);
+            Json(json!({
+                "commit_sha": "f".repeat(40),
+                "tree_sha": "e".repeat(40),
+                "parent_shas": ["a".repeat(40), "b".repeat(40), "c".repeat(40)]
+            }))
+        }
+        let state = IntegrationMock::default();
+        let router = axum::Router::new()
+            .route("/worker/workspace_operation", post(workspace_operation))
+            .route("/v1/integrate", post(integrate))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let base = reqwest::Url::parse(&format!("http://{address}")).unwrap();
+        let client = reqwest::Client::new();
+        let supervisor = Supervisor {
+            client: client.clone(),
+            base: base.clone(),
+            token: "supervisor-worker-token-0123456789abcdef".into(),
+            image: "test/image:1".into(),
+            timeout_secs: 30,
+        };
+        let mut assignment = assignment_for_progress();
+        assignment.kind = "INTEGRATION".into();
+        assignment.work_item_id = "integration-work-item".into();
+        assignment.repository = "/projects/alpha".into();
+        assignment.action_spec.base_commit = "1".repeat(40);
+        assignment.integration_candidates = vec!["2".repeat(40), "3".repeat(40)];
+        let candidate = super::execute_assignment(
+            &client,
+            &base,
+            "worker-session-token",
+            "worker-1",
+            &assignment,
+            &supervisor,
+        )
+        .await
+        .expect("integration assignment returns candidate");
+        assert_eq!(candidate.commit_sha, "f".repeat(40));
+        assert_eq!(candidate.tree_sha, "e".repeat(40));
+
+        let operations = state.operations.lock().unwrap();
+        assert_eq!(operations.len(), 1);
+        assert_eq!(operations[0]["operation"], "integrate");
+        assert_eq!(operations[0]["attempt_id"], assignment.lease.attempt_id);
+        assert_eq!(operations[0]["worker_id"], "worker-1");
+        assert_eq!(operations[0]["generation"], assignment.lease.generation);
+        assert_eq!(operations[0]["workspace_id"], "integration-work-item");
+        let expected_digest = factory_native::attempt_grant::request_digest(&json!({
+            "repository": "/projects/alpha",
+            "baseCommit": "1".repeat(40),
+            "candidateCommits": ["2".repeat(40), "3".repeat(40)],
+            "operation": "integrate"
+        }))
+        .unwrap();
+        assert_eq!(operations[0]["request_sha256"], expected_digest);
+        assert_eq!(
+            state.supervisor_auth.lock().unwrap().as_slice(),
+            ["Bearer supervisor-worker-token-0123456789abcdef"]
+        );
+        assert_eq!(
+            state.integration_grants.lock().unwrap().as_slice(),
+            ["signed-integration-grant"]
+        );
+        let bodies = state.integration_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0]["repository"], "/projects/alpha");
+        assert_eq!(bodies[0]["baseCommit"], "1".repeat(40));
+        assert_eq!(bodies[0]["candidateCommits"][0], "2".repeat(40));
+        drop(operations);
+        drop(bodies);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cleanup_after_failure_reports_pending_reconciliation() {
+        use axum::http::StatusCode;
+        let router = axum::Router::new().route(
+            "/v1/workspaces/ws",
+            axum::routing::delete(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let supervisor = Supervisor {
+            client,
+            base: reqwest::Url::parse(&format!("http://{address}")).unwrap(),
+            token: "supervisor-worker-token-0123456789abcdef".into(),
+            image: "test/image:1".into(),
+            timeout_secs: 30,
+        };
+        let error = super::cleanup_after_failure(
+            &supervisor,
+            "ws",
+            "capability",
+            "original provider failure".into(),
+        )
+        .await;
+        let message = error.to_string();
+        assert!(message.contains("original provider failure"), "{message}");
+        assert!(
+            message.contains("workspace cleanup pending reconciliation"),
+            "{message}"
+        );
+        server.abort();
     }
 
     use super::{
         ActionSpec, Assignment, ContinuationDecision, DependencyAcquisitionState, Lease,
-        ProgressKind, ProviderContext, Supervisor, ToolDecision, TurnProgress,
-        WorkerContextRuntime, WorkerProgressHalt, WorkspaceHandle, WorkspaceStatus, decide_tool,
-        finalize_candidate, gateway_call_arguments, missing_check_instructions,
-        opencode_first_action_instruction, provider_allowed_tools, provider_context_window_tokens,
-        read_only_query, read_only_tool_unavailable_reason, sha256_hex, strict_request_digest,
+        ProgressKind, ProviderContext, Supervisor, TurnProgress, WorkerContextRuntime,
+        WorkerProgressHalt, WorkspaceHandle, WorkspaceStatus, decide_tool, finalize_candidate,
+        gateway_call_arguments, missing_check_instructions, opencode_first_action_instruction,
+        provider_allowed_tools, provider_context_window_tokens, sha256_hex, strict_request_digest,
         submit_progress_checkpoint, validate_assignment_contract, validate_assignment_tool_grant,
         validate_provider_tools, validate_worker_context_probes, validated_loopback_url,
     };
@@ -8963,15 +9033,9 @@ mod tests {
     }
 
     #[test]
-    fn read_only_tools_validate_scope_and_deny_without_host_access() {
+    fn read_only_tools_are_removed_from_the_provider_catalog_and_denied() {
         let mut assignment = assignment_for_progress();
-        assignment.allowed_tools = vec![
-            "write_file".into(),
-            "read_file".into(),
-            "list_dir".into(),
-            "grep".into(),
-        ];
-        assignment.action_spec.excluded_paths = vec!["generated".into()];
+        assignment.allowed_tools = vec!["write_file".into()];
         let client = reqwest::Client::new();
         let core = reqwest::Url::parse("http://127.0.0.1:9").unwrap();
         let supervisor = Supervisor {
@@ -9003,42 +9067,26 @@ mod tests {
             supervisor: &supervisor,
             enforce_check_completion: true,
         };
+        for tool in ["read_file", "list_dir", "grep"] {
+            assert!(validate_provider_tools(&["write_file".into(), tool.into()]).is_err());
+            assert!(decide_tool(&context, tool, "src/lib.rs", "", &[], 60).is_err());
+        }
         assert!(validate_provider_tools(&assignment.allowed_tools).is_ok());
-        assert_eq!(
-            decide_tool(&context, "read_file", "src/lib.rs", "", &[], 60, None),
-            Ok(ToolDecision::ReadOnly)
-        );
-        assert_eq!(
-            decide_tool(&context, "list_dir", "src", "", &[], 60, None),
-            Ok(ToolDecision::ReadOnly)
-        );
-        assert_eq!(
-            decide_tool(&context, "grep", "src", "", &[], 60, Some("needle")),
-            Ok(ToolDecision::ReadOnly)
-        );
-        assert!(decide_tool(&context, "read_file", "docs/guide.md", "", &[], 60, None).is_err());
-        assert!(decide_tool(&context, "read_file", "../escape", "", &[], 60, None).is_err());
-        assert!(decide_tool(&context, "read_file", "generated/out.rs", "", &[], 60, None).is_err());
-        assert!(decide_tool(&context, "grep", "src", "", &[], 60, None).is_err());
-        assert!(decide_tool(&context, "grep", "src", "", &[], 60, Some("")).is_err());
-        assert!(
-            decide_tool(
-                &context,
-                "read_file",
-                "src/lib.rs",
-                "",
-                &[],
-                60,
-                Some("unexpected")
+        let dynamic = super::codex_dynamic_tools(&context);
+        assert!(dynamic.iter().all(|tool| {
+            !matches!(
+                tool,
+                factory_native::protocol::DynamicToolSpec::Function { name, .. }
+                    if matches!(name.as_str(), "read_file" | "list_dir" | "grep")
             )
-            .is_err()
-        );
-        assert!(read_only_query("grep", &json!({"query": "needle"})).is_ok());
-        assert!(read_only_query("grep", &json!({"query": ""})).is_err());
-        assert!(read_only_query("read_file", &json!({"query": "needle"})).is_err());
-        let reason = read_only_tool_unavailable_reason("read_file");
-        assert!(reason.contains("no sandboxed workspace read path"));
-        assert!(reason.contains("bounded source context"));
+        }));
+        let upstream = super::codex_upstream_tools(&assignment.allowed_tools);
+        assert!(upstream.iter().all(|tool| {
+            !matches!(
+                tool.get("name").and_then(serde_json::Value::as_str),
+                Some("read_file" | "list_dir" | "grep")
+            )
+        }));
     }
 
     #[tokio::test]
@@ -9094,16 +9142,12 @@ mod tests {
         assert!(validate_provider_tools(&["gateway_call".into()]).is_err());
         assert!(validate_provider_tools(&["run_command".into()]).is_err());
         assert!(validate_provider_tools(&["write_file".into(), "write_file".into()]).is_err());
-        assert!(validate_provider_tools(&["read_file".into()]).is_err());
-        assert!(
-            validate_provider_tools(&[
-                "write_file".into(),
-                "read_file".into(),
-                "list_dir".into(),
-                "grep".into(),
-            ])
-            .is_ok()
-        );
+        for removed in ["read_file", "list_dir", "grep"] {
+            assert!(
+                validate_provider_tools(&["write_file".into(), removed.into()]).is_err(),
+                "{removed} must not be announced as an authorized provider tool"
+            );
+        }
         assert!(validate_provider_tools(&["write_file".into(), "unknown_tool".into()]).is_err());
     }
 
@@ -9926,7 +9970,7 @@ mod tests {
             supervisor: &supervisor,
             enforce_check_completion: false,
         };
-        let limits = operation_limits(&context);
+        let limits = operation_limits(&context).expect("v3 operations");
         assert_eq!(limits.max_generation_tokens.get(), 4096);
         assert_eq!(limits.model_request_timeout_secs.get(), 123);
     }
@@ -10676,24 +10720,12 @@ mod tests {
                 "",
                 "",
                 &["cargo".into(), "build".into()],
-                60,
-                None
+                60
             )
             .is_err(),
             "a skill cannot grant an unauthorized tool"
         );
-        assert!(
-            decide_tool(
-                &context,
-                "write_file",
-                "../escape.rs",
-                "content",
-                &[],
-                60,
-                None
-            )
-            .is_err()
-        );
+        assert!(decide_tool(&context, "write_file", "../escape.rs", "content", &[], 60).is_err());
         assert!(
             decide_tool(
                 &context,
@@ -10701,8 +10733,7 @@ mod tests {
                 "docs/outside.md",
                 "content",
                 &[],
-                60,
-                None
+                60
             )
             .is_err()
         );
@@ -10733,8 +10764,7 @@ mod tests {
                 "",
                 "",
                 &["cargo".into(), "build".into(), "--all".into()],
-                60,
-                None
+                60
             )
             .is_err()
         );

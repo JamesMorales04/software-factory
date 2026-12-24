@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   listLeadQuestions: vi.fn(),
   askLeadQuestion: vi.fn(),
   answerLeadQuestion: vi.fn(),
+  listProviders: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => ({
@@ -310,6 +311,16 @@ describe("RequestWorkspace", () => {
     mocks.createIntakeSubscriptionAdmission
       .mockReset()
       .mockResolvedValue({ admissionId: "admission-1", state: "ACTIVE" });
+    mocks.listProviders.mockReset().mockResolvedValue({
+      providers: [
+        {
+          provider: "opencode-go",
+          configured: true,
+          enabled: true,
+          isDefault: true,
+        },
+      ],
+    });
     mocks.getPlanSummary.mockReset().mockResolvedValue(null);
     mocks.savePlanSummary.mockReset();
     mocks.listLeadQuestions.mockReset().mockResolvedValue([]);
@@ -1560,5 +1571,60 @@ describe("RequestWorkspace", () => {
     expect(
       screen.getByRole("button", { name: "Approve frozen plan and start" }),
     ).toBeTruthy();
+  });
+
+  it("keeps an Extra Usage read failure distinct from an undeclared configuration and retries it", async () => {
+    const user = userEvent.setup();
+    mocks.getIntakeRequest.mockResolvedValue(submitted);
+    mocks.getProviderExtraUsage
+      .mockRejectedValueOnce(
+        new CoreApiError(503, "provider extra usage status offline"),
+      )
+      .mockResolvedValueOnce({
+        provider: "opencode-go",
+        baseUrl: "https://opencode.ai/inference/go/openai/v1",
+        credentialBound: true,
+        active: false,
+        declaration: null,
+      });
+    renderRequest();
+    expect(
+      await screen.findByText("provider extra usage status offline"),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("checkbox", { name: /I confirm Extra Usage is OFF/ }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByRole("checkbox", {
+        name: /I confirm Extra Usage is OFF/,
+      }),
+    ).toBeDefined();
+    expect(mocks.getProviderExtraUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("derives Codex copy and the admission profile from the detected provider", async () => {
+    mocks.listProviders.mockResolvedValue({
+      providers: [
+        {
+          provider: "codex",
+          configured: true,
+          enabled: true,
+          isDefault: true,
+        },
+      ],
+    });
+    mocks.getIntakeRequest.mockResolvedValue(submitted);
+    mocks.getProviderExtraUsage.mockResolvedValue({
+      provider: "codex",
+      baseUrl: "https://api.openai.com/v1",
+      credentialBound: true,
+      active: false,
+      declaration: null,
+    });
+    renderRequest();
+    expect(await screen.findByText(/For the Codex subscription/)).toBeDefined();
+    expect(mocks.getProviderExtraUsage).toHaveBeenCalledWith("codex");
+    expect(screen.queryByText(/OpenCode Go Extra Usage/)).toBeNull();
   });
 });

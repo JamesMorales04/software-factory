@@ -1476,12 +1476,12 @@ pub fn compile_spec(draft: &SpecDraftModel, revision: u32) -> Result<FrozenSpec,
         risks: draft.risks.clone(),
         spec_sha256: String::new(),
     };
-    frozen.spec_sha256 = spec_content_sha256(&frozen);
+    frozen.spec_sha256 = spec_content_sha256(&frozen)?;
     Ok(frozen)
 }
 
 /// Stable digest of the frozen content, excluding the digest field itself.
-pub fn spec_content_sha256(spec: &FrozenSpec) -> String {
+pub fn spec_content_sha256(spec: &FrozenSpec) -> Result<String, String> {
     let canonical = serde_json::to_vec(&serde_json::json!({
         "revision": spec.revision,
         "summary": spec.summary,
@@ -1489,8 +1489,8 @@ pub fn spec_content_sha256(spec: &FrozenSpec) -> String {
         "assumptions": spec.assumptions,
         "risks": spec.risks,
     }))
-    .expect("frozen spec is serializable");
-    sha256_hex(&canonical)
+    .map_err(|error| format!("frozen spec encoding failed: {error}"))?;
+    Ok(sha256_hex(&canonical))
 }
 
 #[cfg(test)]

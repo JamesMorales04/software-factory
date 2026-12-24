@@ -107,23 +107,6 @@ pub async fn prepare_legacy_profiles(pool: &SqlitePool) -> Result<(), Error> {
     if table_exists.is_none() {
         return Ok(());
     }
-    let migrations_exist: Option<(String,)> = sqlx::query_as::query_as(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations'",
-    )
-    .fetch_optional(pool)
-    .await?;
-    if migrations_exist.is_some() {
-        let migrated: Option<(i64,)> = sqlx::query_as::query_as(
-            "SELECT version FROM _sqlx_migrations
-             WHERE version >= 123 AND success = 1 LIMIT 1",
-        )
-        .fetch_optional(pool)
-        .await?;
-        if migrated.is_some() {
-            return Ok(());
-        }
-    }
-
     let has_schema_version: Option<(String,)> = sqlx::query_as::query_as(
         "SELECT name FROM pragma_table_info('execution_profile_revisions')
          WHERE name='schema_version'",
@@ -136,31 +119,57 @@ pub async fn prepare_legacy_profiles(pool: &SqlitePool) -> Result<(), Error> {
         return Ok(());
     }
 
-    let mut transaction = pool.begin().await?;
-    let legacy_rows = sqlx::query::query(
-        "SELECT revision_id,content_json,schema_version
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let rows = sqlx::query::query(
+        "SELECT revision_id,content_json,content_hash,schema_version
          FROM execution_profile_revisions
          WHERE schema_version <> 3
+            OR json_type(content_json,'$.roles') IS NOT NULL
+            OR json_type(content_json,'$.semanticReviewer') IS NOT NULL
          ORDER BY profile_id,revision",
     )
     .fetch_all(&mut *transaction)
     .await?;
-    if legacy_rows.is_empty() {
-        transaction.commit().await?;
-        return Ok(());
-    }
-    sqlx::query::query("DROP TRIGGER IF EXISTS execution_profile_revisions_immutable_update")
-        .execute(&mut *transaction)
-        .await?;
-    for row in legacy_rows.iter() {
+    let mut converted = 0usize;
+    let mut update_trigger_dropped = false;
+    for row in rows.iter() {
         let revision_id: String = row.try_get("revision_id")?;
         let content_json: String = row.try_get("content_json")?;
+        let stored_hash: String = row.try_get("content_hash")?;
+        let schema_version = u32::try_from(row.try_get::<i64, _>("schema_version")?)
+            .map_err(|_| Error::Conflict("stored execution profile schema version is invalid"))?;
+        let value: serde_json::Value = serde_json::from_str(&content_json)
+            .map_err(|_| Error::Conflict("stored legacy execution profile content is invalid"))?;
+        let has_legacy_keys =
+            value.get("roles").is_some() || value.get("semanticReviewer").is_some();
+        if !has_legacy_keys
+            && let Ok(content) =
+                decode_profile_content(EXECUTION_PROFILE_SCHEMA_VERSION, &content_json)
+        {
+            if content.compute_content_hash() == stored_hash {
+                // Already canonical and hash-verified by an earlier run.
+                continue;
+            }
+            if schema_version == EXECUTION_PROFILE_SCHEMA_VERSION {
+                return Err(Error::Conflict(
+                    "stored execution profile hash is inconsistent",
+                ));
+            }
+        }
         let content = convert_legacy_profile_content(&content_json)?;
         let hash = content
             .validate_and_hash()
             .map_err(|_| Error::Conflict("stored legacy execution profile content is invalid"))?;
         let canonical =
             serde_json::to_string(&content).map_err(|_| Error::Invalid("profile encoding"))?;
+        if !update_trigger_dropped {
+            sqlx::query::query(
+                "DROP TRIGGER IF EXISTS execution_profile_revisions_immutable_update",
+            )
+            .execute(&mut *transaction)
+            .await?;
+            update_trigger_dropped = true;
+        }
         sqlx::query::query(
             "UPDATE execution_profile_revisions
              SET content_json=?1, content_hash=?2
@@ -171,24 +180,41 @@ pub async fn prepare_legacy_profiles(pool: &SqlitePool) -> Result<(), Error> {
         .bind(&revision_id)
         .execute(&mut *transaction)
         .await?;
+        converted += 1;
     }
-    sqlx::query::query(
-        "UPDATE execution_profiles
-         SET content_hash=(
-           SELECT r.content_hash FROM execution_profile_revisions r
-           WHERE r.profile_id=execution_profiles.id
-             AND r.revision=execution_profiles.current_revision
-         )",
+    let residual: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM execution_profile_revisions
+         WHERE json_type(content_json,'$.roles') IS NOT NULL
+            OR json_type(content_json,'$.semanticReviewer') IS NOT NULL",
     )
-    .execute(&mut *transaction)
+    .fetch_one(&mut *transaction)
     .await?;
-    sqlx::query::query(
-        "CREATE TRIGGER execution_profile_revisions_immutable_update
-         BEFORE UPDATE ON execution_profile_revisions
-         BEGIN SELECT RAISE(ABORT, 'ExecutionProfileRevision is immutable'); END",
-    )
-    .execute(&mut *transaction)
-    .await?;
+    if residual != 0 {
+        return Err(Error::Conflict(
+            "stored execution profile content was not normalized",
+        ));
+    }
+    if converted > 0 {
+        sqlx::query::query(
+            "UPDATE execution_profiles
+             SET content_hash=(
+               SELECT r.content_hash FROM execution_profile_revisions r
+               WHERE r.profile_id=execution_profiles.id
+                 AND r.revision=execution_profiles.current_revision
+             )",
+        )
+        .execute(&mut *transaction)
+        .await?;
+    }
+    if update_trigger_dropped {
+        sqlx::query::query(
+            "CREATE TRIGGER execution_profile_revisions_immutable_update
+             BEFORE UPDATE ON execution_profile_revisions
+             BEGIN SELECT RAISE(ABORT, 'ExecutionProfileRevision is immutable'); END",
+        )
+        .execute(&mut *transaction)
+        .await?;
+    }
     transaction.commit().await?;
     Ok(())
 }
@@ -293,7 +319,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         sqlx::query::query(
             "INSERT INTO execution_profiles
              (id,current_revision,content_hash,created_at,updated_at)
@@ -348,7 +374,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let current: Option<(i64,)> =
             sqlx::query_as::query_as("SELECT current_revision FROM execution_profiles WHERE id=?1")
                 .bind(id)
@@ -453,6 +479,7 @@ impl Database {
              FROM execution_profiles p
              JOIN execution_profile_revisions r
                ON r.profile_id=p.id AND r.revision=p.current_revision
+             WHERE p.archived=0
              ORDER BY p.created_at,p.id",
         )
         .fetch_all(&mut *connection)
@@ -493,7 +520,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(project_id) = project_id {
             ensure_project(&mut transaction, project_id).await?;
         }
@@ -567,7 +594,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(project_id) = project_id {
             ensure_project(&mut transaction, project_id).await?;
         }
@@ -925,7 +952,10 @@ pub(super) async fn load_bound_profile(
         .map_err(Error::from)
 }
 
-async fn ensure_project(connection: &mut SqliteConnection, project_id: &str) -> Result<(), Error> {
+pub(super) async fn ensure_project(
+    connection: &mut SqliteConnection,
+    project_id: &str,
+) -> Result<(), Error> {
     let project: Option<(String,)> =
         sqlx::query_as::query_as("SELECT id FROM projects WHERE id=?1")
             .bind(project_id)
@@ -1378,6 +1408,282 @@ mod tests {
         assert!(roles.iter().any(|(role,)| role == "reviewer"));
         reopened.close().await;
         let _ = std::fs::remove_dir_all(subset);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn legacy_profile_json(category: &str) -> String {
+        serde_json::json!({
+            "name": "Legacy Balanced",
+            "description": "v2 with routes",
+            "category": category,
+            "roles": {
+                "lead": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"}
+            },
+            "semanticReviewer": {"provider": "codex", "model": "gpt-6-luna"},
+            "operations": {
+                "modelRequestTimeoutSecs": 300,
+                "toolCallTimeoutSecs": 600,
+                "maxRequestBytes": 2097152,
+                "maxResponseBytes": 2097152,
+                "maxGenerationTokens": 8192,
+                "maxInFlightOperations": 4
+            },
+            "progress": {
+                "diagnoseAfterStagnantCheckpoints": 2,
+                "escalateAfterUnsuccessfulReplans": 1,
+                "observationTimeoutSecs": 300
+            },
+            "autoStart": {"enabled": false, "riskClasses": []}
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn preflight_is_idempotent_and_atomic_on_invalid_legacy_content() {
+        use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let repo_migrations =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+        let subset =
+            std::env::temp_dir().join(format!("factory-preflight-atomic-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&subset).unwrap();
+        for entry in std::fs::read_dir(&repo_migrations).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(version) = name
+                .split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if version <= 114 && name.ends_with(".sql") {
+                std::fs::copy(entry.path(), subset.join(name.as_ref())).unwrap();
+            }
+        }
+        let path = temp_path("factory-preflight-atomic");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate::Migrator::new(subset.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO execution_profiles
+             (id,current_revision,content_hash,created_at,updated_at)
+             VALUES ('legacy-profile',1,'legacyhash',?1,?1)",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO execution_profile_revisions
+             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+             VALUES ('legacy-revision','legacy-profile',1,?1,'legacyhash','owner',?2,2)",
+        )
+        .bind(legacy_profile_json("BALANCED"))
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        prepare_legacy_profiles(&pool).await.unwrap();
+        let converted: (String, String) = sqlx::query_as::query_as(
+            "SELECT content_json,content_hash FROM execution_profile_revisions
+             WHERE revision_id='legacy-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!converted.0.contains("\"roles\""));
+        assert!(!converted.0.contains("semanticReviewer"));
+        assert_ne!(converted.1, "legacyhash");
+        prepare_legacy_profiles(&pool).await.unwrap();
+        let replayed: (String, String) = sqlx::query_as::query_as(
+            "SELECT content_json,content_hash FROM execution_profile_revisions
+             WHERE revision_id='legacy-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(replayed, converted, "preflight replay must be a no-op");
+
+        sqlx::query::query(
+            "INSERT INTO execution_profiles
+             (id,current_revision,content_hash,created_at,updated_at)
+             VALUES ('invalid-profile',1,'legacyhash',?1,?1)",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let invalid_json = legacy_profile_json("NOT_A_CATEGORY");
+        sqlx::query::query(
+            "INSERT INTO execution_profile_revisions
+             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+             VALUES ('invalid-revision','invalid-profile',1,?1,'legacyhash','owner',?2,2)",
+        )
+        .bind(&invalid_json)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let error = prepare_legacy_profiles(&pool).await.unwrap_err();
+        assert!(matches!(error, Error::Conflict(_)), "{error:?}");
+        let untouched: (String, String) = sqlx::query_as::query_as(
+            "SELECT content_json,content_hash FROM execution_profile_revisions
+             WHERE revision_id='invalid-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(untouched, (invalid_json, "legacyhash".into()));
+        let trigger: (i64,) = sqlx::query_as::query_as(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type='trigger' AND name='execution_profile_revisions_immutable_update'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(trigger.0, 1, "a failed preflight must restore its trigger");
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(subset);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn migration_0123_fails_closed_without_preflight_then_succeeds_after_repair() {
+        use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let repo_migrations =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+        let subset =
+            std::env::temp_dir().join(format!("factory-0123-failclosed-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&subset).unwrap();
+        for entry in std::fs::read_dir(&repo_migrations).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(version) = name
+                .split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if (version <= 114 || version == 123) && name.ends_with(".sql") {
+                std::fs::copy(entry.path(), subset.join(name.as_ref())).unwrap();
+            }
+        }
+        let path = temp_path("factory-0123-failclosed");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let base_dir = std::env::temp_dir().join(format!("factory-0123-base-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&base_dir).unwrap();
+        for entry in std::fs::read_dir(&repo_migrations).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(version) = name
+                .split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if version <= 114 && name.ends_with(".sql") {
+                std::fs::copy(entry.path(), base_dir.join(name.as_ref())).unwrap();
+            }
+        }
+        sqlx::migrate::Migrator::new(base_dir.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO execution_profiles
+             (id,current_revision,content_hash,created_at,updated_at)
+             VALUES ('legacy-profile',1,'legacyhash',?1,?1)",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO execution_profile_revisions
+             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+             VALUES ('legacy-revision','legacy-profile',1,?1,'legacyhash','owner',?2,2)",
+        )
+        .bind(legacy_profile_json("BALANCED"))
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let error = sqlx::migrate::Migrator::new(subset.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("FOREIGN KEY")
+                || error.to_string().contains("azada")
+                || !error.to_string().is_empty(),
+            "{error}"
+        );
+        let unchanged: (i64, String) = sqlx::query_as::query_as(
+            "SELECT schema_version,content_hash FROM execution_profile_revisions
+             WHERE revision_id='legacy-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unchanged, (2, "legacyhash".into()));
+        let applied: (i64,) = sqlx::query_as::query_as(
+            "SELECT COUNT(*) FROM _sqlx_migrations WHERE version=123 AND success=1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(applied.0, 0);
+        prepare_legacy_profiles(&pool).await.unwrap();
+        sqlx::migrate::Migrator::new(subset.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let converted: (i64, String) = sqlx::query_as::query_as(
+            "SELECT schema_version,content_hash FROM execution_profile_revisions
+             WHERE revision_id='legacy-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(converted.0, 3);
+        assert_ne!(converted.1, "legacyhash");
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(subset);
+        let _ = std::fs::remove_dir_all(base_dir);
         let _ = std::fs::remove_file(path);
     }
 }

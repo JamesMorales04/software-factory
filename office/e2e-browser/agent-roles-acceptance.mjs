@@ -1,10 +1,11 @@
 // Fixture-core Chromium acceptance for the Factory Office agent-role settings.
 //
 // This journey starts the real Office Vite app and drives Chromium through the
-// complete Agents settings surface. Every /core-api response comes from a
-// stateful deterministic fixture in this file; no real Core, provider, model or
-// credential is contacted and no paid inference runs. The manifest marks the
-// evidence as fixture-only and not independent acceptance.
+// complete Agents settings surface. Explicitly listed read/write endpoints are
+// answered from a stateful deterministic fixture in this file; unlisted Core
+// requests are not intercepted. No real Core, provider, model or credential is
+// contacted and no paid inference runs. The manifest marks the evidence as
+// fixture-only and not independent acceptance.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -65,6 +66,28 @@ function findChromium() {
 }
 
 const NOW = "2026-11-26T10:00:00Z";
+
+async function nextLayoutFrame(targetPage) {
+  await targetPage.evaluate(
+    () =>
+      new Promise((resolvePromise) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolvePromise));
+      }),
+  );
+}
+
+async function waitForRefreshIdle(targetPage) {
+  await targetPage.waitForFunction(() => {
+    const button = Array.from(document.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === "Refresh",
+    );
+    return (
+      Boolean(button) &&
+      !button.disabled &&
+      !document.body.textContent?.includes("Refreshing agent configuration")
+    );
+  });
+}
 const workspace = (patch = {}) => ({
   enabled: true,
   provider: "opencode-go",
@@ -923,7 +946,18 @@ try {
     localStorage.setItem("factory-office-theme", "light");
     localStorage.setItem("factory-office-density", "comfortable");
   });
-  await context.route("**/core-api/**", mockCore);
+  // Fixture scope: only the agent-role settings endpoints below are mocked;
+  // any other Core request is left visible to fail loudly.
+  const fixturePatterns = [
+    /^\/core-api\/(setup\/status|auth\/session|health|agent-policies|agent-roles|agent-roles\/model-capabilities|agent-policies\/runtime(?:\/reset|\/audit)?|agent-policies\/supervisor(?:\/reset|\/audit)?)$/,
+    /^\/core-api\/agent-roles\/model-capabilities\/probe$/,
+    /^\/core-api\/agent-roles\/[^/]+(?:\/(?:default|reset|audit))?$/,
+    /^\/core-api\/agent-roles\/reviewer\/overrides\/[^/]+$/,
+  ];
+  await context.route(
+    (url) => fixturePatterns.some((pattern) => pattern.test(url.pathname)),
+    mockCore,
+  );
   page = await context.newPage();
   page.on("console", (message) => {
     if (
@@ -1105,7 +1139,7 @@ try {
         0,
       );
       await page.getByRole("button", { name: "Refresh" }).first().click();
-      await page.waitForTimeout(150);
+      await waitForRefreshIdle(page);
       assert.equal(
         await page.getByText(/Another operator changed this revision/).count(),
         0,
@@ -1404,13 +1438,10 @@ try {
       state.delayRolesListMs = 400;
       const refresh = page.getByRole("button", { name: "Refresh" }).first();
       await refresh.click();
-      await page.waitForTimeout(50);
+      await page.getByText(/Refreshing agent configuration/).waitFor();
       assert.equal(await refresh.isDisabled(), true);
-      await page.waitForTimeout(500);
+      await waitForRefreshIdle(page);
       assert.equal(state.rolesListRequests, 1);
-      await page.getByText(/Refreshing agent configuration/).waitFor({
-        state: "detached",
-      });
     },
   );
 
@@ -1461,7 +1492,7 @@ try {
       for (const width of [1440, 834, 390, 320]) {
         currentWidth = width;
         await page.setViewportSize({ width, height: 1100 });
-        await new Promise((resolvePromise) => setTimeout(resolvePromise, 80));
+        await nextLayoutFrame(page);
         await noOverflow(`responsive-${width}`);
         const row = page.locator(".agent-roles-matrix tbody tr").first();
         const display = await row.evaluate(
@@ -1487,7 +1518,7 @@ try {
   const responsiveAxe = [];
   for (const width of [834, 390, 320]) {
     await page.setViewportSize({ width, height: 1100 });
-    await page.waitForTimeout(100);
+    await nextLayoutFrame(page);
     const scan = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
       .analyze();

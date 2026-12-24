@@ -124,7 +124,7 @@ RUN apt-get update \
     && groupadd --gid 10001 factory \
     && useradd --uid 10001 --gid factory --no-create-home \
         --home-dir /nonexistent --shell /usr/sbin/nologin factory \
-    && install -d -o factory -g factory -m 0700 /provider-sessions /tmp /projects
+    && install -d -o factory -g factory -m 0700 /provider-sessions /tmp
 
 COPY --from=workspace /build/target/release/factory-worker /usr/local/bin/factory-worker
 COPY --from=workspace /build/target/release/factory-provider-bridge /usr/local/bin/factory-provider-bridge

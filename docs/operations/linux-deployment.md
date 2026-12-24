@@ -147,7 +147,7 @@ The exact service name, unit location, linger policy, boot ordering and restart 
 
 Factory does not use host networking as a shortcut.
 
-- Do not use `--network=host`, host PID/IPC namespaces, `--privileged` or a container-runtime socket mount.
+- Do not use `--network=host`, host PID/IPC namespaces, `--privileged` or a container-runtime socket mount. The environment-builder real-Nix smoke harnesses are rootless diagnostics too; if the host cannot run the nested Nix sandbox without `--privileged`/`label=disable`, the result is `BLOCKED`, not evidence.
 - Container loopback is not host loopback. A service must bind an address reachable through the chosen publication, and the host must publish only the intended endpoint.
 - Persistent services publish on host loopback (`127.0.0.1`) by default. Do not publish to `0.0.0.0`, a LAN interface or a public interface without explicit authorization.
 - Authenticate the API endpoint. Loopback is a locality restriction, not authentication.

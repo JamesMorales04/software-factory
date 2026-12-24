@@ -43,8 +43,6 @@ pub enum PortableConfigError {
     UnknownField(String),
     #[error("a lead route is required")]
     LeadRouteRequired,
-    #[error("an operation_manager route is required for supervision")]
-    SupervisionPolicyRequired,
     #[error("a route is required for role {0}")]
     RoleRouteMissing(String),
     #[error("execution profile is invalid: {0}")]
@@ -59,7 +57,6 @@ impl PortableConfigError {
             Self::InvalidJson(_) | Self::Invalid(_) | Self::Profile(_) => "PORTABLE_CONFIG_INVALID",
             Self::UnknownField(_) => "PORTABLE_CONFIG_UNKNOWN_FIELD",
             Self::LeadRouteRequired => "LEAD_ROUTE_REQUIRED",
-            Self::SupervisionPolicyRequired => "SUPERVISION_POLICY_REQUIRED",
             Self::RoleRouteMissing(_) => "ROLE_ROUTE_MISSING",
             Self::SupervisorPolicy(error) => error.code(),
         }
@@ -78,7 +75,6 @@ impl AgentRouteConfig {
     fn validate(&self, field: &str) -> Result<(), PortableConfigError> {
         validate_provider(&format!("{field}.provider"), &self.provider)?;
         validate_model(&format!("{field}.model"), &self.model)?;
-        validate_thinking(&format!("{field}.thinking"), self.thinking)?;
         Ok(())
     }
 }
@@ -116,7 +112,6 @@ impl ReviewerRouteConfig {
     fn validate(&self) -> Result<(), PortableConfigError> {
         validate_provider("reviewer.provider", &self.provider)?;
         validate_model("reviewer.model", &self.model)?;
-        validate_thinking("reviewer.thinking", self.thinking)?;
         for (specialization, route) in &self.specialization_overrides {
             route.validate(&format!(
                 "reviewer.specializationOverrides.{}",
@@ -157,9 +152,6 @@ impl AgentRoutesConfig {
     pub fn validate(&self) -> Result<(), PortableConfigError> {
         if self.lead.is_none() {
             return Err(PortableConfigError::LeadRouteRequired);
-        }
-        if self.operation_manager.is_none() {
-            return Err(PortableConfigError::SupervisionPolicyRequired);
         }
         for (role, route) in self.role_routes() {
             let Some(route) = route else {
@@ -264,6 +256,25 @@ impl AgentsConfig {
     }
 }
 
+/// Execution-profile default bindings exported and imported by name.
+///
+/// Import semantics are replace: the document's bindings become the complete
+/// durable default set, and an absent/empty section clears every default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExecutionProfileDefaultsConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub projects: BTreeMap<String, String>,
+}
+
+impl ExecutionProfileDefaultsConfig {
+    pub fn is_empty(&self) -> bool {
+        self.global.is_none() && self.projects.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PortableConfig {
@@ -272,6 +283,11 @@ pub struct PortableConfig {
     pub supervisor_policy: Option<AgentSupervisorPolicy>,
     #[serde(default)]
     pub execution_profiles: Vec<ExecutionProfilePolicy>,
+    #[serde(
+        default,
+        skip_serializing_if = "ExecutionProfileDefaultsConfig::is_empty"
+    )]
+    pub execution_profile_defaults: ExecutionProfileDefaultsConfig,
 }
 
 impl PortableConfig {
@@ -289,6 +305,28 @@ impl PortableConfig {
                 return Err(PortableConfigError::Profile(format!(
                     "duplicate execution profile name {}",
                     profile.name
+                )));
+            }
+        }
+        if let Some(global) = &self.execution_profile_defaults.global
+            && !names.contains(global)
+        {
+            return Err(PortableConfigError::Profile(format!(
+                "global execution profile default references unknown profile {global}"
+            )));
+        }
+        for (project_id, profile_name) in &self.execution_profile_defaults.projects {
+            if project_id.is_empty()
+                || project_id.len() > 128
+                || project_id.chars().any(char::is_whitespace)
+            {
+                return Err(PortableConfigError::Invalid(
+                    "execution profile default project id is invalid".into(),
+                ));
+            }
+            if !names.contains(profile_name) {
+                return Err(PortableConfigError::Profile(format!(
+                    "project execution profile default references unknown profile {profile_name}"
                 )));
             }
         }
@@ -387,11 +425,6 @@ fn validate_model(field: &str, value: &str) -> Result<(), PortableConfigError> {
     }
     provider_catalog::validate_model(value)
         .map_err(|message| PortableConfigError::Invalid(format!("{field}: {message}")))
-}
-
-fn validate_thinking(_field: &str, _thinking: AgentThinking) -> Result<(), PortableConfigError> {
-    // AgentThinking is a closed enum; serde rejects unknown values at decode.
-    Ok(())
 }
 
 fn apply_route_env_overrides(
@@ -566,7 +599,10 @@ mod tests {
             .unwrap()
             .remove("operation_manager");
         let error = PortableConfig::import_json(&value.to_string()).unwrap_err();
-        assert_eq!(error.code(), "SUPERVISION_POLICY_REQUIRED");
+        assert_eq!(error.code(), "ROLE_ROUTE_MISSING");
+        assert!(
+            matches!(error, PortableConfigError::RoleRouteMissing(role) if role == "operation_manager")
+        );
 
         let mut value: serde_json::Value = serde_json::from_str(&example_json()).unwrap();
         value["agents"]["routes"]

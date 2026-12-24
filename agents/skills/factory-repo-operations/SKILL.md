@@ -32,13 +32,17 @@ still advisory: it never grants scope, tools, routes, credentials or authority.
 4. Verify with the repository's canonical commands appropriate to the change
    inside the authorized runtime (for example formatting, static checks,
    targeted tests and container-native evidence when required). Report exact
-   commands and outcomes; never claim `PASS` without execution evidence.
+   commands and limitations in the fields the schema provides; never claim
+   `PASS` without execution evidence and never invent nonexistent status
+   fields.
 5. Update affected contracts, ADRs, generated types/fixtures, migrations and
    operator docs in the same delivery when the change requires it.
 6. Report changed files, candidate SHA, verification results, security and
-   authorization impact, and every `NOT_TESTED`/`BLOCKED` item. Do not merge,
-   deploy or publish unless a separate deterministic Core delivery action
-   authorizes it.
+   authorization impact, and every `NOT_TESTED`/`BLOCKED` item in available
+   schema text fields or to Core. Do not merge, deploy or publish unless a
+   separate deterministic Core delivery action authorizes it. If no valid
+   schema output is possible, stop without emitting output so Core records
+   the typed error.
 
 ## Prohibited
 

@@ -41,7 +41,7 @@ function errorDetail(
 }
 
 function PullRequestChecks({ status }: { status: CandidatePullRequestStatus }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const checks = status.checks;
   return (
     <div className="pr-checks" data-testid="pr-checks">
@@ -52,7 +52,7 @@ function PullRequestChecks({ status }: { status: CandidatePullRequestStatus }) {
       <p className="muted">
         {checks.detail} · head <code>{checks.headSha.slice(0, 12)}</code> ·{" "}
         {t("pr.checks.fetched", {
-          date: formatTimestamp(checks.fetchedAt),
+          date: formatTimestamp(checks.fetchedAt, locale),
         })}
       </p>
       {checks.checkRuns.length === 0 && checks.statuses.length === 0 ? (
@@ -117,7 +117,7 @@ function PullRequestDiff({
 }: {
   diff: CandidatePullRequestDiffResult | null;
 }) {
-  const { t } = useI18n();
+  const { t, locale, formatNumber } = useI18n();
   if (!diff) return null;
   return (
     <div className="pr-diff" data-testid="pr-diff">
@@ -125,8 +125,8 @@ function PullRequestDiff({
         <h4>{t("pr.diff.title")}</h4>
         <span className="muted">
           {t("pr.diff.meta", {
-            bytes: diff.diff.bytes.toLocaleString(),
-            date: formatTimestamp(diff.diff.fetchedAt),
+            bytes: formatNumber(diff.diff.bytes),
+            date: formatTimestamp(diff.diff.fetchedAt, locale),
           })}
         </span>
       </div>
@@ -165,7 +165,7 @@ export function CandidatePullRequest({
   projectId: string;
   candidateCommitSha: string;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [binding, setBinding] = useState<ProjectGitHubBinding | null>(null);
   const [bindingState, setBindingState] = useState<
     "loading" | "bound" | "unbound" | "error"
@@ -583,7 +583,7 @@ export function CandidatePullRequest({
                 <dt>{t("pr.facts.gate")}</dt>
                 <dd>{status.gate?.outcome ?? t("pr.facts.gateNone")}</dd>
                 <dt>{t("pr.facts.checked")}</dt>
-                <dd>{formatTimestamp(status.checked_at)}</dd>
+                <dd>{formatTimestamp(status.checked_at, locale)}</dd>
               </dl>
 
               <PullRequestChecks status={status} />
@@ -635,7 +635,7 @@ export function CandidatePullRequest({
                             </strong>
                             <span className="muted">
                               {comment.kind} ·{" "}
-                              {formatTimestamp(comment.createdAt)}
+                              {formatTimestamp(comment.createdAt, locale)}
                               {comment.path
                                 ? ` · ${comment.path}${comment.line ? `:${comment.line}` : ""}`
                                 : ""}

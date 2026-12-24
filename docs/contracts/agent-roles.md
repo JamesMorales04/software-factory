@@ -1,22 +1,25 @@
 # Agent roles, handoffs and operation supervision contract
 
-**Status:** Normative target — 2026-12-23. This contract defines the target
+**Status:** Implemented normative contract — 2026-12-23, implementation
+recorded 2026-12-24. This contract defines the target
 for [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
 as amended by [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md).
 The cutover interfaces are fixed by the
 [agent execution cutover contract](agent-execution-cutover.md) and the
 [prompts, skills and outputs contract](agent-prompts-skills-outputs.md).
-It is **not** a description of the current product and does not claim
-implementation or acceptance.
 
-**Implementation status note — 2026-12-23:** This is a contract-only target
-until candidate-bound evidence exists. The pre-cutover tree still exposes the
-migration-era routes (`lead`, `implementer`, `semanticReviewer`) and bounded
-Lead planning calls. Packages SA-1–SA-7 implement the target; SA-8 documents
-it. The `factory-supervisor` executable remains the sandbox Supervisor process
-(runtime infrastructure), not the canonical `operation_manager` role. The
-canonical topology, action set and removed vocabulary are those of the cutover
-contract; no compatibility shim, alias or dual-read path is permitted.
+**Implementation status note — 2026-12-24:** Implemented in
+`rework/agent-execution-cutover` (migrations 0123–0128) with deterministic
+package tests recorded in the [cutover verification report](../implementation/agent-execution-cutover-verification-report.md)
+and [Refactor 2 verification report](../implementation/refactor-2-verification-report.md).
+The migration-era routes (`lead`, `implementer`, `semanticReviewer`), bounded
+Lead planning calls and `reviewer_*`/`semantic_reviewer` roles are retired from
+the active tree. Real Compose/Podman, browser/Playwright and independent
+acceptance remain `NOT_TESTED`/`BLOCKED`. The `factory-supervisor` executable
+remains the sandbox Supervisor process (runtime infrastructure), not the
+canonical `operation_manager` role. The canonical topology, action set and
+removed vocabulary are those of the cutover contract; no compatibility shim,
+alias or dual-read path is permitted.
 
 ## 1. Purpose and scope
 
@@ -155,8 +158,9 @@ floor with `REVIEW_PLAN_INCOMPLETE` or `REVIEW_MODE_INSUFFICIENT`.
 
 - `COMBINED`: one session/principal/model, the base reviewer bundle plus all
   required specialization skills, one `factory.combined_review_receipt.v1`.
-  Records `independent=false`; rejected whenever the floor requires
-  `INDEPENDENT`.
+  The receipt echoes `reviewerMode: "COMBINED"`; Core/Gate derives
+  independence from mode and identities (it is not a receipt field) and rejects
+  combined review whenever the floor requires `INDEPENDENT`.
 - `INDEPENDENT`: one session/principal/receipt per required specialization
   (`factory.review_receipt.v1`). Sharing provider/model is allowed. Optional
   per-specialization route overrides inherit the base `reviewer` route. The
@@ -232,7 +236,8 @@ PENDING -> STARTING -> ACTIVE -> IDLE -> COMPLETED
 ### 5.3 Reviewer independence
 
 - `COMBINED` uses one reviewer session/principal/model for all
-  required specializations and records `independent=false`.
+  required specializations and echoes `reviewerMode: "COMBINED"`; Core/Gate
+  computes independence from mode and identities rather than a receipt field.
 - In `INDEPENDENT` mode each required specialization is staffed by a distinct
   `identity_id`, `session_id` and `principal_id` and returns its own receipt.
 - Same provider/model is allowed. Model diversity is recorded as a non-blocking
@@ -962,7 +967,7 @@ Core always revalidates. See the
 | `implementer` / `implement` | `factory.change_set.v1` | exact lease/base; paths inside lease; candidate identity; tests/commands; no self-acceptance |
 | `repairer` / `repair` | `factory.change_set.v1` | exact rejected candidate/RepairPacket; only allowed paths; C+1 identity; no evidence reuse |
 | `reviewer` / `review` | `factory.review_receipt.v1` | exact candidate/plan/spec/graph identity; mode `INDEPENDENT`; exact specialization; principal matches frozen assignment; findings canonical; bundle/schema hashes match; no approval of own work |
-| `reviewer` / `combined-review` | `factory.combined_review_receipt.v1` | exact identities/hashes; mode recorded; `independent=false`; specialization coverage; rejected when floor requires independence |
+| `reviewer` / `combined-review` | `factory.combined_review_receipt.v1` | exact identities/hashes; `reviewerMode: "COMBINED"`; specialization coverage; Core/Gate derives independence and rejects when floor requires `INDEPENDENT` |
 | `operation_manager` / `supervise` | `factory.supervision_finding.v1` | finding evidence resolves; decision in enum; no authority field; target role valid; policy limits respected |
 | `verifier` | `factory.verification_receipt.v1` | exact candidate/check identity; exit code/timeout; no model claim |
 | `integrator` | `factory.integration_receipt.v1` | exact parent/result; no conflict or unverified merge |
@@ -1006,7 +1011,7 @@ The `operation_manager` role:
 `factory.supervision_finding.v1`:
 
 ```text
-schema, finding_id, campaign_id, operation_id, operation_manager_session_id,
+schema, finding_id, campaign_id, operation_id, supervisor_session_id,
 trigger, category, severity, summary, evidence_refs, observed_metrics,
 hypothesis, confidence, proposed_intervention_id, created_at
 ```

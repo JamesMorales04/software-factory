@@ -64,7 +64,7 @@ export function CampaignAgentRuntime({
   campaignStatus: string;
   planRequestId?: string | null;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [data, setData] = useState<RuntimeProjection | null>(null);
   const [roles, setRoles] = useState<
     Awaited<ReturnType<typeof coreApi.listAgentRoles>>["roles"]
@@ -448,7 +448,7 @@ export function CampaignAgentRuntime({
         <div className="agent-runtime-head-actions">
           <span className="muted">
             {t("agentRuntime.fetched", {
-              date: lastLoadedAt ? formatTimestamp(lastLoadedAt) : "—",
+              date: lastLoadedAt ? formatTimestamp(lastLoadedAt, locale) : "—",
             })}
           </span>
           {refreshing && (

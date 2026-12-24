@@ -78,3 +78,18 @@ never becomes authority.
   prove real-provider behavior.
 - The OpenCode Go Extra Usage assumption remains governed by ADR-0031 and is
   not upgraded to provider-verified evidence by this ADR.
+
+## Amendment (2026-12-24 cutover clarification)
+
+The Compose `codex-auth`/`codex-status` profiles, the `factory-codex-home`
+Compose volume and the `FACTORY_ENABLE_CODEX_REVIEW` Compose activation are
+**NOT_IMPLEMENTED** in the current agent-execution cutover. The single
+`factory-reviewer` binary is the deterministic final-diff reviewer process and
+does not implement `codex-login` or `codex-status` subcommands. The Rust
+`codex_auth`/`codex_review` modules and host tests remain protocol-level
+coverage only; the reviewer Compose service does not receive
+`FACTORY_CODEX_HOME` and `compose.real-provider-uat.yaml` does not set
+`FACTORY_ENABLE_CODEX_REVIEW`. Implementing the historical login/status/native
+review flow requires a new Action, Compose policy update, supported operator
+command and candidate-bound evidence. See
+[codex-review-auth.md](../../operations/codex-review-auth.md).

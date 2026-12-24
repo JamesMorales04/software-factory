@@ -1449,7 +1449,7 @@ fn review_floor_input_from_handoff(
                     _ => None,
                 })
         })
-        .unwrap_or_else(|| match handoff.envelope.constraints.assurance {
+        .unwrap_or(match handoff.envelope.constraints.assurance {
             crate::agentic::Assurance::Elevated | crate::agentic::Assurance::Critical => {
                 PlanningLane::FormalSpec
             }

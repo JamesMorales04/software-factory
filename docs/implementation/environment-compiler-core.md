@@ -409,6 +409,10 @@ before any assignment.
 - `scripts/environment-builder-real-config-bypass-smoke.sh` — the
   long-whitespace merged config, let-bound alias and computed `configKey` cases
   failed with `ENVIRONMENT_SANDBOX_DENIED` before realisation.
+- **Privilege caveat (2026-12-24):** those historical smoke runs used host
+  `--privileged`/`label=disable` flags as a namespace workaround. They are not
+  rootless evidence and the flags have been removed from the scripts. A rootless
+  run that cannot execute the nested Nix sandbox is `BLOCKED`, not PASS.
 - `cargo clippy -p factory-native --all-targets --all-features -- -D warnings`
   — clean.
 - Office: `npm ci`, `npm run typecheck`, `npm run lint` and
@@ -434,6 +438,10 @@ builder code inside the existing
 Nix 2.28.3 and devenv 1.11.2; no host toolchain is installed.
 
 Observed result: exit 0, `real-nix-resolve: PASS packages=1 closure=24`.
+This was a historical host probe that used `--privileged`/`label=disable`; it
+is not rootless evidence, and the flags are removed from the script. A current
+rootless run is `NOT_TESTED`/`BLOCKED` unless the host supports the nested Nix
+sandbox without privilege flags.
 `flake.lock` was generated, the builder observed `cargo 1.86.0` with
 `MIT AND Apache-2.0`, and the closure audit independently observed 24
 transitive packages (including bash, glibc, gcc, llvm/LLVM-exception, curl,
@@ -454,11 +462,13 @@ argument. `nix-instantiate --parse` normalised each case and the AST/import
 guards rejected all three with `ENVIRONMENT_SANDBOX_DENIED` before any Nix
 realisation.
 
-The smoke uses `--privileged` because this developer host does not grant the
-nested kernel namespaces Nix sandboxing needs; that is a harness detail, not the
-product broker policy. This is implementer evidence, not independent acceptance
-or a claim that the full Compose builder/broker topology or real Campaign
-execution passed.
+Those historical smoke runs used `--privileged`/`label=disable` because the
+developer host did not grant the nested kernel namespaces Nix sandboxing
+needed; the flags have been removed from the scripts. They are historical
+implementer evidence, not rootless evidence, independent acceptance or a claim
+that the full Compose builder/broker topology or real Campaign execution
+passed. A current rootless run on a host without nested namespaces is
+`BLOCKED`.
 
 **Not tested / not claimed:** a real Nix/devenv **build** and builder receipt
 (the resolution smoke above is real Nix lock/develop/eval evidence), the real

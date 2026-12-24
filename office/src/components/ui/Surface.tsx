@@ -1,5 +1,6 @@
 import { AlertTriangle, Inbox, LoaderCircle } from "lucide-react";
 import type { ReactNode } from "react";
+import { useI18n } from "../../i18n";
 import { cn } from "./cn";
 
 export function Panel({
@@ -63,7 +64,7 @@ export function EmptyState({
 }
 
 export function ErrorState({
-  title = "Something went wrong",
+  title,
   message,
   action,
 }: {
@@ -71,21 +72,23 @@ export function ErrorState({
   message: ReactNode;
   action?: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <div className="ui-error-state" role="alert">
       <AlertTriangle size={22} aria-hidden="true" />
-      <h2>{title}</h2>
+      <h2>{title ?? t("common.errorTitle")}</h2>
       <p>{message}</p>
       {action && <div className="ui-empty-action">{action}</div>}
     </div>
   );
 }
 
-export function LoadingState({ label = "Loading…" }: { label?: string }) {
+export function LoadingState({ label }: { label?: string }) {
+  const { t } = useI18n();
   return (
     <div className="ui-loading" role="status" aria-live="polite">
       <LoaderCircle size={18} className="ui-spin" aria-hidden="true" />
-      <span>{label}</span>
+      <span>{label ?? t("common.loading")}</span>
     </div>
   );
 }

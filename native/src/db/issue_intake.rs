@@ -218,8 +218,8 @@ impl Database {
     }
 
     /// Create a V2 policy revision without the obsolete campaign inputs. The
-    /// frozen 0033 NOT NULL columns receive explicit, trigger-constrained
-    /// storage placeholders; they are not execution authority.
+    /// legacy attempt/session/turn/wall-clock columns are NULL for V2 rows;
+    /// they are never placeholders or execution authority.
     pub async fn create_issue_intake_policy_v2(
         &self,
         input: NewIssueIntakePolicyV2<'_>,
@@ -244,10 +244,10 @@ impl Database {
                 max_concurrent: input.max_concurrent,
                 max_cost_micros_per_issue: input.max_cost_micros_per_issue,
                 max_total_cost_micros: input.max_total_cost_micros,
-                max_attempts: 1,
-                max_sessions: 1,
-                max_turns: 1,
-                max_wall_clock_secs: 1,
+                max_attempts: 0,
+                max_sessions: 0,
+                max_turns: 0,
+                max_wall_clock_secs: 0,
                 expires_at: input.expires_at,
                 acknowledge: input.acknowledge,
                 reason: input.reason,
@@ -293,7 +293,7 @@ impl Database {
             schema_version,
         );
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(policy_id) = replay(
             &mut transaction,
             input.idempotency_key,
@@ -546,7 +546,7 @@ impl Database {
             .as_bytes(),
         );
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(policy_id) = replay(
             &mut transaction,
             idempotency_key,
@@ -656,7 +656,7 @@ impl Database {
         validate_batch_input(&input)?;
         let digest = batch_request_digest(&input);
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(batch_id) = replay(
             &mut transaction,
             input.idempotency_key,
@@ -1024,7 +1024,7 @@ impl Database {
         validate_reason(reason)?;
         validate_principal(principal_id, principal_label)?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         let batch = load_batch(&mut transaction, project_id, batch_id).await?;
         if batch.status == "REVOKED" {
             transaction.commit().await?;
@@ -1150,7 +1150,7 @@ impl Database {
             return Err(Error::Invalid("issue intake queue lease"));
         }
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         ensure_project_exists(&mut transaction, project_id).await?;
         let now = Utc::now();
         let now_text = now.to_rfc3339();
@@ -1331,7 +1331,7 @@ impl Database {
         credential_revision: u32,
     ) -> Result<IssueIntakeReconcileResult, Error> {
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         let queue = load_queue_item(&mut transaction, project_id, queue_id).await?;
         if let Some(intake_request_id) = &queue.intake_request_id {
             let intake = load_intake_request(&mut transaction, intake_request_id).await?;
@@ -1761,7 +1761,7 @@ impl Database {
     ) -> Result<IssueIntakeQueueItemRecord, Error> {
         let reason = reason.chars().take(MAX_REASON_CHARS).collect::<String>();
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         let queue = load_queue_item(&mut transaction, project_id, queue_id).await?;
         if queue.intake_request_id.is_some() {
             transaction.commit().await?;
@@ -2231,17 +2231,18 @@ fn policy_request_digest(
         "maxConcurrent": input.max_concurrent,
         "maxCostMicrosPerIssue": input.max_cost_micros_per_issue,
         "maxTotalCostMicros": input.max_total_cost_micros,
-        "maxAttempts": input.max_attempts,
-        "maxSessions": input.max_sessions,
-        "maxTurns": input.max_turns,
-        "maxWallClockSecs": input.max_wall_clock_secs,
         "expiresAt": input.expires_at,
         "acknowledge": input.acknowledge,
         "principalId": input.principal_id,
         "reason": input.reason,
     });
-    if schema_version == 2 {
-        payload["schemaVersion"] = serde_json::json!(2);
+    if schema_version == 1 {
+        payload["maxAttempts"] = serde_json::json!(input.max_attempts);
+        payload["maxSessions"] = serde_json::json!(input.max_sessions);
+        payload["maxTurns"] = serde_json::json!(input.max_turns);
+        payload["maxWallClockSecs"] = serde_json::json!(input.max_wall_clock_secs);
+    } else {
+        payload["schemaVersion"] = serde_json::json!(schema_version);
     }
     sha256_hex(payload.to_string().as_bytes())
 }
@@ -2902,10 +2903,10 @@ async fn insert_policy(
     .bind(i64::from(policy.max_concurrent))
     .bind(policy.max_cost_micros_per_issue as i64)
     .bind(policy.max_total_cost_micros as i64)
-    .bind(i64::from(policy.max_attempts))
-    .bind(i64::from(policy.max_sessions))
-    .bind(i64::from(policy.max_turns))
-    .bind(policy.max_wall_clock_secs as i64)
+    .bind((policy.schema_version == 1).then_some(i64::from(policy.max_attempts)))
+    .bind((policy.schema_version == 1).then_some(i64::from(policy.max_sessions)))
+    .bind((policy.schema_version == 1).then_some(i64::from(policy.max_turns)))
+    .bind((policy.schema_version == 1).then_some(policy.max_wall_clock_secs as i64))
     .bind(&policy.expires_at)
     .bind(&policy.principal_id)
     .bind(&policy.principal_label)
@@ -3224,14 +3225,30 @@ fn policy_from_row(row: &sqlx_sqlite::SqliteRow) -> Result<IssueIntakePolicyReco
         .map_err(|_| Error::Conflict("stored issue cost is invalid"))?,
         max_total_cost_micros: u64::try_from(row.try_get::<i64, _>("max_total_cost_micros")?)
             .map_err(|_| Error::Conflict("stored batch cost is invalid"))?,
-        max_attempts: u32::try_from(row.try_get::<i64, _>("max_attempts")?)
-            .map_err(|_| Error::Conflict("stored attempt limit is invalid"))?,
-        max_sessions: u32::try_from(row.try_get::<i64, _>("max_sessions")?)
-            .map_err(|_| Error::Conflict("stored session limit is invalid"))?,
-        max_turns: u32::try_from(row.try_get::<i64, _>("max_turns")?)
-            .map_err(|_| Error::Conflict("stored turn limit is invalid"))?,
-        max_wall_clock_secs: u64::try_from(row.try_get::<i64, _>("max_wall_clock_secs")?)
-            .map_err(|_| Error::Conflict("stored wall-clock limit is invalid"))?,
+        max_attempts: row
+            .try_get::<Option<i64>, _>("max_attempts")?
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| Error::Conflict("stored attempt limit is invalid"))?
+            .unwrap_or(0),
+        max_sessions: row
+            .try_get::<Option<i64>, _>("max_sessions")?
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| Error::Conflict("stored session limit is invalid"))?
+            .unwrap_or(0),
+        max_turns: row
+            .try_get::<Option<i64>, _>("max_turns")?
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| Error::Conflict("stored turn limit is invalid"))?
+            .unwrap_or(0),
+        max_wall_clock_secs: row
+            .try_get::<Option<i64>, _>("max_wall_clock_secs")?
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| Error::Conflict("stored wall-clock limit is invalid"))?
+            .unwrap_or(0),
         schema_version: u32::try_from(row.try_get::<i64, _>("schema_version")?)
             .map_err(|_| Error::Conflict("stored policy schema version is invalid"))?,
         expires_at: row.try_get("expires_at")?,

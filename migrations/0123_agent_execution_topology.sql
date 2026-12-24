@@ -41,6 +41,13 @@ DROP TRIGGER IF EXISTS agent_config_audit_immutable_delete;
 DROP TRIGGER IF EXISTS agent_tool_grants_identity_immutable;
 DROP TRIGGER IF EXISTS agent_tool_requests_identity_immutable;
 DROP TRIGGER IF EXISTS execution_profile_revisions_versioned_content;
+DROP TRIGGER IF EXISTS intervention_proposals_immutable_identity;
+DROP TRIGGER IF EXISTS quality_receipts_immutable_update;
+DROP TRIGGER IF EXISTS quality_receipts_immutable_delete;
+DROP TRIGGER IF EXISTS tool_gateway_calls_no_update;
+DROP TRIGGER IF EXISTS tool_gateway_calls_no_delete;
+DROP TRIGGER IF EXISTS agent_tool_catalog_entries_immutable_update;
+DROP TRIGGER IF EXISTS agent_tool_catalog_entries_no_delete;
 
 -- ---------------------------------------------------------------------------
 -- 1. Reviewer specialization override storage.
@@ -210,20 +217,19 @@ ALTER TABLE inference_ledger_events
 -- ---------------------------------------------------------------------------
 -- 3. Canonical ten-role topology.
 -- ---------------------------------------------------------------------------
-UPDATE agent_role_definitions
-SET role = 'operation_manager',
-    display_name = 'Operation Manager',
-    role_class = 'SUPERVISION',
-    requires_structured_output = 1,
-    requires_tool_calls = 1,
-    writes_artifacts = 0,
-    read_only = 1,
-    is_reviewer = 0,
-    is_supervisor = 1,
-    allowed_tool_packs_json = '["SUPERVISION"]',
-    default_tool_pack = 'SUPERVISION',
-    sort_order = 100
-WHERE role = 'supervisor';
+-- Never mutate the referenced `agent_role_definitions.role` primary key: the
+-- replacement row is inserted first (without claiming the single-supervisor
+-- slot yet), every child reference is moved to it, the legacy definition is
+-- deleted and only then does it become the sole supervisor definition. This is
+-- safe even when migration statements are applied outside an explicit
+-- transaction with foreign keys enabled.
+INSERT OR IGNORE INTO agent_role_definitions
+  (role, display_name, role_class, requires_structured_output, requires_tool_calls,
+   writes_artifacts, read_only, is_reviewer, is_supervisor,
+   allowed_tool_packs_json, default_tool_pack, sort_order, created_at)
+SELECT 'operation_manager', 'Operation Manager', 'SUPERVISION', 1, 1, 0, 1, 0, 0,
+       '["SUPERVISION"]', 'SUPERVISION', 100, created_at
+FROM agent_role_definitions WHERE role = 'supervisor';
 
 INSERT OR IGNORE INTO agent_role_definitions
   (role, display_name, role_class, requires_structured_output, requires_tool_calls,
@@ -231,16 +237,30 @@ INSERT OR IGNORE INTO agent_role_definitions
    allowed_tool_packs_json, default_tool_pack, sort_order, created_at)
 VALUES
   ('reviewer', 'Reviewer', 'REVIEW', 1, 1, 0, 1, 1, 0,
-   '["REVIEW"]', 'REVIEW', 90, '2026-12-23T00:00:00Z'),
-  ('operation_manager', 'Operation Manager', 'SUPERVISION', 1, 1, 0, 1, 0, 1,
-   '["SUPERVISION"]', 'SUPERVISION', 100, '2026-12-23T00:00:00Z');
+   '["REVIEW"]', 'REVIEW', 90, '2026-12-23T00:00:00Z');
 
 -- Move `supervisor` route history to `operation_manager` and
--- `semantic_reviewer` route history to the single `reviewer` base.
-UPDATE agent_role_route_revisions SET role='operation_manager' WHERE role='supervisor';
-UPDATE agent_role_route_heads SET role='operation_manager' WHERE role='supervisor';
-UPDATE agent_role_route_revisions SET role='reviewer' WHERE role='semantic_reviewer';
-UPDATE agent_role_route_heads SET role='reviewer' WHERE role='semantic_reviewer';
+-- `semantic_reviewer` route history to the single `reviewer` base by copying
+-- immutable revisions and heads instead of rewriting referenced primary keys.
+INSERT OR IGNORE INTO agent_role_route_revisions
+  (role, revision, source, schema_version, enabled, provider, model, base_url,
+   thinking, max_input_tokens, max_output_tokens, timeout_seconds, max_retries,
+   tool_pack, max_concurrency, fallback_policy, fallback_provider, fallback_model,
+   fallback_thinking, actor, created_at)
+SELECT CASE WHEN role = 'supervisor' THEN 'operation_manager' ELSE 'reviewer' END,
+       revision, source, schema_version, enabled, provider, model, base_url,
+       thinking, max_input_tokens, max_output_tokens, timeout_seconds, max_retries,
+       tool_pack, max_concurrency, fallback_policy, fallback_provider, fallback_model,
+       fallback_thinking, actor, created_at
+FROM agent_role_route_revisions
+WHERE role IN ('supervisor', 'semantic_reviewer');
+
+INSERT OR IGNORE INTO agent_role_route_heads
+  (role, current_revision, default_revision, source, updated_at)
+SELECT CASE WHEN role = 'supervisor' THEN 'operation_manager' ELSE 'reviewer' END,
+       current_revision, default_revision, source, updated_at
+FROM agent_role_route_heads
+WHERE role IN ('supervisor', 'semantic_reviewer');
 
 -- Preserve each configured per-specialization reviewer route as an override.
 INSERT OR IGNORE INTO agent_reviewer_route_override_revisions
@@ -287,8 +307,17 @@ WHERE rh.role IN (
 
 -- Remap runtime role references before deleting legacy definitions. Immutable
 -- child-table triggers were dropped above and are recreated byte-for-byte.
-UPDATE agent_principals
-SET role = CASE WHEN role = 'supervisor' THEN 'operation_manager' ELSE 'reviewer' END
+-- `agent_principals` is the parent of the composite session FK, so replacement
+-- rows are inserted with a temporary unique principal id, sessions move to the
+-- new composite keys, legacy rows are deleted and the original principal ids
+-- are restored. No statement depends on deferred foreign keys.
+INSERT INTO agent_principals(identity_id,role,principal_id,created_by,created_at)
+SELECT identity_id,
+       CASE WHEN role = 'supervisor' THEN 'operation_manager' ELSE 'reviewer' END,
+       principal_id || '#cutover-tmp',
+       created_by,
+       created_at
+FROM agent_principals
 WHERE role IN (
   'supervisor', 'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
   'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
@@ -319,6 +348,16 @@ WHERE role IN (
   'supervisor', 'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
   'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
 );
+
+DELETE FROM agent_principals
+WHERE role IN (
+  'supervisor', 'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+  'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
+);
+
+UPDATE agent_principals
+SET principal_id = substr(principal_id, 1, length(principal_id) - length('#cutover-tmp'))
+WHERE principal_id LIKE '%#cutover-tmp';
 
 UPDATE agent_leases
 SET role = CASE WHEN role = 'supervisor' THEN 'operation_manager' ELSE 'reviewer' END
@@ -406,6 +445,139 @@ WHERE role IN (
   'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
 );
 
+-- Remap remaining role-bearing columns and JSON role lists. These tables have
+-- append-only/immutable guards that are restored below.
+UPDATE intervention_proposals
+SET target_role = CASE
+  WHEN target_role = 'supervisor' THEN 'operation_manager'
+  WHEN target_role IN (
+    'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+    'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+    'reviewer_operability'
+  ) THEN 'reviewer'
+  ELSE target_role
+END
+WHERE target_role IN (
+  'supervisor', 'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+  'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
+);
+
+UPDATE quality_receipts
+SET role = CASE
+      WHEN role = 'supervisor' THEN 'operation_manager'
+      WHEN role IN (
+        'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+        'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+        'reviewer_operability'
+      ) THEN 'reviewer'
+      ELSE role
+    END,
+    reviewer_role = CASE reviewer_role
+      WHEN 'reviewer_functional' THEN 'FUNCTIONAL'
+      WHEN 'reviewer_architecture' THEN 'ARCHITECTURE'
+      WHEN 'reviewer_code_quality' THEN 'CODE_QUALITY'
+      WHEN 'reviewer_security' THEN 'SECURITY'
+      WHEN 'reviewer_testing' THEN 'TESTING'
+      WHEN 'reviewer_operability' THEN 'OPERABILITY'
+      WHEN 'semantic_reviewer' THEN ''
+      WHEN 'supervisor' THEN ''
+      ELSE reviewer_role
+    END
+WHERE role IN (
+        'supervisor', 'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+        'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
+      )
+   OR reviewer_role IN (
+        'supervisor', 'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+        'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
+      );
+
+UPDATE environment_plan_reviews
+SET reviewer_role = 'LEAD'
+WHERE reviewer_role IN (
+  'supervisor', 'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+  'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
+);
+
+UPDATE tool_gateway_calls
+SET role = CASE
+  WHEN role = 'supervisor' THEN 'operation_manager'
+  WHEN role IN (
+    'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+    'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+    'reviewer_operability'
+  ) THEN 'reviewer'
+  ELSE role
+END
+WHERE role IN (
+  'supervisor', 'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+  'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
+);
+
+UPDATE campaign_review_requirements
+SET required_roles_json = (
+  SELECT json_group_array(role)
+  FROM (
+    SELECT role, MIN(ord) AS ord
+    FROM (
+      SELECT CAST(key AS INTEGER) AS ord,
+             CASE value
+               WHEN 'reviewer_functional' THEN 'FUNCTIONAL'
+               WHEN 'reviewer_architecture' THEN 'ARCHITECTURE'
+               WHEN 'reviewer_code_quality' THEN 'CODE_QUALITY'
+               WHEN 'reviewer_security' THEN 'SECURITY'
+               WHEN 'reviewer_testing' THEN 'TESTING'
+               WHEN 'reviewer_operability' THEN 'OPERABILITY'
+               WHEN 'semantic_reviewer' THEN 'FUNCTIONAL'
+               ELSE value
+             END AS role
+      FROM json_each(campaign_review_requirements.required_roles_json)
+    )
+    GROUP BY role
+    ORDER BY ord
+  )
+)
+WHERE EXISTS (
+  SELECT 1 FROM json_each(campaign_review_requirements.required_roles_json)
+  WHERE value IN (
+    'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+    'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+    'reviewer_operability'
+  )
+);
+
+UPDATE agent_tool_catalog_entries
+SET roles_json = (
+  SELECT json_group_array(role)
+  FROM (
+    SELECT role, MIN(ord) AS ord
+    FROM (
+      SELECT CAST(key AS INTEGER) AS ord,
+             CASE value
+               WHEN 'supervisor' THEN 'operation_manager'
+               WHEN 'semantic_reviewer' THEN 'reviewer'
+               WHEN 'reviewer_functional' THEN 'reviewer'
+               WHEN 'reviewer_architecture' THEN 'reviewer'
+               WHEN 'reviewer_code_quality' THEN 'reviewer'
+               WHEN 'reviewer_security' THEN 'reviewer'
+               WHEN 'reviewer_testing' THEN 'reviewer'
+               WHEN 'reviewer_operability' THEN 'reviewer'
+               ELSE value
+             END AS role
+      FROM json_each(agent_tool_catalog_entries.roles_json)
+    )
+    GROUP BY role
+    ORDER BY ord
+  )
+)
+WHERE EXISTS (
+  SELECT 1 FROM json_each(agent_tool_catalog_entries.roles_json)
+  WHERE value IN (
+    'supervisor', 'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+    'reviewer_code_quality', 'reviewer_security', 'reviewer_testing', 'reviewer_operability'
+  )
+);
+
 -- Base reviewer and operation-manager routes are mandatory in the canonical
 -- topology. A seeded default is created only when no mapped head existed.
 INSERT OR IGNORE INTO agent_role_route_revisions
@@ -449,6 +621,10 @@ WHERE role NOT IN (
   'implementer', 'repairer', 'reviewer', 'operation_manager'
 );
 
+UPDATE agent_role_definitions
+SET is_supervisor = 1
+WHERE role = 'operation_manager';
+
 -- Backfill verdict/usage metadata from the now-canonical session rows.
 UPDATE role_verdicts SET schema_id = schema;
 UPDATE role_verdicts
@@ -490,6 +666,20 @@ SET role_definition_revision = COALESCE((
 -- ---------------------------------------------------------------------------
 -- 4. Execution profiles are policy-only (schema version 3).
 -- ---------------------------------------------------------------------------
+-- Fail closed when legacy profile content was not converted by the Core
+-- preflight: applying migrations directly (for example with the sqlx CLI) must
+-- never silently relabel legacy V1/V2 content as schema 3.
+CREATE TEMP TABLE _execution_profile_cutover_assert (
+  ok INTEGER NOT NULL CHECK (ok = 1)
+);
+INSERT INTO _execution_profile_cutover_assert (ok)
+SELECT CASE WHEN NOT EXISTS (
+  SELECT 1 FROM execution_profile_revisions
+  WHERE json_type(content_json, '$.roles') IS NOT NULL
+     OR json_type(content_json, '$.semanticReviewer') IS NOT NULL
+) THEN 1 ELSE 0 END;
+DROP TABLE _execution_profile_cutover_assert;
+
 -- Widen the original schema_version CHECK (IN (1,2)) and make 3 the only
 -- accepted content version. Child FKs are deferred by this migration's
 -- `PRAGMA defer_foreign_keys=ON`; the table identity is preserved.
@@ -523,7 +713,9 @@ BEGIN SELECT RAISE(ABORT, 'ExecutionProfileRevision is immutable'); END;
 CREATE TRIGGER execution_profile_revisions_versioned_content
 BEFORE INSERT ON execution_profile_revisions
 WHEN NEW.schema_version <> 3
-BEGIN SELECT RAISE(ABORT, 'execution profile revision schema version is unsupported'); END;
+  OR json_type(NEW.content_json, '$.roles') IS NOT NULL
+  OR json_type(NEW.content_json, '$.semanticReviewer') IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'execution profile revision is not canonical schema 3'); END;
 
 -- ---------------------------------------------------------------------------
 -- 5. Supervision is always active; the `enabled` column does not exist.
@@ -702,6 +894,48 @@ WHEN OLD.role_definition_revision <> NEW.role_definition_revision
   OR OLD.reviewer_specialization <> NEW.reviewer_specialization
 BEGIN SELECT RAISE(ABORT, 'inference reservation metadata is immutable'); END;
 
+CREATE TRIGGER intervention_proposals_immutable_identity
+BEFORE UPDATE ON intervention_proposals
+WHEN OLD.proposal_id <> NEW.proposal_id
+  OR OLD.finding_id <> NEW.finding_id
+  OR OLD.campaign_id <> NEW.campaign_id
+  OR OLD.operation_id <> NEW.operation_id
+  OR OLD.decision <> NEW.decision
+  OR OLD.target_role <> NEW.target_role
+  OR OLD.reason <> NEW.reason
+  OR OLD.expected_effect <> NEW.expected_effect
+  OR OLD.risk <> NEW.risk
+  OR OLD.requires_owner <> NEW.requires_owner
+  OR OLD.evidence_refs_json <> NEW.evidence_refs_json
+  OR OLD.proposal_json <> NEW.proposal_json
+  OR OLD.proposal_sha256 <> NEW.proposal_sha256
+  OR OLD.policy_revision <> NEW.policy_revision
+  OR OLD.idempotency_key <> NEW.idempotency_key
+  OR OLD.expires_at <> NEW.expires_at
+  OR OLD.created_at <> NEW.created_at
+BEGIN SELECT RAISE(ABORT, 'intervention proposal identity is immutable'); END;
+
+CREATE TRIGGER quality_receipts_immutable_update
+BEFORE UPDATE ON quality_receipts
+BEGIN SELECT RAISE(ABORT, 'quality receipt is immutable'); END;
+CREATE TRIGGER quality_receipts_immutable_delete
+BEFORE DELETE ON quality_receipts
+BEGIN SELECT RAISE(ABORT, 'quality receipt is immutable'); END;
+
+CREATE TRIGGER tool_gateway_calls_no_update
+BEFORE UPDATE ON tool_gateway_calls
+BEGIN SELECT RAISE(ABORT, 'tool gateway audit rows are immutable'); END;
+CREATE TRIGGER tool_gateway_calls_no_delete
+BEFORE DELETE ON tool_gateway_calls
+BEGIN SELECT RAISE(ABORT, 'tool gateway audit rows are immutable'); END;
+
+CREATE TRIGGER agent_tool_catalog_entries_immutable_update
+BEFORE UPDATE ON agent_tool_catalog_entries
+BEGIN SELECT RAISE(ABORT, 'agent tool catalog entries are immutable'); END;
+CREATE TRIGGER agent_tool_catalog_entries_no_delete
+BEFORE DELETE ON agent_tool_catalog_entries
+BEGIN SELECT RAISE(ABORT, 'agent tool catalog entries are never deleted'); END;
+
 -- ---------------------------------------------------------------------------
 -- 8. Fail-closed topology and profile assertions.
 -- ---------------------------------------------------------------------------
@@ -731,7 +965,121 @@ SELECT CASE WHEN
     )
   )
   AND NOT EXISTS (
-    SELECT 1 FROM execution_profile_revisions WHERE schema_version <> 3
+    SELECT 1 FROM agent_principals WHERE role IN (
+      'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+      'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+      'reviewer_operability', 'supervisor'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_leases WHERE role IN (
+      'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+      'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+      'reviewer_operability', 'supervisor'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM role_verdicts WHERE role IN (
+      'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+      'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+      'reviewer_operability', 'supervisor'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM role_usage WHERE role IN (
+      'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+      'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+      'reviewer_operability', 'supervisor'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_handoffs
+    WHERE from_role IN (
+        'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+        'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+        'reviewer_operability', 'supervisor'
+      )
+       OR to_role IN (
+        'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+        'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+        'reviewer_operability', 'supervisor'
+      )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_tool_grants WHERE role IN (
+      'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+      'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+      'reviewer_operability', 'supervisor'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_tool_requests WHERE role IN (
+      'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+      'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+      'reviewer_operability', 'supervisor'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_config_audit WHERE role IN (
+      'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+      'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+      'reviewer_operability', 'supervisor'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM intervention_proposals WHERE target_role IN (
+      'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+      'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+      'reviewer_operability', 'supervisor'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM tool_gateway_calls WHERE role IN (
+      'semantic_reviewer', 'reviewer_functional', 'reviewer_architecture',
+      'reviewer_code_quality', 'reviewer_security', 'reviewer_testing',
+      'reviewer_operability', 'supervisor'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM quality_receipts
+    WHERE role IN ('semantic_reviewer', 'supervisor')
+       OR reviewer_role IN (
+        'semantic_reviewer', 'supervisor', 'reviewer_functional',
+        'reviewer_architecture', 'reviewer_code_quality', 'reviewer_security',
+        'reviewer_testing', 'reviewer_operability'
+      )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM environment_plan_reviews
+    WHERE reviewer_role IN (
+      'semantic_reviewer', 'supervisor', 'reviewer_functional',
+      'reviewer_architecture', 'reviewer_code_quality', 'reviewer_security',
+      'reviewer_testing', 'reviewer_operability'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM campaign_review_requirements r,
+                  json_each(r.required_roles_json) j
+    WHERE j.value IN (
+      'semantic_reviewer', 'supervisor', 'reviewer_functional',
+      'reviewer_architecture', 'reviewer_code_quality', 'reviewer_security',
+      'reviewer_testing', 'reviewer_operability'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_tool_catalog_entries e,
+                  json_each(e.roles_json) j
+    WHERE j.value IN (
+      'semantic_reviewer', 'supervisor', 'reviewer_functional',
+      'reviewer_architecture', 'reviewer_code_quality', 'reviewer_security',
+      'reviewer_testing', 'reviewer_operability'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM execution_profile_revisions
+    WHERE schema_version <> 3
+       OR json_type(content_json, '$.roles') IS NOT NULL
+       OR json_type(content_json, '$.semanticReviewer') IS NOT NULL
   )
   AND NOT EXISTS (
     SELECT 1 FROM pragma_table_info('agent_supervisor_policy_revisions') WHERE name = 'enabled'

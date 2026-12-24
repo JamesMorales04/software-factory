@@ -7,7 +7,6 @@ import { LoadingState, Panel } from "../components/ui/Surface";
 import {
   type AgenticKnowledgeResponse,
   type AgenticKnowledgeSource,
-  CoreApiError,
   coreApi,
   type KnowledgeGap,
   type KnowledgeGapRecord,
@@ -16,11 +15,8 @@ import {
 } from "../coreApi";
 import { formatTimestamp, shortId } from "../format";
 import { useI18n } from "../i18n";
+import { errorText } from "../lib/errors";
 import "./knowledge.css";
-
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
-}
 
 function revisionTone(revision: SkillRevision) {
   switch (revision.status) {
@@ -147,7 +143,7 @@ function Gaps({
 }
 
 export function KnowledgePanel({ requestId }: { requestId: string }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [data, setData] = useState<AgenticKnowledgeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [library, setLibrary] = useState("");
@@ -304,10 +300,7 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
 
       <section aria-label={t("knowledge.gaps.title")}>
         <h3>{t("knowledge.gaps.title")}</h3>
-        <Gaps
-          knowledgeGaps={data.knowledgeGaps}
-          skillGaps={data.skillGaps}
-        />
+        <Gaps knowledgeGaps={data.knowledgeGaps} skillGaps={data.skillGaps} />
         {lastGap && (
           <p className="muted">
             {t("knowledge.gaps.last", {
@@ -382,19 +375,15 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
                   <dt>{t("knowledge.skill.status")}</dt>
                   <dd>
                     {revision.status}
-                    {revisionEntry.stale
-                      ? ` · ${t("skills.reviewDue")}`
-                      : ""}
-                    {revisionEntry.expired
-                      ? ` · ${t("skills.expires")}`
-                      : ""}
+                    {revisionEntry.stale ? ` · ${t("skills.reviewDue")}` : ""}
+                    {revisionEntry.expired ? ` · ${t("skills.expires")}` : ""}
                   </dd>
                 </div>
                 <div>
                   <dt>{t("knowledge.skill.reviewAfter")}</dt>
                   <dd>
                     {revision.reviewAfter
-                      ? formatTimestamp(revision.reviewAfter)
+                      ? formatTimestamp(revision.reviewAfter, locale)
                       : t("skills.notScheduled")}
                   </dd>
                 </div>

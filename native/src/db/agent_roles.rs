@@ -229,7 +229,7 @@ impl Database {
         let expires_at = (now + chrono::Duration::seconds(input.ttl_secs)).to_rfc3339();
         let authorization_id = Uuid::new_v4().to_string();
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         sqlx::query::query(
             "UPDATE agent_capability_probe_authorizations
              SET state='EXPIRED'
@@ -288,7 +288,7 @@ impl Database {
         let expires_at = (now + chrono::Duration::seconds(ttl_secs)).to_rfc3339();
         let lease_id = Uuid::new_v4().to_string();
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         sqlx::query::query(
             "DELETE FROM agent_capability_probe_leases
              WHERE provider=?1 AND model=?2 AND expires_at <= ?3",
@@ -389,7 +389,7 @@ impl Database {
         let probe_id = Uuid::new_v4().to_string();
         let evidence_ref = format!("capability-probe:{probe_id}");
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let held: Option<(String, String)> = sqlx::query_as::query_as(
             "SELECT lease_id,actor FROM agent_capability_probe_leases
              WHERE provider=?1 AND model=?2",
@@ -645,7 +645,7 @@ impl Database {
             return Err(Error::Invalid("agent role expected revision"));
         }
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let definition = load_role_definition(&mut transaction, role).await?;
         let route = input.clone().into_route(&definition);
         let head = load_role_head(&mut transaction, role).await?;
@@ -714,7 +714,7 @@ impl Database {
             return Err(Error::Invalid("agent role expected default revision"));
         }
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let definition = load_role_definition(&mut transaction, role).await?;
         let route = input.clone().into_route(&definition);
         let head = load_role_head(&mut transaction, role).await?;
@@ -783,7 +783,7 @@ impl Database {
     ) -> Result<AgentRoleConfigView, Error> {
         validate_actor(actor)?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head = load_role_head(&mut transaction, role).await?;
         let (default_source,): (String,) = sqlx::query_as::query_as(
             "SELECT source FROM agent_role_route_revisions WHERE role=?1 AND revision=?2",
@@ -858,7 +858,7 @@ impl Database {
             return Err(Error::Invalid("agent runtime policy expected revision"));
         }
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head = load_policy_head(&mut transaction, "runtime").await?;
         if head.current_revision != expected_revision {
             return Err(Error::Conflict("agent runtime policy revision is stale"));
@@ -903,7 +903,7 @@ impl Database {
             ));
         }
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head = load_policy_head(&mut transaction, "runtime").await?;
         if head.default_revision != expected_default_revision {
             return Err(Error::Conflict(
@@ -942,7 +942,7 @@ impl Database {
     ) -> Result<AgentRuntimePolicyView, Error> {
         validate_actor(actor)?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head = load_policy_head(&mut transaction, "runtime").await?;
         let now = Utc::now().to_rfc3339();
         reset_policy_head(&mut transaction, "runtime", &now).await?;
@@ -1089,7 +1089,7 @@ impl Database {
         validate_actor("test-owner")?;
         policy.validate()?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head = load_policy_head(&mut transaction, "supervisor").await?;
         let next = head.next_revision()?;
         let now = Utc::now().to_rfc3339();
@@ -1120,7 +1120,7 @@ impl Database {
         }
         let _write = self.write_lock.lock().await;
         ensure_supervisor_route(self.agent_role_view("operation_manager").await?)?;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head = load_policy_head(&mut transaction, "supervisor").await?;
         if head.current_revision != expected_revision {
             return Err(Error::Conflict("agent supervisor policy revision is stale"));
@@ -1166,7 +1166,7 @@ impl Database {
         }
         let _write = self.write_lock.lock().await;
         ensure_supervisor_route(self.agent_role_view("operation_manager").await?)?;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head = load_policy_head(&mut transaction, "supervisor").await?;
         if head.default_revision != expected_default_revision {
             return Err(Error::Conflict(
@@ -1205,7 +1205,7 @@ impl Database {
     ) -> Result<AgentSupervisorPolicyView, Error> {
         validate_actor(actor)?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head = load_policy_head(&mut transaction, "supervisor").await?;
         let now = Utc::now().to_rfc3339();
         reset_policy_head(&mut transaction, "supervisor", &now).await?;
@@ -1250,31 +1250,14 @@ impl Database {
         thinking: AgentThinking,
     ) -> Result<(), Error> {
         let mut connection = self.pool.acquire().await?;
-        let definition = load_role_definition(&mut connection, "reviewer").await?;
-        if !definition.is_reviewer {
-            return Err(Error::Conflict(
-                "the reviewer role definition is not a reviewer",
-            ));
-        }
-        let current = load_current_role_route(&mut connection, "reviewer")
-            .await?
-            .ok_or(Error::Conflict("reviewer role route head is missing"))?;
-        let providers = load_agent_providers(&mut connection, &self.provider_model_cache()).await?;
-        let capabilities = load_model_capabilities(&mut connection).await?;
-        let runtime = load_runtime_policy(&mut connection).await?.0;
-        let mut candidate = current;
-        candidate.enabled = true;
-        candidate.provider = provider.trim().to_owned();
-        candidate.model = model.trim().to_owned();
-        candidate.thinking = thinking;
-        validate_role_route(
-            &definition,
-            &candidate,
-            &providers,
-            &capabilities,
-            runtime.fallback_mode,
+        validate_reviewer_route_override_in_tx(
+            &mut connection,
+            &self.provider_model_cache(),
+            provider,
+            model,
+            thinking,
         )
-        .map_err(Error::AgentRole)
+        .await
     }
 
     pub async fn set_agent_reviewer_route_override(
@@ -1298,7 +1281,7 @@ impl Database {
         }
         crate::provider_catalog::validate_model(model).map_err(Error::Validation)?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head: Option<(i64,)> = sqlx::query_as::query_as(
             "SELECT current_revision FROM agent_reviewer_route_override_heads
              WHERE specialization=?1",
@@ -1403,7 +1386,7 @@ impl Database {
     ) -> Result<bool, Error> {
         validate_actor(actor)?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let head: Option<(i64,)> = sqlx::query_as::query_as(
             "SELECT current_revision FROM agent_reviewer_route_override_heads
              WHERE specialization=?1",
@@ -1458,6 +1441,79 @@ impl Database {
         .await?;
         rows.iter().map(audit_from_row).collect()
     }
+}
+
+pub(super) async fn validate_reviewer_route_override_in_tx(
+    connection: &mut SqliteConnection,
+    cache: &crate::provider_catalog::ProviderModelCache,
+    provider: &str,
+    model: &str,
+    thinking: AgentThinking,
+) -> Result<(), Error> {
+    let definition = load_role_definition(connection, "reviewer").await?;
+    if !definition.is_reviewer {
+        return Err(Error::Conflict(
+            "the reviewer role definition is not a reviewer",
+        ));
+    }
+    let current = load_current_role_route(connection, "reviewer")
+        .await?
+        .ok_or(Error::Conflict("reviewer role route head is missing"))?;
+    let providers = load_agent_providers(connection, cache).await?;
+    let capabilities = load_model_capabilities(connection).await?;
+    let runtime = load_runtime_policy(connection).await?.0;
+    let mut candidate = current;
+    candidate.enabled = true;
+    candidate.provider = provider.trim().to_owned();
+    candidate.model = model.trim().to_owned();
+    candidate.thinking = thinking;
+    validate_role_route(
+        &definition,
+        &candidate,
+        &providers,
+        &capabilities,
+        runtime.fallback_mode,
+    )
+    .map_err(Error::AgentRole)
+}
+
+/// Evaluate the canonical routes required to execute an intake request against
+/// current provider and capability facts inside the caller's transaction.
+/// Returns explicit blockers instead of substituting another model.
+pub(super) async fn intake_execution_route_blockers_in_tx(
+    connection: &mut SqliteConnection,
+    cache: &crate::provider_catalog::ProviderModelCache,
+) -> Result<Vec<String>, Error> {
+    let providers = load_agent_providers(connection, cache).await?;
+    let capabilities = load_model_capabilities(connection).await?;
+    let runtime = load_runtime_policy(connection).await?.0;
+    let current = load_current_role_routes(connection).await?;
+    let mut blockers = Vec::new();
+    for role in ["lead", "implementer"] {
+        let definition = load_role_definition(connection, role).await?;
+        let Some(current) = current.get(role) else {
+            blockers.push(format!("{role}: route head is missing"));
+            continue;
+        };
+        let (executable, role_blockers) = evaluate_role_route(
+            &definition,
+            &current.route,
+            &providers,
+            &capabilities,
+            runtime.fallback_mode,
+        );
+        if !executable {
+            for blocker in role_blockers {
+                blockers.push(format!(
+                    "{role}: {} ({}): {}",
+                    blocker.code.code(),
+                    blocker.field,
+                    blocker.message
+                ));
+            }
+        }
+    }
+    Ok(blockers)
 }
 
 fn ensure_supervisor_route(route: AgentRoleConfigView) -> Result<(), Error> {
@@ -2334,6 +2390,69 @@ fn validate_actor(actor: &str) -> Result<(), Error> {
         return Err(Error::Invalid("agent configuration actor"));
     }
     Ok(())
+}
+
+pub(super) async fn load_reviewer_route_overrides(
+    connection: &mut SqliteConnection,
+) -> Result<BTreeMap<ReviewerSpecialization, ReviewerRouteOverride>, Error> {
+    let rows = sqlx::query::query(
+        "SELECT h.specialization,h.current_revision,h.source AS head_source,
+                h.updated_at,r.provider,r.model,r.thinking
+         FROM agent_reviewer_route_override_heads h
+         JOIN agent_reviewer_route_override_revisions r
+           ON r.specialization=h.specialization AND r.revision=h.current_revision
+         ORDER BY h.specialization",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut overrides = BTreeMap::new();
+    for row in rows.iter() {
+        let specialization: String = row.try_get("specialization")?;
+        let specialization = ReviewerSpecialization::parse(&specialization).ok_or(
+            Error::Conflict("stored reviewer specialization override is invalid"),
+        )?;
+        let source = AgentConfigSource::parse(&row.try_get::<String, _>("head_source")?).ok_or(
+            Error::Conflict("stored reviewer override source is invalid"),
+        )?;
+        let revision = u32::try_from(row.try_get::<i64, _>("current_revision")?)
+            .map_err(|_| Error::Conflict("stored reviewer override revision is invalid"))?;
+        let thinking = AgentThinking::parse(&row.try_get::<String, _>("thinking")?).ok_or(
+            Error::Conflict("stored reviewer override thinking is invalid"),
+        )?;
+        overrides.insert(
+            specialization,
+            ReviewerRouteOverride {
+                specialization,
+                provider: row.try_get("provider")?,
+                model: row.try_get("model")?,
+                thinking,
+                revision,
+                source,
+                updated_at: row.try_get("updated_at")?,
+            },
+        );
+    }
+    Ok(overrides)
+}
+
+pub(super) async fn load_current_role_route(
+    connection: &mut SqliteConnection,
+    role: &str,
+) -> Result<Option<AgentRoleRoute>, Error> {
+    let row = sqlx::query::query(
+        "SELECT r.enabled,r.provider,r.model,r.base_url,r.thinking,r.max_input_tokens,
+                r.max_output_tokens,r.timeout_seconds,r.max_retries,r.tool_pack,
+                r.max_concurrency,r.fallback_policy,r.fallback_provider,
+                r.fallback_model,r.fallback_thinking
+         FROM agent_role_route_heads h
+         JOIN agent_role_route_revisions r
+           ON r.role=h.role AND r.revision=h.current_revision
+         WHERE h.role=?1",
+    )
+    .bind(role)
+    .fetch_optional(&mut *connection)
+    .await?;
+    row.map(|row| role_route_from_row(&row)).transpose()
 }
 
 #[cfg(test)]
@@ -3968,67 +4087,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(subset);
         let _ = std::fs::remove_file(path);
     }
-}
-
-pub(super) async fn load_reviewer_route_overrides(
-    connection: &mut SqliteConnection,
-) -> Result<BTreeMap<ReviewerSpecialization, ReviewerRouteOverride>, Error> {
-    let rows = sqlx::query::query(
-        "SELECT h.specialization,h.current_revision,h.source AS head_source,
-                h.updated_at,r.provider,r.model,r.thinking
-         FROM agent_reviewer_route_override_heads h
-         JOIN agent_reviewer_route_override_revisions r
-           ON r.specialization=h.specialization AND r.revision=h.current_revision
-         ORDER BY h.specialization",
-    )
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut overrides = BTreeMap::new();
-    for row in rows.iter() {
-        let specialization: String = row.try_get("specialization")?;
-        let specialization = ReviewerSpecialization::parse(&specialization).ok_or(
-            Error::Conflict("stored reviewer specialization override is invalid"),
-        )?;
-        let source = AgentConfigSource::parse(&row.try_get::<String, _>("head_source")?).ok_or(
-            Error::Conflict("stored reviewer override source is invalid"),
-        )?;
-        let revision = u32::try_from(row.try_get::<i64, _>("current_revision")?)
-            .map_err(|_| Error::Conflict("stored reviewer override revision is invalid"))?;
-        let thinking = AgentThinking::parse(&row.try_get::<String, _>("thinking")?).ok_or(
-            Error::Conflict("stored reviewer override thinking is invalid"),
-        )?;
-        overrides.insert(
-            specialization,
-            ReviewerRouteOverride {
-                specialization,
-                provider: row.try_get("provider")?,
-                model: row.try_get("model")?,
-                thinking,
-                revision,
-                source,
-                updated_at: row.try_get("updated_at")?,
-            },
-        );
-    }
-    Ok(overrides)
-}
-
-pub(super) async fn load_current_role_route(
-    connection: &mut SqliteConnection,
-    role: &str,
-) -> Result<Option<AgentRoleRoute>, Error> {
-    let row = sqlx::query::query(
-        "SELECT r.enabled,r.provider,r.model,r.base_url,r.thinking,r.max_input_tokens,
-                r.max_output_tokens,r.timeout_seconds,r.max_retries,r.tool_pack,
-                r.max_concurrency,r.fallback_policy,r.fallback_provider,
-                r.fallback_model,r.fallback_thinking
-         FROM agent_role_route_heads h
-         JOIN agent_role_route_revisions r
-           ON r.role=h.role AND r.revision=h.current_revision
-         WHERE h.role=?1",
-    )
-    .bind(role)
-    .fetch_optional(&mut *connection)
-    .await?;
-    row.map(|row| role_route_from_row(&row)).transpose()
 }

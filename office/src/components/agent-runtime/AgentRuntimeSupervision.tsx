@@ -15,7 +15,7 @@ import { EmptyState, Panel } from "../ui/Surface";
 import { DECIDABLE_PROPOSAL_STATES } from "./agentRuntimeFormat";
 
 function Findings({ findings }: { findings: AgentFindingDto[] }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   if (findings.length === 0) {
     return <p className="muted">{t("agentRuntime.supervision.noFindings")}</p>;
   }
@@ -76,7 +76,7 @@ function Findings({ findings }: { findings: AgentFindingDto[] }) {
                 className="muted"
                 data-label={t("agentRuntime.supervision.createdAt")}
               >
-                {formatTimestamp(finding.createdAt)}
+                {formatTimestamp(finding.createdAt, locale)}
               </td>
             </tr>
           ))}
@@ -109,7 +109,7 @@ function Proposals({
   onConfirmDecision: () => void;
   onDismissDecision: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const target = proposals.find(
     (proposal) => proposal.proposalId === decisionTarget,
   );
@@ -241,7 +241,7 @@ function Proposals({
                       className="muted"
                       data-label={t("agentRuntime.supervision.expiresAt")}
                     >
-                      {formatTimestamp(proposal.expiresAt)}
+                      {formatTimestamp(proposal.expiresAt, locale)}
                     </td>
                     <td data-label={t("agentRuntime.supervision.actions")}>
                       {decidable ? (
@@ -272,7 +272,7 @@ function Proposals({
 }
 
 function Decisions({ decisions }: { decisions: AgentDecisionDto[] }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   if (decisions.length === 0) {
     return <p className="muted">{t("agentRuntime.supervision.noDecisions")}</p>;
   }
@@ -322,7 +322,7 @@ function Decisions({ decisions }: { decisions: AgentDecisionDto[] }) {
                 className="muted"
                 data-label={t("agentRuntime.supervision.createdAt")}
               >
-                {formatTimestamp(decision.createdAt)}
+                {formatTimestamp(decision.createdAt, locale)}
               </td>
             </tr>
           ))}

@@ -61,7 +61,7 @@ export function CampaignDelivery({
   campaignId: string;
   candidateId: string;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [status, setStatus] = useState<DeliveryStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -329,7 +329,7 @@ export function CampaignDelivery({
                     <dt>{t("delivery.mergedAt")}</dt>
                     <dd>
                       {latestAttempt.mergedAt
-                        ? formatTimestamp(latestAttempt.mergedAt)
+                        ? formatTimestamp(latestAttempt.mergedAt, locale)
                         : t("common.notRecorded")}
                     </dd>
                   </>

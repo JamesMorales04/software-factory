@@ -1,17 +1,30 @@
 # Reporte de verificación — Refactor 2 (R2-5)
 
-**Fecha:** 2026-12-23
-**Rama/worktree:** `rework/r2-5-verification` en
-`/home/james/.cache/opencode/sf-r2-5`
-**Base:** `cc32bb75` (`rework/r2-5-verification`, sin R2-1..R2-4 integrados)
-**Alcance de esta entrega:** auditoría determinista nueva, tests de integración
-nuevos y evidencia ejecutada localmente. No es verificación independiente ni
-aceptación del producto. No se declara `PASS` ni `ACCEPTED` global: la
-auditoría R2 tiene **60 hallazgos activos** en la base, esperados hasta integrar
-R2-1/R2-2/R2-3/R2-4, y dos tests nuevos quedan `#[ignore]` pendientes de esa
-integración.
+**Estado final vigente (2026-12-24, rama integrada `rework/agent-execution-cutover`):**
+Refactor 2 (R2-1..R2-5 y R2-1b/R2-4b) está integrado y verificado de forma
+determinista: `refactor_2_gate_quality` 7/7 PASS, `factory-core` 172/172 PASS,
+Office `vitest` 66 archivos / 624 tests PASS, `audit-refactor-2.py
+--quiet-exclusions` `findings=0` PASS y `audit-agent-execution-cutover.py
+--quiet-exclusions` `findings=0` PASS. La suite completa `cargo test -p
+factory-native --lib` y las pruebas reales Compose/Podman/provider/Office
+Chromium/Tailscale/Windows siguen `NOT_TESTED`/`BLOCKED`. El detalle final
+está en §8. **Las secciones 1–7 son el checkpoint histórico pre-integración**
+(base `cc32bb75` en `rework/r2-5-verification`, sin R2-1..R2-4) y no describen
+el estado actual.
 
-## 1. Resumen ejecutivo
+**Fecha original del checkpoint:** 2026-12-23
+**Rama/worktree del checkpoint:** `rework/r2-5-verification` en
+`/home/james/.cache/opencode/sf-r2-5`
+**Alcance del checkpoint:** auditoría determinista nueva, tests de integración
+nuevos y evidencia ejecutada localmente. No es verificación independiente ni
+aceptación del producto; los estados tempranos de "60 hallazgos" y "dos tests
+`#[ignore]`" corresponden a la base anterior a la integración y quedan
+superseded por §8.
+
+## 1. Resumen ejecutivo (checkpoint histórico pre-integración — superado por §8)
+
+> **Histórico:** este resumen describe la base `cc32bb75` antes de integrar
+> R2-1..R2-4. El estado final vigente está en §8 y en la cabecera.
 
 - Se creó `scripts/ci/audit-refactor-2.py`, que detecta:
   - `semantic_review_enabled` / `semanticReviewEnabled` activos;
@@ -45,7 +58,7 @@ integración.
   exclusiones** reportadas. Todos son de implementación/fixtures fuera del
   ownership de R2-5 o deuda que R2-1/R2-2 deben retirar al integrar.
 
-## 2. Comandos ejecutados y resultados exactos
+## 2. Comandos ejecutados y resultados exactos (checkpoint histórico pre-integración)
 
 Todos los comandos Rust se ejecutaron con:
 
@@ -75,7 +88,7 @@ TMPDIR=/home/james/.cache/opencode/sf-r2-5-tmp
 | `python3 scripts/ci/audit-agent-execution-cutover.py --quiet-exclusions` | `agent-execution-cutover audit: root=/home/james/.cache/opencode/sf-r2-5 findings=0 exclusions=439` — exit **0** (`PASS: no active legacy execution-cutover findings`) |
 | `node --check` / `bash -n` | `NOT_APPLICABLE`: esta entrega solo añade scripts Python y Rust; no se tocaron `.mjs`/`.js`/`.sh` |
 
-## 3. Auditoría R2 (`scripts/ci/audit-refactor-2.py`)
+## 3. Auditoría R2 (`scripts/ci/audit-refactor-2.py`) — checkpoint histórico pre-integración
 
 ### 3.1 Exclusiones explícitas (109 coincidencias, 13 reglas)
 
@@ -175,7 +188,7 @@ o controles de edición sin `<Select>`.
   (hoy están excluidas explícitamente por ser caché generada; si no se
   refrescan, `SQLX_OFFLINE` podría quedar obsoleto).
 
-## 4. Tests nuevos (`native/tests/refactor_2_gate_quality.rs`)
+## 4. Tests nuevos (`native/tests/refactor_2_gate_quality.rs`) — checkpoint histórico pre-integración
 
 1. `canonical_gate_receipts_combined_independent_and_legacy_combinations_fail_closed`
    — **pasa**. Ejercita `validate_review_gate_receipts` con piso determinista
@@ -235,7 +248,7 @@ o controles de edición sin `<Select>`.
    `environment_review_prompt`/`license_evidence_review_prompt`/
    `stack_selection_system_prompt`; `planning/prompts.rs` sin constructores.
 
-## 5. Hallazgos de implementación / observaciones para el orquestador
+## 5. Hallazgos de implementación / observaciones para el orquestador — checkpoint histórico pre-integración
 
 No se editó implementación de producción (`native/src/**`, `office/**`,
 `scripts/e2e/**`, docs existentes). Observaciones con archivo/línea exacta:
@@ -273,7 +286,10 @@ No se editó implementación de producción (`native/src/**`, `office/**`,
    `6055`) siguen ejerciendo `semantic_review_enabled`; R2-1 debe retirarlos o
    reemplazarlos por tests negativos acotados.
 
-## 6. `NOT_TESTED` / `BLOCKED`
+## 6. `NOT_TESTED` / `BLOCKED` (checkpoint histórico — ver §8 para el estado final)
+
+> **Histórico:** las limitaciones de R2-1..R2-4 no integrados y los dos tests
+> `#[ignore]` quedaron resueltos al integrar; ver §8.
 
 - **R2-1..R2-4 no integrados:** no se pudo ejecutar la auditoría R2 ni los
   tests `r2_1`/`r2_2` contra ramas integradas; en la base estos dos tests
@@ -290,7 +306,7 @@ No se editó implementación de producción (`native/src/**`, `office/**`,
   `office/**`).
 - `node --check`/`bash -n`: `NOT_APPLICABLE` (solo scripts Python/Rust nuevos).
 
-## 7. Archivos nuevos de esta entrega
+## 7. Archivos nuevos de esta entrega — checkpoint histórico pre-integración
 
 - `scripts/ci/audit-refactor-2.py`
 - `scripts/ci/test_audit_refactor_2.py`
@@ -300,7 +316,7 @@ No se editó implementación de producción (`native/src/**`, `office/**`,
 No se modificaron archivos existentes de implementación, Office, scripts E2E
 existentes ni documentación existente.
 
-## 8. Actualización de integración final R2 — 2026-12-23
+## 8. Actualización de integración final R2 — estado final vigente (2026-12-24)
 
 Tras integrar R2-1 (`65dd4b00`), R2-2 (`f5831f92`), R2-3 (`47b05574`), R2-4
 (`5bf848dd`), R2-5 (`537338e7`), R2-4b (`317b6752`) y R2-1b (`0e7db04e`):
@@ -330,6 +346,6 @@ Tras integrar R2-1 (`65dd4b00`), R2-2 (`f5831f92`), R2-3 (`47b05574`), R2-4
 - **Pendiente/limitación honesta**: suite completa `cargo test -p
   factory-native --lib` y pruebas reales Compose/Podman/provider/Office
   Chromium/Tailscale/Windows siguen `NOT_TESTED`/`BLOCKED` en este entorno.
-  El botón de refresco/supersession de Skills sigue sin endpoint para crear una
-  revisión sucesora concreta; la UI lo muestra deshabilitado con explicación
-  honesta.
+  El botón de refresh/supersession de Skills se retira de Office porque no
+  existe endpoint para crear una revisión sucesora concreta; refresh/supersession
+  queda `PENDIENTE` explícito.

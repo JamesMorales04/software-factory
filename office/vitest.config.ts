@@ -5,10 +5,9 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: "jsdom",
-    // Headroom for the large Agent roles/Campaign surfaces when the full
-    // jsdom suite runs with parallel workers. Assertions are unchanged; a
-    // hung test still fails.
-    testTimeout: 15_000,
+    // Reduced from the previous 15s headroom after trimming slow test input
+    // paths; still bounded well below the retired tolerance.
+    testTimeout: 8_000,
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     exclude: [

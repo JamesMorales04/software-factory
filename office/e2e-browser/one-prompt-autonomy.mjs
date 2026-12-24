@@ -1244,22 +1244,20 @@ async function runLicenseWaitOwner() {
   const licenseDecisions = await core(
     "GET",
     `/agentic/license-decisions?project_id=${projectId}`,
-  ).catch(() => ({ decisions: [] }));
+  );
   const ownerDecisions = await core(
     "GET",
     `/agentic/decisions?project_id=${projectId}`,
-  ).catch(() => ({ decisions: [] }));
+  );
   const licenseReview = await core(
     "GET",
     `/agentic/requests/${requestId}/license-evidence-review`,
-  ).catch(() => ({ available: false }));
+  );
   const environment = await core(
     "GET",
     `/agentic/requests/${requestId}/environment`,
-  ).catch(() => ({ status: "MISSING" }));
-  const spec = await core("GET", `/agentic/requests/${requestId}/spec`).catch(
-    () => ({ frozen: null }),
   );
+  const spec = await core("GET", `/agentic/requests/${requestId}/spec`);
   const licenseAuthority =
     projection.licenseAuthority ?? projection.license_authority ?? null;
   try {

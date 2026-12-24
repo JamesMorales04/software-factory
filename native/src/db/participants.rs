@@ -65,6 +65,8 @@ const SAFE_CLEANUP_RECEIPTS: &[&str] = &[
     "no_external_session",
     "container_removed_verified_absent",
     "container_cleanup_unconfirmed",
+    "sandbox_process_identity_absent",
+    "sandbox_process_terminated_verified",
     "sandbox_stopped_cleanup_unconfirmed",
     "unconfined_cleanup_unconfirmed",
 ];

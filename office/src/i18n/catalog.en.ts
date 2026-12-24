@@ -50,19 +50,15 @@ export const en = {
   "common.notRecorded": "not recorded",
   "common.notSet": "not set",
   "common.dash": "—",
-  "common.actions": "Actions",
 
   "nav.group.workspace": "Workspace",
   "nav.director": "Director",
   "nav.newRequest": "New request",
-  "nav.home": "Home",
-  "nav.decisionInbox": "Decision Inbox",
   "nav.decisions": "Decisions",
   "nav.projects": "Projects",
   "nav.campaigns": "Campaigns",
   "nav.requests": "Requests",
   "nav.issues": "Issues",
-  "nav.agents": "Agents",
   "nav.agentOffice": "Agent Office",
   "nav.runtime": "Activity & telemetry",
   "nav.settings": "Settings",
@@ -77,16 +73,6 @@ export const en = {
   "shell.openSettings": "Open settings",
   "shell.owner": "Owner",
   "shell.ownerSession": "Local owner session",
-  "workspace.context": "Workspace context",
-  "workspace.project": "Project",
-  "workspace.quality": "Quality profile",
-  "workspace.projectAria": "Workspace project",
-  "workspace.qualityAria": "Workspace quality profile",
-  "workspace.selectProject": "Select a Project",
-  "workspace.selectProfile": "Select an execution profile",
-  "workspace.default": "default",
-  "workspace.loading": "Loading…",
-  "workspace.unavailable": "Unavailable",
   "shell.skipToMain": "Skip to main content",
   "shell.preferences": "Display preferences",
   "shell.primaryNavigation": "Primary navigation",
@@ -98,8 +84,6 @@ export const en = {
   "shell.toggleNavigation": "Toggle navigation",
   "shell.commandTriggerAria": "{search} {shortcut}: open command navigation",
   "shell.search": "Search",
-  "shell.mainHeading": "Factory Office command center",
-  "shell.unknownRoute": "Unknown route.",
   "shell.language.label": "Display language",
   "shell.theme.system": "System theme",
   "shell.theme.light": "Light theme",
@@ -204,7 +188,6 @@ export const en = {
   "home.policy.revision": "Revision {revision}",
   "home.policy.allowedPaths": "Allowed paths",
   "home.policy.capabilities": "Capabilities",
-  "home.policy.implementerRoute": "Implementer route",
   "home.policy.objectiveScope": "Objective scope",
   "home.policy.none": "None",
   "home.policy.risk": "risk {classes}",
@@ -288,7 +271,6 @@ export const en = {
   "home.status.needsReview": "Needs review: {count}",
   "home.status.updated": "Updated {date}",
   "home.status.openRuntime": "Open Runtime",
-  "home.status.openOverview": "Open Overview",
   "home.active.unavailable": "Unavailable until Core status loads.",
   "home.decisions.title": "Needs your attention",
   "home.decisions.open": "Open Decisions",
@@ -376,12 +358,12 @@ export const en = {
   "request.next.assess": "Run assessment",
   "request.subscription.title": "Subscription plan confirmation",
   "request.subscription.help":
-    "For an OpenCode Go subscription, confirm that Extra Usage is off in the provider console before running a live assessment.",
+    "For the {provider} subscription, confirm that Extra Usage is off in the provider console before running a live assessment.",
   "request.subscription.confirm":
     "I confirm Extra Usage is OFF for this subscription.",
   "request.subscription.save": "Confirm subscription",
   "request.subscription.persisted":
-    "Extra Usage is confirmed OFF for this OpenCode Go configuration since {date}.",
+    "Extra Usage is confirmed OFF for this {provider} configuration since {date}.",
   "request.subscription.persistedHelp":
     "The confirmation is stored for this provider account and route. You are not asked again unless the credential, endpoint or declaration changes.",
   "request.subscription.saveOnce": "Confirm once and save",
@@ -393,8 +375,6 @@ export const en = {
   "settings.funding.title": "Provider funding status",
   "settings.funding.hint":
     "Unscoped provider connection evidence. This cannot decide a request, grant dispatch or verify provider-issued entitlement.",
-  "settings.funding.unavailable":
-    "Provider funding status is unavailable from this Core build.",
   "request.funding.title": "Funding readiness",
   "request.funding.hint":
     "Core-owned, request-scoped admission evidence. This is not provider-issued entitlement and does not authorize dispatch by itself.",
@@ -620,9 +600,6 @@ export const en = {
   "request.details.project": "Project",
   "request.details.profile": "Profile",
   "request.details.revision": "Revision {revision}",
-  "request.details.action": "Action",
-  "request.details.delegation": "Delegation",
-  "request.details.leadRequest": "Lead request",
   "request.details.created": "Created",
   "request.details.updated": "Updated",
   "request.cancel.title": "Cancel request",
@@ -742,18 +719,11 @@ export const en = {
   "environment.review.notAuthority":
     "The Lead planning decision is recorded evidence. Core validation, licensing and freeze remain authoritative, and this decision grants no execution, credential or delivery authority.",
   "environment.review.pending": "No Lead planning decision is recorded yet.",
-  "environment.review.rationale": "Lead review rationale",
-  "environment.review.rationaleHelp":
-    "At least 8 characters. The decision binds the exact plan hash and revision shown above.",
   "environment.review.trigger": "Request Lead environment review",
-  "environment.review.approve": "Approve environment plan",
-  "environment.review.requestChanges": "Request changes",
-  "environment.review.reject": "Reject environment plan",
   "environment.review.actionHelp":
     "Core asks the frozen Lead route to review this exact plan revision. The operator triggers the call but does not choose the decision; the Lead model's typed decision is recorded, and Core still validates and freezes.",
   "environment.review.success": "The Lead environment review completed.",
   "environment.review.error": "The environment decision could not be recorded.",
-  "environment.review.rationaleRequired": "Enter a bounded rationale first.",
   "environment.spec.title": "Frozen environment spec",
   "environment.spec.hash": "Spec SHA-256",
   "environment.spec.frozenAt": "Frozen",
@@ -796,7 +766,6 @@ export const en = {
   "request.plan.classRisk": "Class / risk",
   "request.plan.qualityProfile": "Quality profile",
   "request.plan.route": "Route",
-  "request.plan.bounds": "Execution bounds",
   "request.plan.checks": "Checks",
   "request.plan.assumptions": "Assumptions",
   "request.plan.risks": "Risks",
@@ -804,8 +773,6 @@ export const en = {
   "request.plan.dependsOn": "Depends on",
   "request.plan.allowedPaths": "Allowed paths",
   "request.plan.capabilities": "Capabilities",
-  "request.plan.boundsValue":
-    "{sessions} sessions · {parallel} parallel · {wallClock}s wall clock · {repairCycles} repair cycles",
   "request.plan.checksValue": "{acceptance} acceptance · {negative} negative",
   "request.plan.noWorkUnits": "No work units recorded.",
   "request.plan.workGraphUnits": "WorkGraph units",
@@ -1025,94 +992,7 @@ export const en = {
   "request.trace.alert.nonTerminalDetail":
     "The replay has not reached a terminal workflow state.",
 
-  "actions.title": "Actions",
-  "actions.description":
-    "An Action freezes the objective, provider route, allowed paths and the exact checks later Runs and independent verification bind to. The provider route must be configured in Settings for live execution.",
-  "actions.error.load": "Failed to load Actions.",
-  "actions.error.emptyCommand": "Every check needs a nonempty command.",
-  "actions.error.checkRequired":
-    "At least one frozen check is required for independent verification.",
-  "actions.error.create": "Action creation failed.",
-  "actions.notice.created": "Created Action {id} with spec {spec}.",
-  "actions.needProject": "Register a Project before creating an Action.",
-  "actions.openProjects": "Open Projects",
-  "actions.new.title": "New Action",
-  "actions.project": "Project",
-  "actions.objective": "Objective",
-  "actions.objective.placeholder": "What should the Factory do?",
-  "actions.provider": "Provider",
-  "actions.model": "Model",
-  "actions.paths": "Allowed repository paths (comma separated)",
-  "actions.paths.placeholder": "src, tests",
-  "actions.defaultCheck.functional": "candidate content is present",
-  "actions.defaultCheck.negative": "absent content is rejected",
-  "actions.checks.title": "Frozen checks",
-  "actions.checks.help":
-    "Commands run with a cleared environment in a network-disabled child container. Quote arguments that contain spaces. Verification requires at least one executable check.",
-  "actions.check.legend": "Check {index}",
-  "actions.check.id": "ID",
-  "actions.check.kind": "Kind",
-  "actions.check.description": "Description",
-  "actions.check.command": "Command",
-  "actions.check.expectExit": "Expected exit code",
-  "actions.check.timeout": "Timeout (seconds)",
-  "actions.check.preview": "Preview:",
-  "actions.removeCheck": "Remove check",
-  "actions.addCheck": "Add check",
-  "actions.create": "Create Action",
-  "actions.creating": "Creating…",
-  "actions.all": "All Actions ({count})",
-  "actions.empty": "No Actions yet.",
-  "actions.table.label": "Actions",
-  "actions.table.id": "ID",
-  "actions.table.project": "Project",
-  "actions.table.objective": "Objective",
-  "actions.table.route": "Route",
-  "actions.table.risk": "Risk",
-  "actions.table.status": "Status",
-  "actions.table.checks": "Checks",
-  "actions.table.spec": "Spec",
-  "actions.table.created": "Created",
-  "actions.table.paths": "paths {paths}",
-
-  "actionDetail.error.load": "Failed to load the Action.",
-  "actionDetail.notFoundTitle": "Action not found",
-  "actionDetail.notFoundDescription": "No Action {id} is recorded in Core.",
-  "actionDetail.back": "Back to Actions",
-  "actionDetail.loading": "Loading Action…",
-  "actionDetail.title": "Action {id}",
-  "actionDetail.risk": "Risk {risk}",
-  "actionDetail.specTitle": "Frozen specification",
-  "actionDetail.specHash": "spec {id}",
-  "actionDetail.project": "Project",
-  "actionDetail.route": "Route",
-  "actionDetail.baseCommit": "Base commit",
-  "actionDetail.riskClass": "Risk class",
-  "actionDetail.allowedPaths": "Allowed paths",
-  "actionDetail.relationships": "Relationships",
-  "actionDetail.relationshipsHint": "Read-only Core projections",
-  "actionDetail.campaigns": "Campaigns",
-  "actionDetail.leadRequests": "Lead requests",
-  "actionDetail.delegations": "Project delegations",
-  "actionDetail.campaignLinked": "Campaign {id}",
-  "actionDetail.noCampaign": "No Campaign linked",
-  "actionDetail.delegationsList": "Project delegations:",
-  "actionDetail.checks": "Frozen checks ({count})",
-  "actionDetail.checksHint": "Bound to every candidate",
-  "actionDetail.noChecksTitle": "No checks",
-  "actionDetail.noChecksDescription":
-    "This Action cannot produce an accepted candidate without independent checks.",
-  "actionDetail.table.label": "Frozen checks",
-  "actionDetail.table.id": "ID",
-  "actionDetail.table.kind": "Kind",
-  "actionDetail.table.command": "Command",
-  "actionDetail.table.expect": "Expect",
-  "actionDetail.table.timeout": "Timeout",
-  "actionDetail.timeoutValue": "{seconds}s",
-
   "campaigns.title": "Campaigns",
-  "campaigns.description":
-    "A Campaign starts blocked, requires explicit R0 fixture authorization, then admits one Run and one Attempt.",
   "campaigns.error.load": "Failed to load Campaigns.",
   "campaigns.descriptionSimplified":
     "Work started by the Lead. Open a Campaign to see its plan, changes, review evidence and Gate.",
@@ -1136,44 +1016,6 @@ export const en = {
   "campaigns.state.cancelled": "Cancelled",
   "campaigns.state.failed": "Failed",
   "campaigns.state.unknown": "Unknown",
-  "campaigns.error.create": "Campaign creation failed.",
-  "campaigns.error.authorize": "Fixture authorization failed.",
-  "campaigns.error.queueRun": "Run queueing failed.",
-  "campaigns.error.refresh": "Failed to refresh Campaigns after cancellation.",
-  "campaigns.notice.created": "Created Campaign {id} ({status}).",
-  "campaigns.notice.authorized": "Authorized Campaign {id} as {risk} {mode}.",
-  "campaigns.notice.queued": "Queued Run {id}. Open Runs to queue its Attempt.",
-  "campaigns.notice.cancelled":
-    "Campaign {id} is {status}. Core records the cancellation; provider termination can remain unconfirmed.",
-  "campaigns.needAction": "Create an Action before starting a Campaign.",
-  "campaigns.openActions": "Open Actions",
-  "campaigns.create.title": "Create a Campaign",
-  "campaigns.action": "Action",
-  "campaigns.create": "Create Campaign",
-  "campaigns.creating": "Creating…",
-  "campaigns.all": "All Campaigns ({count})",
-  "campaigns.empty": "No Campaigns yet.",
-  "campaigns.table.label": "Campaigns",
-  "campaigns.table.campaign": "Campaign",
-  "campaigns.table.action": "Action",
-  "campaigns.table.status": "Status",
-  "campaigns.table.run": "Run",
-  "campaigns.table.created": "Created",
-  "campaigns.table.control": "Control",
-  "campaigns.authorize": "Authorize R0 fixture",
-  "campaigns.queueRun": "Queue Run",
-  "campaigns.runStatus": "run {status}",
-  "campaigns.candidates.title": "Candidates and quality gates ({count})",
-  "campaigns.candidates.description":
-    "Gate decisions are Core-owned and appear only after verifier and reviewer receipts exist. No gate means the candidate is still pending.",
-  "campaigns.candidates.empty": "No candidates recorded.",
-  "campaigns.table.candidate": "Candidate",
-  "campaigns.table.commit": "Commit",
-  "campaigns.table.attempt": "Attempt",
-  "campaigns.table.implementer": "Implementer",
-  "campaigns.table.gate": "Gate",
-  "campaigns.table.reasons": "Reasons",
-  "campaigns.table.recorded": "Recorded",
 
   "cancelCampaign.button": "Cancel Campaign",
   "cancelCampaign.aria": "Confirm cancellation of Campaign {id}",
@@ -1186,145 +1028,6 @@ export const en = {
   "cancelCampaign.keep": "Keep Campaign",
 
   "common.none": "none",
-  "lead.title": "Lead",
-  "lead.description.start":
-    "Lead is a projection of Core-owned state. Assessment is MODEL when Core has an authorized model gateway; the deterministic FIXTURE assessor is available only when Core explicitly enables it without a gateway. A FIXTURE plan starts under its deterministic authorization. A MODEL plan requires an explicit",
-  "lead.description.end": "authorization here before Core creates a Campaign.",
-  "lead.error.load": "Failed to load Lead data.",
-  "lead.error.selectProject": "Select a Project.",
-  "lead.error.submit": "Lead request failed.",
-  "lead.error.assess": "Assessment failed.",
-  "lead.error.freeze": "Freeze failed.",
-  "lead.error.view": "Failed to load the Lead request.",
-  "lead.error.start": "Lead start failed.",
-  "lead.error.proposalUnavailable": "The frozen proposal is unavailable.",
-  "lead.error.pathsEmpty": "Authorized paths must not be empty.",
-  "lead.error.authorizationIncomplete": "Explicit authorization is incomplete.",
-  "lead.notice.submitted": "Lead request {id} submitted.",
-  "lead.notice.assessed": "Deterministic fixture assessment recorded.",
-  "lead.notice.frozen":
-    "Plan frozen and marked ready. Start remains an explicit action.",
-  "lead.notice.started": "Started Campaign {id} ({status}).",
-  "lead.form.title": "Submit a Lead request",
-  "lead.form.project": "Project",
-  "lead.form.selectProject": "Select a Project",
-  "lead.form.action": "Frozen Action",
-  "lead.form.selectAction": "Select an Action",
-  "lead.form.delegation": "Active delegation",
-  "lead.form.selectDelegation": "Select a delegation",
-  "lead.form.objective": "Objective",
-  "lead.form.objectivePlaceholder": "Describe the intended outcome",
-  "lead.form.submit": "Submit Lead request",
-  "lead.form.submitting": "Submitting…",
-  "lead.list.title": "Lead requests ({count})",
-  "lead.list.empty": "No Lead requests.",
-  "lead.table.id": "ID",
-  "lead.table.state": "State",
-  "lead.table.assessment": "Assessment",
-  "lead.table.objective": "Objective",
-  "lead.table.campaign": "Campaign",
-  "lead.table.updated": "Updated",
-  "lead.table.actions": "Actions",
-  "lead.view": "View",
-  "lead.assess": "Assess",
-  "lead.assessHint":
-    "Core selects MODEL when a model gateway is configured; otherwise only an explicitly enabled deterministic FIXTURE assessor is used.",
-  "lead.freezePlan": "Freeze plan",
-  "lead.startCampaign": "Start Campaign",
-  "lead.authorizeStart": "Authorize start…",
-  "lead.selected.title": "Selected request",
-  "lead.selected.stateLabel": "State:",
-  "lead.selected.meta": "Created {created} · Updated {updated}",
-  "lead.openCampaign": "Open Campaign {id}",
-  "lead.fact.request": "Request",
-  "lead.fact.project": "Project",
-  "lead.fact.action": "Action",
-  "lead.fact.delegation": "Delegation",
-  "lead.fact.configHash": "Config hash",
-  "lead.assessment.title": "Assessment",
-  "lead.assessment.meta": "Mechanism {mechanism} · recorded {date} · schema",
-  "lead.assessment.modelWarning":
-    "MODEL assessment. Start requires an explicit",
-  "lead.assessment.modelWarningEnd":
-    "authorization that matches the frozen route, delegation, paths and budgets.",
-  "lead.assessment.fixtureNote":
-    "Deterministic fixture assessment. It is not model or semantic quality evidence.",
-  "lead.assessment.effort": "Effort",
-  "lead.assessment.evidenceRefs": "Evidence refs",
-  "lead.assessment.changeImpact": "Change impact",
-  "lead.assessment.validationNeeds": "Validation needs",
-  "lead.assessment.knowledgeGaps": "Knowledge gaps",
-  "lead.assessment.assumptions": "Assumptions",
-  "lead.assessment.uncertainty": "Uncertainty",
-  "lead.assessment.suggestedNextAction": "Suggested next action",
-  "lead.assessment.decodeError":
-    "Recorded assessment JSON could not be decoded.",
-  "lead.assessment.none": "No assessment recorded.",
-  "lead.modelCalls.title": "Lead model call provenance",
-  "lead.modelCalls.none": "No Lead model call is recorded.",
-  "lead.modelCalls.providerModel": "Provider / model",
-  "lead.modelCalls.reservation": "Reservation",
-  "lead.modelCalls.state": "State",
-  "lead.modelCalls.usage": "Usage",
-  "lead.modelCalls.purpose": "Purpose",
-  "lead.modelCalls.recorded": "Recorded",
-  "lead.proposal.title": "Proposal",
-  "lead.proposal.metaLabel": "Proposal",
-  "lead.proposal.metaHash": "hash",
-  "lead.proposal.metaRecorded": "recorded {date}",
-  "lead.proposal.classRisk": "Class / risk",
-  "lead.proposal.qualityProfile": "Quality profile",
-  "lead.proposal.route": "Route",
-  "lead.proposal.baseRevision": "Base revision",
-  "lead.proposal.parallel": "Parallel / wall clock",
-  "lead.proposal.parallelValue":
-    "{parallel} parallel · {wallClock}s wall clock",
-  "lead.proposal.assumptions": "Assumptions",
-  "lead.proposal.risks": "Risks",
-  "lead.proposal.workUnits": "Work units ({count})",
-  "lead.proposal.table.index": "#",
-  "lead.proposal.table.unit": "Unit",
-  "lead.proposal.table.kind": "Kind",
-  "lead.proposal.table.dependsOn": "Depends on",
-  "lead.proposal.table.paths": "Paths",
-  "lead.proposal.table.checks": "Checks",
-  "lead.proposal.capabilities": "capabilities",
-  "lead.proposal.decodeError": "Recorded proposal JSON could not be decoded.",
-  "lead.proposal.none": "No proposal recorded.",
-  "lead.plan.title": "Frozen plan",
-  "lead.plan.plan": "Plan",
-  "lead.plan.planHash": "Plan hash",
-  "lead.plan.configHash": "Config hash",
-  "lead.plan.delegationHash": "Delegation hash",
-  "lead.plan.proposal": "Proposal",
-  "lead.plan.frozen": "Frozen",
-  "lead.plan.none": "No frozen plan recorded.",
-  "lead.start.title": "Start Campaign",
-  "lead.start.policyNote":
-    "Core must also have its autonomous-start policy activated; otherwise the start is refused without creating Campaign rows.",
-  "lead.start.fixtureNote":
-    "The frozen plan has a deterministic FIXTURE assessment. Core records the default FIXTURE authorization; no provider route or model call is used.",
-  "lead.start.starting": "Starting…",
-  "lead.start.modelWarning":
-    "Explicit TRUSTED_LOCAL_PROVIDER authorization is required. Core rejects a missing, mismatched or wider authorization before creating any Campaign row.",
-  "lead.start.authorizationId": "Authorization ID",
-  "lead.start.actor": "Actor",
-  "lead.start.rationale": "Rationale",
-  "lead.start.paths": "Authorized paths (comma separated)",
-  "lead.start.routeNote": "Route {route} · Delegation {delegation} · Risk R0",
-  "lead.start.risk": "Risk",
-  "lead.start.technicalLimits":
-    "Core enforces V2 technical operation limits and deterministic progress supervision. These are not turn, attempt, session, token, cost or Campaign deadline caps; the request envelope remains authoritative for spend.",
-  "lead.start.tools": "Allowed tools (comma separated)",
-  "lead.start.authorize": "Authorize and start Campaign",
-  "lead.start.authorizing": "Authorizing…",
-  "lead.start.loading": "Loading authorization fields…",
-  "lead.start.mechanismUnavailable":
-    "Assessment mechanism is not available; start is blocked.",
-  "lead.rawAssessment": "Raw assessment JSON",
-  "lead.rawProposal": "Raw proposal JSON",
-  "lead.footnote":
-    "Start is an explicit Core operation. A MODEL plan requires the operator-supplied authorization above; the model never starts or authorizes itself. Budget expansion, delivery and quality decisions remain outside this view.",
 
   "agentOffice.title": "Agent Office",
   "agentOffice.description":
@@ -1550,9 +1253,6 @@ export const en = {
   "inspector.toolEvents.digest": "digest {id}",
 
   "issues.title": "Issues",
-  "issues.description":
-    "Synchronized GitHub issue snapshots for a bound Project. Issue text is untrusted and shown as plain text; Core never treats it as instructions.",
-  "issues.meta.snapshots": "Core-owned snapshots",
   "issues.descriptionSimplified":
     "GitHub issues in one board. Sync is automatic, and you can start a governed work request from any ready issue.",
   "issues.loading": "Loading GitHub issues…",
@@ -1621,338 +1321,34 @@ export const en = {
   "issues.github.bind": "Bind repository",
   "issues.github.binding": "Binding…",
   "issues.intake.defaultReason": "Enable automatic issue intake",
-  "issues.meta.manual": "Manual synchronization",
-  "issues.meta.noExecution": "No agent execution",
-  "issues.refresh": "Refresh",
   "issues.refreshAction": "Refresh issues",
   "issues.refreshing": "Refreshing…",
   "issues.refresh.done": "Issues synchronized from GitHub.",
-  "issues.sync": "Sync issues",
-  "issues.syncing": "Syncing…",
-  "issues.syncBackoffTitle": "GitHub rate-limit backoff until {date}",
-  "issues.syncBindFirst": "Bind a GitHub repository first",
-  "issues.syncConnectFirst": "Connect GitHub first",
-  "issues.error.integrationUnavailable": "GitHub integration unavailable",
   "issues.error.loadState": "Failed to load GitHub integration state.",
-  "issues.error.issueNumber": "Issue number is invalid.",
-  "issues.error.issueGone": "Issue is no longer in the synchronized snapshot.",
-  "issues.error.detail": "Failed to load the issue detail.",
-  "issues.error.snapshot": "Failed to load the synchronized issue snapshot.",
   "issues.error.connect": "GitHub credential verification failed.",
-  "issues.error.disconnect": "GitHub disconnection failed.",
   "issues.error.repositories": "GitHub repositories could not be loaded.",
   "issues.error.bind": "GitHub repository binding failed.",
   "issues.error.sync": "GitHub issue synchronization failed.",
-  "issues.notice.connected":
-    "GitHub credential verified for {login}. Repository access and inference are not implied.",
-  "issues.notice.disconnected":
-    "GitHub connection revoked. The encrypted credential was cleared and synchronization is disabled.",
-  "issues.notice.rateLimited": "GitHub rate limit reached. Retry after {date}.",
-  "issues.notice.noRepositories":
-    "GitHub returned no repositories visible to this credential.",
-  "issues.notice.bound":
-    "Bound {repo} at branch {branch}. Run a sync to import issues.",
-  "issues.notice.syncCompleted":
-    "Sync completed: {fetched} fetched, {created} created, {updated} updated, {removed} removed.",
-  "issues.notice.syncStatus": "Sync finished with {status}.",
-  "issues.connection.title": "GitHub connection",
-  "issues.connection.loading": "Loading GitHub connection…",
-  "issues.connection.detailFallback":
-    "Core stores the GitHub token encrypted and never returns it to Office.",
-  "issues.connection.login": "Authenticated login",
-  "issues.connection.scopes": "Token scopes",
-  "issues.connection.noneReported": "none reported",
-  "issues.connection.scopesUnreported": "not reported by this token type",
-  "issues.connection.verifiedAt": "Verified at",
-  "issues.connection.fingerprint": "Credential fingerprint",
-  "issues.connection.revision": "Revision",
-  "issues.connection.note":
-    "A verified token proves authentication only. It does not prove repository access, inference, quota or delivery authority.",
-  "issues.connection.replace": "Replace token",
-  "issues.connection.token": "GitHub token",
-  "issues.connection.replaceHelp":
-    "Stored encrypted by Core. Never written to browser storage and never returned by Core.",
-  "issues.connection.connectHelp":
-    "Use a fine-grained or classic token with repository Issues read access. Core verifies it against GitHub, stores it encrypted and never returns it.",
-  "issues.connection.verifying": "Verifying…",
-  "issues.connection.verify": "Verify and save",
-  "issues.connection.disconnectLegend": "Confirm GitHub disconnect",
-  "issues.connection.disconnectDescription":
-    "Disconnecting clears the encrypted credential, disables the connection and stops every synchronization.",
-  "issues.connection.disconnecting": "Disconnecting…",
-  "issues.connection.confirmDisconnect": "Confirm disconnect",
-  "issues.connection.disconnect": "Disconnect GitHub",
-  "issues.connection.cancel": "Cancel",
-  "issues.connection.audit": "Connection audit ({count})",
-  "issues.connection.auditEntry": "revision {revision} by {actor} — {date}",
-  "issues.project.title": "Project and repository",
-  "issues.project.loading": "Loading Projects…",
-  "issues.project.noneTitle": "No Projects are registered",
-  "issues.project.noneDescription":
-    "Register a Project before binding a GitHub repository.",
-  "issues.project.label": "Project",
-  "issues.project.select": "Select a Project",
-  "issues.repository.name": "Repository",
-  "issues.repository.branch": "Default branch",
-  "issues.repository.boundAt": "Bound at",
-  "issues.repository.unbound":
-    "This Project has no GitHub repository binding. Binding does not import issues until a sync runs.",
-  "issues.repository.change": "Change binding",
-  "issues.repository.browse": "Browse GitHub repositories",
-  "issues.repository.browsing": "Loading repositories…",
-  "issues.repository.visible": "Visible repository",
-  "issues.repository.visiblePlaceholder": "Select a repository…",
-  "issues.repository.visibleHelp":
-    "Private repositories are shown only when the token can access them.",
-  "issues.repository.private": " (private)",
-  "issues.repository.owner": "Owner",
-  "issues.repository.ownerPlaceholder": "owner",
-  "issues.repository.repoPlaceholder": "repository",
-  "issues.repository.branchPlaceholder": "main",
-  "issues.repository.binding": "Binding…",
-  "issues.repository.bind": "Bind repository",
-  "issues.repository.connectFirst": "Connect GitHub to browse repositories",
-  "issues.list.title": "Synchronized issues",
-  "issues.list.lastSync": "Last successful sync {date}",
-  "issues.list.neverSynced": "Never synchronized",
-  "issues.list.retryAfter": "Rate limit retry after {date}",
-  "issues.list.lastRun":
-    "Last run: fetched {fetched}, created {created}, updated {updated}, removed {removed}",
-  "issues.list.backoffNotice":
-    "GitHub rate-limit backoff is active until {date}. Synchronization is disabled for every Project sharing this credential.",
-  "issues.list.truncatedNotice":
-    "Only the first bounded issue pages are synchronized. Additional GitHub issues are not displayed and deletion reconciliation is suspended for this snapshot.",
-  "issues.list.selectProjectTitle": "Select a Project",
-  "issues.list.selectProjectDescription":
-    "Choose a Project to inspect its GitHub issue snapshot.",
-  "issues.filters.state": "State",
-  "issues.filters.open": "Open",
-  "issues.filters.closed": "Closed",
-  "issues.filters.allStates": "All states",
-  "issues.filters.label": "Label",
-  "issues.filters.labelPlaceholder": "exact label",
-  "issues.filters.search": "Search title or body",
-  "issues.filters.searchPlaceholder": "text",
-  "issues.filters.apply": "Apply filters",
-  "issues.filters.clear": "Clear",
-  "issues.list.loading": "Loading synchronized issues…",
-  "issues.list.unavailableTitle": "Issue snapshot unavailable",
-  "issues.list.unboundTitle": "No repository is bound",
-  "issues.list.unboundDescription":
-    "Bind a GitHub repository above, then run a sync to import its issues.",
-  "issues.list.emptyNeverTitle": "No issues have been synchronized",
-  "issues.list.emptyNeverDescription":
-    "Run Sync issues to fetch the first bounded snapshot for this repository.",
-  "issues.list.emptyFilteredTitle": "No issues match these filters",
-  "issues.list.emptyFilteredDescription":
-    "Adjust the state, label or search filter.",
-  "issues.list.emptyRepoTitle": "GitHub reported no issues",
-  "issues.list.emptyRepoDescription":
-    "The last successful sync found no issues in this repository.",
-  "issues.table.label": "Synchronized issues",
-  "issues.intake.select": "Select",
-  "issues.intake.selectIssue": "Select issue #{number}",
-  "issues.table.number": "#",
-  "issues.table.title": "Title",
-  "issues.table.state": "State",
-  "issues.table.labels": "Labels",
-  "issues.table.author": "Author",
-  "issues.table.updated": "Updated",
-  "issues.pagination.showing": "Showing {from}–{to} of {total}",
-  "issues.pagination.previous": "Previous",
-  "issues.pagination.next": "Next",
-  "issues.detail.title": "Issue detail",
   "issues.start.started": "Work started from issue #{number}.",
   "issues.autoStart.label": "Auto-start ready issues",
   "issues.autoStart.help":
     "While Office is open, start one ready issue at a time. Review still happens before implementation.",
   "issues.detail.close": "Close",
-  "issues.detail.loading": "Loading issue…",
-  "issues.detail.unavailableTitle": "Issue unavailable",
-  "issues.detail.author": "Author: {author}",
-  "issues.detail.updated": "Updated {date}",
-  "issues.detail.closed": "Closed {date}",
-  "issues.detail.comments": "{count} comments on GitHub (not synchronized)",
-  "issues.detail.truncated":
-    "The stored body was truncated at the Core bound. Read the full issue on GitHub.",
-  "issues.detail.noDescription": "No description provided.",
-  "issues.detail.untrusted":
-    "Untrusted GitHub content shown as plain text. It is not an instruction to Factory agents and it grants no authority.",
-  "issues.detail.open": "Open issue on GitHub",
 
-  "issues.intake.loading": "Loading issue-intake policy…",
-  "issues.intake.unavailableTitle": "Issue intake unavailable",
-  "issues.intake.title": "Governed issue intake",
-  "issues.intake.badge.enabled": "ENABLED",
-  "issues.intake.badge.off": "OFF",
-  "issues.intake.description":
-    "Default off. Choose the repository and profile; labels decide which issues enter. Technical limits stay under Advanced options. Nothing runs until you approve a plan.",
-  "issues.intake.advanced": "Advanced options",
-  "issues.intake.advancedHint":
-    "Authorship, paths, capabilities, technical limits and expiry. The defaults are safe for most Projects.",
-  "issues.intake.cancel": "Cancel",
-  "issues.intake.error.load": "Failed to load the issue-intake policy.",
-  "issues.intake.editPolicy": "Edit and re-acknowledge",
-  "issues.intake.disable": "Disable issue intake",
-  "issues.intake.disableReason": "Disable reason",
-  "issues.intake.disableReasonPlaceholder":
-    "why issue intake is being disabled",
-  "issues.intake.disabling": "Disabling…",
-  "issues.intake.confirmDisable": "Confirm disable",
-  "issues.intake.notice.disabled":
-    "Issue intake is disabled. Active batches and their delegations were revoked.",
-  "issues.intake.error.disable": "Issue intake could not be disabled.",
-  "issues.intake.defaultDisableReason": "operator disabled issue intake",
-
-  "issues.intake.error.noBinding":
-    "Bind a GitHub repository before enabling issue intake.",
-  "issues.intake.error.legacyBinding":
-    "This binding predates immutable repository identity. Rebind from Browse GitHub repositories. Labels alone never authorize intake.",
-  "issues.intake.error.noConnection":
-    "GitHub is not connected. Connect a credential before enabling issue intake.",
-  "issues.intake.error.profile": "Select an executable execution profile.",
   "issues.intake.error.acknowledgePolicy":
     "Acknowledge the exact policy before enabling issue intake.",
   "issues.intake.error.repositoryIdentity":
     "The Project binding has no immutable repository ID. Rebind from Browse GitHub repositories.",
   "issues.intake.error.configUnavailable":
     "Project configuration is unavailable.",
-  "issues.intake.error.reason": "A reason is required for the audit record.",
 
-  "issues.intake.fact.policyRevision": "Policy revision",
-  "issues.intake.fact.repository": "Repository",
-  "issues.intake.fact.repositoryValue": "{name} (ID {id})",
-  "issues.intake.fact.requiredLabels": "Required labels",
-  "issues.intake.fact.excludedLabels": "Excluded labels",
-  "issues.intake.fact.authorIds": "Author IDs",
-  "issues.intake.fact.authorAssociation": "Author association",
-  "issues.intake.fact.profile": "Profile",
-  "issues.intake.fact.profileValue": "{id} rev {revision}",
-  "issues.intake.fact.riskCeiling": "Risk ceiling",
-  "issues.intake.fact.paths": "Paths",
-  "issues.intake.fact.capabilities": "Capabilities",
-  "issues.intake.fact.maxIssues": "Max issues / concurrency",
-  "issues.intake.fact.costValue": "{perIssue} / {perBatch} micros",
-  "issues.intake.fact.expires": "Expires",
-  "issues.intake.fact.autoStart": "Auto-start",
-  "issues.intake.fact.autoStartValue": "not granted by this policy",
-  "issues.intake.fact.autoStartNote":
-    "Profile autoStart is ignored for issue intake. This policy only permits deterministic reconciliation into ordinary proposals.",
-
-  "issues.intake.field.repository": "Bound repository",
-  "issues.intake.field.repositoryHelp":
-    "Bound repository; the immutable GitHub repository ID is required.",
-  "issues.intake.field.profile": "Execution profile",
-  "issues.intake.field.profileHelp":
-    "Only executable exact revisions can be acknowledged.",
-  "issues.intake.field.profileSelect": "Select a profile…",
-  "issues.intake.field.profileOption": "{name} rev {revision}",
-  "issues.intake.field.notExecutable": " (not executable)",
   "issues.intake.field.requiredLabels": "Required labels (comma separated)",
   "issues.intake.field.requiredLabelsHelp":
     "All listed labels must be present. Labels alone never authorize anything.",
-  "issues.intake.field.excludedLabels": "Excluded labels",
-  "issues.intake.field.authorIds": "Author IDs (immutable GitHub user IDs)",
-  "issues.intake.field.authorIdsHelp":
-    "Logins are not identity. Unknown author IDs fail closed.",
-  "issues.intake.field.associations": "Allowed associations",
-  "issues.intake.field.paths": "Allowed paths (comma separated)",
-  "issues.intake.field.pathsHelp":
-    "Must be inside the Project configuration. Protected policy, delivery, credential and migration paths are rejected.",
-  "issues.intake.field.capabilities": "Capabilities",
-  "issues.intake.field.capabilitiesHelp":
-    "Kebab-case capabilities already present in the Project configuration.",
   "issues.intake.field.maxIssues": "Max issues per batch",
   "issues.intake.field.policyExpiry": "Policy expiry",
   "issues.intake.field.reason": "Acknowledgement reason",
-  "issues.intake.field.reasonHelp":
-    "Stored in the append-only audit. Do not include secrets or issue bodies.",
-  "issues.intake.field.acknowledge":
-    "I acknowledge this exact repository, author, label, profile, path, R0 and budget policy. This does not start any Campaign.",
-  "issues.intake.acknowledging": "Acknowledging…",
-  "issues.intake.saveRevision": "Save new policy revision",
-  "issues.intake.enable": "Enable issue intake",
-  "issues.intake.notice.policySaved":
-    "Issue-intake policy revision acknowledged. Execution remains disabled; every batch and proposal is still explicit.",
   "issues.intake.error.savePolicy": "Issue-intake policy could not be saved.",
-  "issues.intake.notice.autoStart":
-    "This profile has autoStart enabled. Issue intake ignores it: a policy, batch and explicit approval are still required, and no autonomous Campaign start is available from this panel.",
-
-  "issues.intake.selection.title": "Exact snapshot selection",
-  "issues.intake.selection.empty":
-    "Select issues with the checkboxes in the synchronized issue table. Selection is manual only; there is no subscription to future issues.",
-  "issues.intake.selection.selected":
-    "{count} snapshot(s) selected. Maximum acknowledged cost {cost} micros.",
-  "issues.intake.selection.badge": "{count} SELECTED",
-  "issues.intake.field.batchBudgetHelp":
-    "Must cover the {count} selected snapshot(s): at least {minimum} micros.",
-  "issues.intake.field.batchExpiry": "Batch expiry",
-  "issues.intake.field.batchReason": "Batch reason",
-  "issues.intake.field.batchReasonHelp":
-    "No issue body is copied into audit or telemetry.",
-  "issues.intake.field.batchAcknowledge":
-    "I acknowledge these exact issue IDs and content digests. A later edit or new issue requires a new acknowledgement.",
-  "issues.intake.acknowledgingBatch": "Acknowledging batch…",
-  "issues.intake.acknowledgeBatch": "Acknowledge finite batch",
-  "issues.intake.error.noSelection":
-    "Select at least one exact issue snapshot.",
-  "issues.intake.error.acknowledgeBatch":
-    "Acknowledge the exact selected snapshots before creating a batch.",
-  "issues.intake.error.batchReason":
-    "A reason is required for the batch acknowledgement.",
-  "issues.intake.error.batchBudget":
-    "The batch budget must cover the selected snapshots (minimum {minimum} micros).",
-  "issues.intake.notice.batchCreated":
-    "Acknowledged {count} exact snapshot(s). Reconciliation still requires a separate operator action and never starts a Campaign.",
-  "issues.intake.error.batch": "Batch acknowledgement failed.",
-  "issues.intake.error.withCode": "{message} ({code})",
-
-  "issues.intake.batches.title": "Batches and durable queue",
-  "issues.intake.batches.emptyTitle": "No active batch",
-  "issues.intake.batches.emptyDescription":
-    "A batch is the finite acknowledgement of exact issue snapshots. It does not authorize a Campaign.",
-  "issues.intake.field.revokeReason": "Revocation reason",
-  "issues.intake.field.revokeReasonPlaceholder":
-    "optional; defaults to operator revoked issue batch",
-  "issues.intake.batch.meta":
-    "policy rev {revision} · {count} issue(s) · expires {date}",
-  "issues.intake.batch.remaining":
-    "Remaining issues {issues}; remaining cost {cost} micros. Acknowledgement does not grant execution or merge authority.",
-  "issues.intake.batch.proposalIntake": "Proposal intake",
-  "issues.intake.batch.proposalRecorded":
-    "recorded. Campaign start remains separate.",
-  "issues.intake.revokingBatch": "Revoking…",
-  "issues.intake.revokeBatch": "Revoke batch",
-  "issues.intake.notice.batchRevoked":
-    "Batch revoked. Existing reservations are retained.",
-  "issues.intake.error.revoke": "Batch could not be revoked.",
-  "issues.intake.defaultRevokeReason": "operator revoked issue batch",
-  "issues.intake.item.meta": "author {author} (ID {id}, {association})",
-  "issues.intake.item.digest": "digest",
-  "issues.intake.eligibility.eligible": "ELIGIBLE",
-  "issues.intake.eligibility.blocked": "BLOCKED",
-
-  "issues.intake.queue.title": "Durable reconciliation queue",
-  "issues.intake.queue.description":
-    "A dispatch performs one direct GitHub freshness read and may create one ordinary REVIEW_PLAN proposal. Execution stays disabled; a Campaign still requires separate explicit approval.",
-  "issues.intake.queue.attempt": "attempt {attempts}/{max}",
-  "issues.intake.queue.next": " · next {date}",
-  "issues.intake.queue.proposal": "Proposal",
-  "issues.intake.queue.lead": "Lead",
-  "issues.intake.queue.noCampaign": "no Campaign started.",
-  "issues.intake.checkingFreshness": "Checking freshness…",
-  "issues.intake.createProposal": "Create proposal",
-  "issues.intake.notice.proposalCreated":
-    "Proposal {id} created as {mode}. No Campaign was started and no provider call was made.",
-  "issues.intake.notice.proposalReplayed":
-    "Queue item replayed from its committed proposal. No Campaign was started.",
-  "issues.intake.error.reconciliation": "Reconciliation {status}",
-  "issues.intake.error.reconciliationReasons":
-    "Reconciliation {status}: {reasons}",
-  "issues.intake.error.dispatch":
-    "Issue reconciliation failed before creating a proposal.",
-  "issues.intake.audit.title": "Issue-intake audit ({count})",
-  "issues.intake.audit.by": "by {actor}",
 
   "settings.language.title": "Language",
   "settings.language.description":
@@ -2105,7 +1501,6 @@ export const en = {
   "decisions.emptyAwarenessTitle": "No unresolved background work",
   "decisions.emptyAwarenessDescription":
     "Active or orphaned provider sessions, failed Runs and human-required Actions appear here.",
-  "decisions.target.campaigns": "Open Campaigns",
   "decisions.target.lead": "Open Lead",
   "decisions.target.campaign": "Open Campaign",
   "decisions.target.runtime": "Open Runtime",
@@ -2223,20 +1618,12 @@ export const en = {
     "Connect an authorized GitHub repository, import a local repository from the approved managed root, or register a public Git URL. Core performs the import and freezes the current base commit; registration does not grant execution authority.",
   "projects.error.load": "Failed to load Projects.",
   "projects.error.register": "Project registration failed.",
-  "projects.error.configLoad": "Project config could not be loaded.",
-  "projects.error.configSave": "Project config update failed.",
-  "projects.register.title": "Register a Git Project",
-  "projects.register.label": "HTTPS Git repository URL (or managed path)",
   "projects.register.submit": "Register Project",
   "projects.register.busy": "Registering…",
   "projects.register.notice": "Registered {id} at base commit {commit}.",
   "projects.list.title": "Registered Projects ({count})",
   "projects.list.empty": "No Projects registered.",
   "projects.table.label": "Registered Projects",
-  "projects.table.id": "ID",
-  "projects.table.repository": "Repository",
-  "projects.table.baseCommit": "Base commit",
-  "projects.table.created": "Created",
   "projects.table.actions": "Actions",
   "projects.browseFiles": "Browse files",
   "projects.configure": "Configure",
@@ -2300,24 +1687,6 @@ export const en = {
     "Chosen automatically by the Lead during configuration; change them by chatting with the Lead.",
   "projects.detail.qualityProfileReadOnly":
     "Derived verification contract; not selected manually.",
-  "projects.config.title": "Project configuration — {id}",
-  "projects.config.revision": "Revision {revision}",
-  "projects.config.base": "base",
-  "projects.config.hash": "hash",
-  "projects.config.allowedPaths":
-    "Repository boundary (outer limit, comma separated)",
-  "projects.config.allowedPathsPlaceholder": ".",
-  "projects.config.allowedPathsHelp":
-    "`.` means the disposable repository root. This is only the outer boundary: the Planner decides each WorkGraph unit's exact paths and Office shows them read-only in the Campaign. Do not enumerate files here.",
-  "projects.config.allowedPathsDefaultNote":
-    "An empty field defaults to `.` (the repository root boundary) on save.",
-  "projects.config.capabilities": "Capabilities",
-  "projects.config.qualityProfile": "Quality profile",
-  "projects.config.active": "Active",
-  "projects.config.save": "Save project config",
-  "projects.config.saving": "Saving…",
-  "projects.config.notice":
-    "Project config revision {revision} saved ({hash}).",
   "projects.count": "{count} Projects",
   "projects.countOne": "{count} Project",
   "projects.openIssues": "GitHub integration",
@@ -2374,9 +1743,6 @@ export const en = {
   "projects.computer.tooLarge":
     "The selected folder exceeds the 512 MB / 20,000 file import limit.",
   "projects.computer.emptyFolder": "The selected folder is empty.",
-  "projects.import.local.path": "Absolute local repository path",
-  "projects.import.local.submit": "Import local repository",
-  "projects.import.local.busy": "Importing…",
   "projects.import.url.label": "Public HTTPS Git repository URL",
   "projects.import.url.help":
     "Use this for a public Git host without credentials. A private GitHub repository must be imported through the GitHub tab so Core can reuse the encrypted connection.",
@@ -2435,14 +1801,9 @@ export const en = {
     "No capabilities are granted. Configure them explicitly before execution.",
   "projects.detail.qualityProfile": "Quality profile",
   "projects.detail.configRevision": "Configuration revision",
-  "projects.detail.allowedPaths": "Repository boundary (outer limit)",
   "projects.detail.toolingTitle": "Toolchain discovery",
   "projects.detail.toolingDescription":
     "A bounded scan reads known manifests from the frozen base commit. The result is advisory evidence, not proof that a command succeeds and not a capability grant.",
-  "projects.detail.scan": "Scan repository",
-  "projects.detail.rescan": "Rescan repository",
-  "projects.detail.scanning": "Scanning…",
-  "projects.detail.scanNotice": "Scan recorded {count} toolchain(s).",
   "projects.detail.noDiscovery":
     "No discovery scan is recorded. Run a scan to inspect manifest evidence at the base commit.",
   "projects.detail.discoveryMeta": "Scanned {commit} at {date}.",
@@ -2455,19 +1816,6 @@ export const en = {
   "projects.detail.suggestedChecks": "Suggested safe checks",
   "projects.detail.noSuggestedChecks":
     "No check command was inferred from the available evidence.",
-  "projects.detail.allowedPathsRequired":
-    "Repository boundary (outer limit) for suggested capabilities",
-  "projects.detail.allowedPathsHelp":
-    "`.` is the disposable repository root and only the outer boundary. The Planner decides the exact WorkGraph unit paths; Office shows them read-only in the Campaign. Leave the field empty to send `.`.",
-  "projects.detail.allowedPathsEmptyNote":
-    "No narrower project boundary is stored; `.` represents the disposable repository root.",
-  "projects.detail.applyCapabilities": "Apply suggested capabilities",
-  "projects.detail.applying": "Applying…",
-  "projects.detail.applied":
-    "Suggested capabilities were added to the Project configuration revision.",
-  "projects.detail.errorScan": "Toolchain discovery failed.",
-  "projects.detail.errorApply":
-    "Suggested capabilities could not be applied. Refresh the summary and retry.",
   "projects.detail.checkId": "Check",
   "projects.detail.checkKind": "Kind",
   "projects.detail.checkCommand": "Command",
@@ -2477,38 +1825,6 @@ export const en = {
   "projects.detail.identity": "Repository identity",
   "projects.detail.sourceKey": "Source identity key",
   "projects.detail.configHash": "Configuration hash",
-
-  "runs.title": "Runs",
-  "runs.description":
-    "Runs are created from an authorized Campaign. Queue one Attempt per queued Run; Worker leasing and execution are observed here and not triggered by the Office.",
-  "runs.error.load": "Failed to load Runs.",
-  "runs.error.queue": "Attempt queueing failed.",
-  "runs.section.allRuns": "All Runs ({count})",
-  "runs.list.empty": "No Runs yet. Authorize a Campaign and queue a Run first.",
-  "runs.table.label": "Runs",
-  "runs.table.run": "Run",
-  "runs.table.campaign": "Campaign",
-  "runs.table.status": "Status",
-  "runs.table.attempts": "Attempts",
-  "runs.table.created": "Created",
-  "runs.table.control": "Control",
-  "runs.queue": "Queue Attempt",
-  "runs.queueing": "Queueing…",
-  "runs.attemptQueued": "attempt queued",
-  "runs.section.allAttempts": "All Attempts ({count})",
-  "runs.attempts.empty": "No Attempts queued.",
-  "runs.table.attempt": "Attempt",
-  "runs.notice.queued": "Queued Attempt {attempt} for Run {run}.",
-
-  "workers.title": "Workers",
-  "workers.description":
-    "Registered Worker credentials only. This view does not fabricate liveness, heartbeat, or execution state.",
-  "workers.error.load": "Failed to load Workers.",
-  "workers.section.registered": "Registered Workers ({count})",
-  "workers.list.empty": "No Workers registered.",
-  "workers.table.label": "Registered Workers",
-  "workers.table.worker": "Worker",
-  "workers.table.credentialUpdated": "Credential updated",
 
   "runtime.title": "Activity & telemetry",
   "runtime.description":
@@ -2653,14 +1969,6 @@ export const en = {
   "runtime.toolGateway.denied": "Denied",
   "runtime.toolGateway.note":
     "Every call is filtered by the Core-owned role catalog and persisted with an argument digest. Endpoints, credentials and raw arguments are never shown.",
-  "runtime.policy.title": "Runtime policy",
-  "runtime.policy.openSettings": "Open Settings",
-  "runtime.policy.modelReceipts": "Reviewer model calls are enabled.",
-  "runtime.policy.deterministicReceipts": "DETERMINISTIC receipts only",
-  "runtime.policy.updated": "Updated",
-  "runtime.policy.empty": "No runtime settings returned.",
-  "runtime.policy.note":
-    "Provider credentials are never rendered here. Configure them in Settings.",
   "runtime.boundaries.title": "Service boundaries",
   "runtime.boundaries.hint": "Not all runtime components expose state",
   "runtime.boundaries.core": "Core",
@@ -2704,103 +2012,6 @@ export const en = {
   "modelResolution.error": "Failed to release the model reservation.",
   "modelResolution.refreshError":
     "Reservation released, but the refresh failed. Reload to confirm.",
-  "overview.title": "Overview",
-  "overview.description":
-    "Operational state from durable Core records. Unknown and unmeasured values are shown as such.",
-  "overview.meta.coreSnapshot": "Core snapshot {date}",
-  "overview.meta.workers": "Registered Workers: {count}",
-  "overview.actions.openAgents": "Open Agent Office",
-  "overview.actions.openDecisions": "Open Decision Inbox",
-  "overview.actions.runtime": "Runtime",
-  "overview.error.load": "Failed to load the Core overview.",
-  "overview.loading": "Loading Core overview…",
-  "overview.summary.aria": "Operational summary",
-  "overview.metric.authorizedCampaigns": "Authorized campaigns",
-  "overview.metric.authorizedCampaignsDetail": "{count} awaiting authorization",
-  "overview.metric.runningAgents": "Running agents",
-  "overview.metric.runningAgentsDetail": "{count} unresolved sessions",
-  "overview.metric.runningAgentsDetailOne": "1 unresolved session",
-  "overview.metric.pendingDecisions": "Pending decisions",
-  "overview.metric.pendingDecisionsDetail": "Actionable Core-backed items",
-  "overview.metric.blockedSignals": "Blocked signals",
-  "overview.metric.blockedSignalsDetail": "Actions, Runs, Campaigns or Gates",
-  "overview.metric.acceptedCandidates": "Accepted candidates",
-  "overview.footnote.telemetry":
-    "Tokens, time, retries and subscription cost are telemetry, not productivity caps. These figures are not an invoice.",
-
-  "overview.metric.acceptedDetail": "{count} recorded",
-  "overview.metric.measuredTokensLabel": "Measured tokens",
-  "overview.metric.measuredTokensDetail": "Unmeasured sessions: {unmeasured}",
-  "overview.metric.open": "Open",
-  "overview.metric.openAria": "Open {label}",
-  "overview.gate.title": "Quality Gate outcomes",
-  "overview.gate.all": "All candidates",
-  "overview.gate.emptyTitle": "No Gate decisions",
-  "overview.gate.emptyDescription":
-    "A candidate appears here after independent verifier and reviewer evidence is recorded.",
-  "overview.facts.unmeasuredSessions": "Unmeasured sessions",
-  "overview.facts.unmeasuredModelCalls": "Unmeasured model calls",
-  "overview.facts.core": "Core",
-  "overview.decisions.title": "Decision Inbox",
-  "overview.decisions.open": "Open Inbox",
-  "overview.decisions.emptyTitle": "No decisions waiting",
-  "overview.decisions.emptyDescription":
-    "New approvals or interventions appear here when Core records them.",
-  "overview.accepted.title": "Recent accepted candidates",
-  "overview.accepted.campaigns": "Campaigns",
-  "overview.accepted.emptyTitle": "No accepted candidates",
-  "overview.accepted.emptyDescription":
-    "Acceptance is shown only when Core records an ACCEPTED Quality Gate.",
-  "overview.runtime.title": "Runtime health",
-  "overview.runtime.inspect": "Inspect runtime",
-  "overview.runtime.activeAgents": "Active agents",
-  "overview.runtime.unresolvedSessions": "Unresolved sessions",
-  "overview.runtime.unresolvedModelCalls": "Unresolved model calls",
-  "overview.runtime.telemetry": "Telemetry export",
-  "overview.recentEvents.title": "Recent events",
-  "overview.recentEvents.shown": "{count} shown",
-  "overview.recentEvents.emptyTitle": "No events",
-  "overview.recentEvents.emptyDescription":
-    "Core records an event when Project, Action, Run or quality state changes.",
-
-  "delegations.title": "Delegations",
-  "delegations.description":
-    "Read-only evidence for legacy V1 delegations. New work uses the frozen execution profile and the planner/supervisor's Core-validated scope.",
-  "delegations.error.load": "Failed to load delegations.",
-  "delegations.error.create": "Delegation creation failed.",
-  "delegations.error.revoke": "Revocation failed.",
-  "delegations.validation.project": "Select a Project.",
-  "delegations.validation.paths": "At least one path is required.",
-  "delegations.form.title": "New delegation",
-  "delegations.form.project": "Project",
-  "delegations.form.id": "Delegation ID (blank for generated)",
-  "delegations.form.idPlaceholder": "generated when blank",
-  "delegations.form.provider": "Provider",
-  "delegations.form.model": "Model",
-  "delegations.form.mode": "Mode",
-  "delegations.form.paths": "Allowed paths (comma separated)",
-  "delegations.form.limits":
-    "Legacy V1 delegation evidence. New work uses the frozen execution profile and agent-proposed scope.",
-  "delegations.form.creating": "Creating…",
-  "delegations.form.create": "Create delegation",
-  "delegations.notice.created":
-    "Delegation {id} created with revision {revision}.",
-  "delegations.notice.revoked": "Delegation {id} revoked.",
-  "delegations.confirm.revoke": "Revoke delegation {id}?",
-  "delegations.list.title": "Delegations ({count})",
-  "delegations.list.empty": "No delegations.",
-  "delegations.table.id": "ID",
-  "delegations.table.project": "Project",
-  "delegations.table.route": "Route",
-  "delegations.table.paths": "Paths",
-  "delegations.table.state": "State",
-  "delegations.table.usage": "Usage",
-  "delegations.table.expires": "Expires",
-  "delegations.table.actions": "Actions",
-  "delegations.table.autonomous": "autonomous",
-  "delegations.table.revoke": "Revoke",
-  "delegations.table.usageValue":
-    "{requests} req · {sessions} sess · {attempts} att",
 
   "campaignPulse.aria": "Campaign pulse",
   "campaignPulse.progress": "Overall progress",
@@ -2822,13 +2033,9 @@ export const en = {
   "campaignPulse.gatePending": "No gate decision recorded yet.",
   "campaignPulse.activity": "Recent activity",
   "campaignPulse.noActivity": "No recorded activity in this Campaign.",
-  "campaignDetail.subtitle":
-    "Campaign {id} · plan, agents, changes and evidence",
   "campaignDetail.subtitleSimplified":
     "Plan, execution, evidence and Gate for this Campaign.",
   "campaignDetail.title": "Campaign {id}",
-  "campaignDetail.descriptionFallback":
-    "The frozen Action objective is not available.",
   "campaignDetail.loading": "Loading Campaign…",
   "campaignDetail.error.load": "Failed to load Campaign.",
   "campaignDetail.error.refresh":
@@ -2838,7 +2045,6 @@ export const en = {
   "campaignDetail.back": "Back to Campaigns",
   "campaignDetail.notice.cancelled":
     "Campaign {id} is {status}. Core records the cancellation; provider termination can remain unconfirmed.",
-  "campaignDetail.meta.action": "Action",
   "campaignDetail.meta.authorizationMissing": "Authorization not recorded",
   "campaignDetail.meta.latestGate": "Latest Gate:",
   "campaignDetail.meta.fetched": "Fetched {date}",
@@ -2847,7 +2053,6 @@ export const en = {
   "campaignDetail.summary.attention": "{count} attention signals",
   "campaignDetail.summary.attentionOne": "1 attention signal",
   "campaignDetail.summary.project": "Project",
-  "campaignDetail.summary.action": "Action",
   "campaignDetail.summary.frozenPlan": "Frozen plan",
   "campaignDetail.summary.frozen": "Frozen",
   "campaignDetail.summary.candidateReady": "Candidate ready",
@@ -2878,8 +2083,6 @@ export const en = {
   "campaignDetail.attention.sessionCleanup":
     "Provider session cleanup is unresolved",
   "campaignDetail.attention.termination": "Provider termination is unconfirmed",
-  "campaignDetail.attention.overBudget":
-    "Measured usage exceeds the authorization for {items}",
   "campaignDetail.waitingCandidate": "waiting for a Candidate",
   "campaignDetail.receiptsRecorded": "{recorded}/{total} recorded{detail}",
   "campaignDetail.gatesDecided": "{decided}/{total} decided{detail}",
@@ -2992,15 +2195,6 @@ export const en = {
   "campaignDetail.budget.observedSessions": "{count} observed",
   "campaignDetail.budget.turnRecordsObserved": "{count} records with a turn id",
   "campaignDetail.budget.tokensMeasured": "{count} measured",
-  "campaignDetail.budget.costMeasured": "{amount} measured",
-  "campaignDetail.budget.operationsAria": "V2 technical operation limits",
-  "campaignDetail.budget.operationsTitle": "Technical operation limits (V2)",
-  "campaignDetail.budget.modelRequestTimeout": "Model request timeout",
-  "campaignDetail.budget.toolCallTimeout": "Tool call timeout",
-  "campaignDetail.budget.maxRequestBytes": "Max request bytes",
-  "campaignDetail.budget.maxResponseBytes": "Max response bytes",
-  "campaignDetail.budget.maxGenerationTokens": "Max generation tokens",
-  "campaignDetail.budget.maxInFlight": "Max in-flight operations",
   "campaignDetail.budget.progressTitle": "Progress supervision",
   "campaignDetail.budget.diagnoseAfter": "Diagnose after stagnant checkpoints",
   "campaignDetail.budget.escalateAfter": "Escalate after unsuccessful replans",
@@ -3009,43 +2203,17 @@ export const en = {
   "campaignDetail.budget.autonomyDisabled": "Disabled",
   "campaignDetail.budget.autonomyR0": "R0: {points} points / {cycles} cycles",
   "campaignDetail.budget.autonomyR1": "R1: {points} points / {cycles} cycles",
-  "campaignDetail.budget.observationTimeout": "Observation timeout",
-  "campaignDetail.budget.seconds": "{count} s",
-  "campaignDetail.budget.bytes": "{count} bytes",
-  "campaignDetail.budget.legacyAria": "Historical V1 cap evidence",
-  "campaignDetail.budget.legacyTitle": "Historical V1 cap evidence",
-  "campaignDetail.budget.legacyHint":
-    "These fields are historical provenance from a V1 authorization. They are not enforced by the V2 execution policy and cannot be widened by Office.",
-  "campaignDetail.budget.legacyTurns": "Max turns (V1)",
-  "campaignDetail.budget.legacyInputTokens": "Max input tokens (V1)",
-  "campaignDetail.budget.legacyOutputTokens": "Max output tokens (V1)",
-  "campaignDetail.budget.legacyCost": "Max cost (V1)",
   "campaignDetail.budget.missingPolicy":
     "This V2 authorization does not contain its execution policy. Core data is incomplete; Office will not invent operation limits.",
   "campaignDetail.budget.attempts": "Attempts",
   "campaignDetail.budget.sessions": "Sessions",
-  "campaignDetail.budget.observedAuthorized":
-    "{observed} observed / {authorized} authorized",
   "campaignDetail.budget.turnRecords": "Turn records",
-  "campaignDetail.budget.turnRecordsValue":
-    "{count} with turn id / {authorized} authorized",
   "campaignDetail.budget.inputTokens": "Input tokens",
   "campaignDetail.budget.outputTokens": "Output tokens",
-  "campaignDetail.budget.tokensValue":
-    "{measured} measured / {authorized} authorized",
-  "campaignDetail.budget.cost": "Cost",
-  "campaignDetail.budget.costValue":
-    "{measured} measured / {authorized} authorized",
   "campaignDetail.budget.unmeasuredSessions": "Unmeasured sessions",
   "campaignDetail.budget.unmeasuredOf": "{count} of {total}",
-  "campaignDetail.budget.unmeasuredBound": "Session unmeasured bound",
-  "campaignDetail.budget.unmeasuredBoundValue":
-    "{amount} observed-session ceiling, not observed spend",
-  "campaignDetail.budget.deadline": "Deadline",
   "campaignDetail.budget.note":
     "Measured totals exclude usage-unknown sessions. Unmeasured sessions contribute a bounded reservation amount, never an observed token or cost total. Token, time, retry and subscription-cost observations are telemetry, not productivity caps. These are Core records, not a billing statement.",
-  "campaignDetail.budget.overBudget":
-    "Measured usage exceeds the recorded authorization for {items}.",
   "campaignDetail.budget.noAuthorization":
     "No Campaign authorization is recorded, so no execution budget is in force.",
   "campaignDetail.budget.leadReservationsTitle": "Lead model-call reservations",
@@ -3539,9 +2707,6 @@ export const en = {
   "settings.provider.revision": "Revision",
   "settings.provider.updated": "Updated",
   "settings.provider.verification.aria": "Verification path",
-  "settings.provider.verification.route": "Configured route",
-  "settings.provider.verification.routeDetail":
-    "A saved route and credential are configuration, not proof of access.",
   "settings.provider.verification.catalog": "Model catalog",
   "settings.provider.verification.catalogNotRun":
     "Not discovered in this Core process. No catalog endpoint has been evaluated.",
@@ -3552,15 +2717,9 @@ export const en = {
     "The catalog endpoint rejected the stored credential. This is a permission signal for that endpoint, not proof about inference.",
   "settings.provider.verification.credentialPresent":
     "A credential is stored. Presence is configuration; a catalog response does not validate inference access.",
-  "settings.provider.verification.test": "Connection test",
-  "settings.provider.verification.testDetail": "{detail}; model {model}",
-  "settings.provider.verification.testNotRun":
-    "Not run in this page load. A model list is not coding inference.",
   "settings.provider.verification.inference": "Coding inference",
   "settings.provider.verification.inferenceDetail":
     "No paid inference is authorized or proven by a /models response.",
-  "settings.provider.listed": "listed",
-  "settings.provider.notListed": "not listed",
   "settings.provider.catalog.aria": "Model catalog",
   "settings.provider.catalog.title": "Model catalog",
   "settings.provider.catalog.description":
@@ -3612,8 +2771,6 @@ export const en = {
   "settings.provider.defaultLabel": "Default route for Core model calls",
   "settings.provider.saving": "Saving…",
   "settings.provider.save": "Save configuration",
-  "settings.provider.working": "Working…",
-  "settings.provider.test": "Test connection",
   "settings.provider.revoke": "Revoke credential",
   "settings.provider.revokeConfirm":
     "Revoke the stored credential for {provider}? Core will disable this provider route. Already frozen Campaign bindings keep their recorded route; no new Core model call can use the credential.",
@@ -3624,15 +2781,9 @@ export const en = {
     "Configuration saved. The credential was not returned to this page.",
   "settings.provider.saveFailed": "Provider save failed.",
   "settings.provider.discoveryFailed": "Model discovery failed.",
-  "settings.provider.testFailed": "Connection test failed.",
   "settings.provider.revoked": "Credential revoked and provider disabled.",
   "settings.provider.revokeFailed": "Credential revocation failed.",
   "settings.provider.auditError": "Configuration audit could not be loaded.",
-  "settings.provider.testTitle": "Connection test:",
-  "settings.provider.testModel": "model",
-  "settings.provider.models": "Models: {models}",
-  "settings.provider.testNote":
-    "A model list does not certify access, pricing or coding inference.",
   "settings.provider.audit.title": "Configuration audit ({count})",
   "settings.provider.audit.error":
     "{error} The audit history is unknown, not empty.",
@@ -3676,7 +2827,7 @@ export const en = {
   "execProfiles.newProfile": "New profile",
   "execProfiles.refresh": "Refresh",
   "execProfiles.meta":
-    "Fetched {date} · {providers} policy-bound project context(s)",
+    "Fetched {date} · {projects} policy-bound project context(s)",
   "execProfiles.loading": "Loading execution profiles…",
   "execProfiles.unavailableTitle": "Execution profiles unavailable",
   "execProfiles.error.load": "Execution profiles could not be loaded.",
@@ -3785,7 +2936,6 @@ export const en = {
   "execProfiles.progress.diagnoseAfter": "Diagnose after stagnant checkpoints",
   "execProfiles.progress.escalateAfter": "Escalate after unsuccessful replans",
   "execProfiles.progress.observationTimeout": "Observation timeout (s)",
-  "execProfiles.autoStart.aria": "Autonomous start policy",
   "execProfiles.autoStart.title": "Autonomous start policy",
   "execProfiles.autoStart.hint":
     "This is a policy declaration, not authority. Core still requires the frozen plan, delegation and risk approval.",
@@ -3840,7 +2990,6 @@ export const en = {
   "director.table.specs": "Specifications table",
   "director.agents.role": "Role",
   "director.agents.specialization": "Specialization",
-  "director.agents.countLabel": "Count",
   "director.agents.access": "Access",
   "director.agents.tools": "Tools",
   "director.agents.readOnly": "Read-only",
@@ -4013,8 +3162,6 @@ export const en = {
   "director.preparation.blockers": "{count} blocker(s)",
   "director.preparation.planningReady":
     "Core reports the planning materials and plan review as ready.",
-  "director.preparation.planningNotReady":
-    "Core does not yet report planning readiness. The missing or blocked facts above come from Core.",
   "director.preparation.phase.preparing":
     "Core is preparing the deterministic planning steps. Readiness below is the last confirmed Core projection.",
   "director.preparation.phase.waitingOwner":
@@ -4156,7 +3303,6 @@ export const en = {
     "Read-only external evidence. It cannot grant tools, widenscope or accept work.",
   "knowledge.skill.scope": "Skill scope",
   "knowledge.skill.status": "Skill status",
-  "knowledge.skill.uses": "Successful / failed uses",
   "knowledge.use.evidence": "Use evidence",
   "knowledge.use.successAction": "Record successful use",
   "knowledge.use.failureAction": "Record failed use",
@@ -4181,7 +3327,6 @@ export const en = {
   "skills.empty.title": "No skills recorded",
   "skills.empty.description":
     "Research a pinning gap from a Director operation to create a temporary Context7 skill.",
-  "skills.source": "source",
   "skills.reviewDue": "Weekly review due",
   "skills.uses": "Successful / failed uses",
   "skills.license.label": "License",
@@ -4189,7 +3334,6 @@ export const en = {
   "skills.license.action": "Record review",
   "skills.license.done": "The license review was recorded.",
   "skills.license.required": "An upstream license is required.",
-  "skills.nextReview": "Next weekly review",
   "skills.notScheduled": "not scheduled",
   "skills.expires": "Expiry",
   "skills.review.action": "Weekly review",
@@ -4222,7 +3366,6 @@ export const en = {
     "The next pass will scan {checked} of {total} projects; {skipped} will be deferred.",
   "skills.refresh.lastPassProjects":
     "Last completed pass scanned {checked} of {total} projects; {skipped} deferred.",
-  "skills.refresh.sourceOnly": "Source only; content review required",
   "skills.refresh.reviewAfter": "review after {date}",
   "skills.refresh.allFresh": "All {count} checked packs are fresh.",
   "skills.refresh.lastOutcome":
@@ -4404,7 +3547,6 @@ export const en = {
   "request.state.ASSESSED": "Assessed",
   "request.assessed.callout":
     "The assessment is recorded. This informational or audit request requires no execution plan and cannot mutate the repository.",
-  "status.assessed": "Assessed",
   "home.thread.state.ASSESSED":
     "The assessment is complete; no execution plan is required.",
   "charter.decisions.choose": "Select an owner option",
@@ -4467,12 +3609,10 @@ export const en = {
   "delivery.blockers": "Blockers",
   "delivery.noBlockers": "No blocker is recorded.",
   "delivery.state": "Delivery state",
-  "delivery.authorization": "Authorization",
   "delivery.mergeCommit": "Merge commit",
   "delivery.mergedAt": "Merged at",
   "delivery.openPullRequest": "Open pull request",
   "delivery.deliver": "Deliver candidate",
-  "delivery.delivering": "Delivering…",
   "delivery.manualConfirm": "I am the owner and approve this exact merge",
   "delivery.manualConfirmHint":
     "Manual delivery still re-reads the candidate, Gate, policy, checks and branch protection before writing.",
@@ -4483,15 +3623,12 @@ export const en = {
     "No issue receipt has been recorded for this attempt.",
   "delivery.incident": "Delivery incident",
   "delivery.noIncident": "No delivery incident is open.",
-  "delivery.incidentOpen":
-    "Auto-merge is frozen until the owner resolves this incident.",
   "delivery.manualRevertRequired":
     "Factory does not auto-revert. Open a reviewed revert PR, merge it through the normal protected path, then record it here.",
   "delivery.revertPr": "Revert pull request number",
   "delivery.revertSha": "Revert merge commit SHA",
   "delivery.revertRationale": "Revert rationale",
   "delivery.recordRevert": "Record manual revert",
-  "delivery.recordingRevert": "Recording…",
   "delivery.revertRecorded": "Manual revert evidence recorded.",
   "delivery.reverts": "Manual reverts",
   "delivery.noReverts": "No manual revert has been recorded.",
@@ -4519,7 +3656,6 @@ export const en = {
   "deliveryPolicy.r1":
     "Allow R1 auto-merge with a matching Owner Charter grant",
   "deliveryPolicy.mergeMethod": "Merge method",
-  "deliveryPolicy.squash": "Squash (required)",
   "deliveryPolicy.checks": "Required checks",
   "deliveryPolicy.checksHint":
     "Comma-separated check names required by branch protection.",
@@ -4541,7 +3677,6 @@ export const en = {
   "deliveryPolicy.manualBasesHint":
     "Comma-separated protected branches allowed for manual delivery. The protected default branch is always available.",
   "delivery.baseBranch": "Base branch",
-  "delivery.salvage": "Salvage final source",
   "delivery.salvageR0":
     "R0 stagnation salvage is eligible for the ordinary Gate and R0 policy.",
   "delivery.salvageReviewRequired":
@@ -4624,7 +3759,6 @@ export const en = {
   "agentRoles.editor.stale":
     "Another operator changed this revision. Reload the exact current revision before saving.",
   "agentRoles.editor.reload": "Reload current revision",
-  "agentRoles.editor.definition.aria": "Code-owned role definition",
   "agentRoles.definition.aria": "Code-owned role definition",
   "agentRoles.definition.title": "Code-owned definition",
   "agentRoles.definition.readOnly": "Read-only",
@@ -4708,8 +3842,6 @@ export const en = {
     "No declared capability exists for fallback {provider}/{model}.",
   "agentRoles.validation.supervisorTriggerRequired":
     "Operation supervision requires at least one trigger.",
-  "agentRoles.validation.supervisorInterventionsRequired":
-    "Operation supervision requires a positive intervention bound.",
   "agentRoles.validation.supervisorCooldownRequired":
     "A bounded pause requires a positive cooldown.",
   "agentRoles.validation.supervisorRouteBlocked":
@@ -5692,7 +4824,6 @@ export const en = {
     "A resolution reason of up to 2000 characters is required.",
   "campaignProgress.form.submit": "Resolve hold",
   "campaignProgress.form.resolving": "Resolving…",
-  "campaignProgress.notice.resolved": "Progress hold resolved: {resolution}.",
   "campaignProgress.tracked.title": "Tracked progress work items",
   "campaignProgress.tracked.item":
     "{id}: {stagnant} stagnant, {replans} unsuccessful replans, {advances} verified advances",
@@ -5703,9 +4834,6 @@ export const en = {
   "agentRoles.reviewer.baseSummary": "{provider}/{model} · thinking {thinking}",
   "agentRoles.reviewer.notExposed":
     "Core did not expose reviewer specialization overrides. No override is assumed; every specialization inherits the base reviewer route.",
-  "agentRoles.reviewer.specialization": "Specialization",
-  "agentRoles.reviewer.effectiveRoute": "Effective route",
-  "agentRoles.reviewer.source": "Source",
   "agentRoles.reviewer.provider": "Provider",
   "agentRoles.reviewer.model": "Model",
   "agentRoles.reviewer.thinking": "Thinking",
@@ -5775,17 +4903,11 @@ export const en = {
   "runtime.filters.roleRepairer": "Repairer",
   "runtime.filters.roleReviewer": "Reviewer",
   "runtime.filters.roleOperationManager": "Operation manager",
-  "runtime.policy.reviewer": "Reviewer model calls",
   "agentRuntime.sessions.promptBundle": "Prompt bundle {revision} · {hash}",
   "agentRuntime.sessions.outputSchema": "Output schema {schema} · {hash}",
   "agentRuntime.sessions.skills": "Skills: {skills}",
   "agentRuntime.sessions.reviewer": "Reviewer: {reviewer}",
-  "agentRuntime.sessions.action": "Action: {action}",
   "agentRuntime.handoffs.reviewerMode": "Reviewer specialization",
-  "agentRuntime.handoffs.reviewerModeValue": "{mode} · {specialization}",
-  "agentRuntime.handoffs.independence": "Independence",
-  "agentRuntime.handoffs.independent": "Independent review",
-  "agentRuntime.handoffs.notIndependent": "Combined review (independent=false)",
   "agentRuntime.usage.definitionRevision": "definition revision {revision}",
   "skills.advisoryBoundary":
     "Skills are advisory untrusted context. They never grant tools, paths, scope, budget or commands; Core authority and frozen ActionSpec checks remain authoritative.",
@@ -5812,9 +4934,6 @@ export const en = {
   "skills.none": "none",
   "skills.sources": "Sources and provenance",
   "skills.sources.none": "No source reference is recorded.",
-  "skills.refreshRevision.action": "Refresh revision",
-  "skills.refreshRevision.unavailable":
-    "Creating a superseding revision is not exposed by the Core API yet. Existing revisions and active-session pins remain immutable.",
   "skills.promote.blocked.status": "Only ACTIVE revisions can be promoted.",
   "skills.promote.blocked.uses":
     "Promotion requires two verified successful uses.",
@@ -5837,6 +4956,50 @@ export const en = {
     "Skill revisions are immutable and append-only. A refresh creates a new revision with supersedesRevisionId; old revisions and active-session pins are untouched.",
   "agentRuntime.handoffs.reviewerModeMissing":
     "Reviewer specialization not recorded by Core.",
+  "common.loading": "Loading…",
+  "settings.description.runtime":
+    "Review the effective runtime, reviewer and supervisor policies. Model routes are configured in Agents; this tab only explains the current Core policy.",
+  "execProfiles.metaAria":
+    "Execution profiles loaded at {date} for {projects} project context(s)",
+  "execProfiles.table.aria": "Execution profiles",
+  "execProfiles.new.defaultName": "Balanced",
+  "execProfiles.new.defaultDescription": "Policy-only execution profile",
+  "execProfiles.badge.executable": "EXECUTABLE",
+  "execProfiles.badge.draft": "DRAFT",
+  "skills.license.reviewed": "REVIEWED",
+  "skills.license.unreviewed": "UNREVIEWED",
+  "request.funding.providerEvidenceVerified": "VERIFIED",
+  "request.funding.guardSatisfiedShort": "Satisfied",
+  "settings.funding.loading": "Loading provider funding status…",
+  "settings.funding.error":
+    "Provider funding status could not be read from Core.",
+  "settings.funding.configured": "Configured",
+  "settings.funding.enabled": "Enabled",
+  "request.subscription.statementConfig":
+    "I confirm {provider} Extra Usage is disabled for this Factory provider configuration.",
+  "request.subscription.statementRoute":
+    "I confirm {provider} Extra Usage is disabled for this Factory subscription route.",
+  "request.subscription.loading": "Reading Extra Usage declaration…",
+  "request.subscription.error":
+    "Extra Usage status could not be read from Core. Retry before assuming it is undeclared.",
+  "projectFiles.markdown.linkUnavailable":
+    "Only absolute http(s) links are rendered; relative and script URLs are not followed.",
+  "director.plan.graphInvalid":
+    "Core returned a WorkGraph that does not match the expected schema. No work unit is invented.",
+  "director.planning.artifactInvalid":
+    "A planning artifact could not be parsed or does not match its expected schema.",
+  "deliveryPolicy.validation.timeout":
+    "Post-merge timeout must be a whole number between 1 and 1800 seconds.",
+  "deliveryPolicy.validation.postMergeRequired":
+    "Post-merge check id is required and cannot be empty.",
+  "deliveryPolicy.validation.expiresAt":
+    "Expiry must be an ISO-8601 timestamp with timezone, for example 2026-12-31T23:59:59Z.",
+  "deliveryPolicy.mergeMethodFixed":
+    "Squash (derived from the current policy contract)",
+  "pair.sessionPending":
+    "The device is approved, but the new browser session is not visible yet. Return to Office and retry.",
+  "settings.funding.unavailable":
+    "Provider funding status is unavailable from this Core build.",
 } as const;
 
 export type MessageKey = keyof typeof en;

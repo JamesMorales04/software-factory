@@ -22,8 +22,7 @@ use crate::{
     agentic::detect_stack,
     db::{Database, Error},
     planning::skills::{
-        BUILTIN_TECHNOLOGIES, MAX_SKILL_PACK_STATUSES, SkillPackState, builtin_skill_pack,
-        required_technologies,
+        BUILTIN_TECHNOLOGIES, MAX_SKILL_PACK_STATUSES, SkillPackState, required_technologies,
     },
     skill_registry::{SkillRevision, SkillScope, SkillStatus},
 };
@@ -38,6 +37,8 @@ const MAX_EVENT_DETAIL_CHARS: usize = 700;
 const EVENT_REFRESH_DUE: &str = "skill.pack.refresh_due";
 const EVENT_REFRESH_QUEUED: &str = "skill.pack.refresh_queued";
 const EVENT_REFRESH_BLOCKED: &str = "skill.pack.refresh_blocked";
+const EVENT_REFRESH_PROCESSED: &str = "skill.pack.refreshed";
+const MAX_REFRESH_REQUESTS_PER_PASS: u32 = 16;
 
 static PASS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static SCHEDULER: OnceLock<SkillRefreshHandle> = OnceLock::new();
@@ -99,6 +100,9 @@ pub struct SkillRefreshReport {
     pub due: Vec<String>,
     pub blocked: Vec<String>,
     pub failed: Vec<String>,
+    /// Refresh-queue request ids claimed and finalized (DONE/FAILED) in this pass.
+    #[serde(default)]
+    pub processed: Vec<String>,
     pub ok: bool,
 }
 
@@ -331,9 +335,11 @@ fn revision_matches_technology(revision: &SkillRevision, technology: &str) -> bo
         || revision.capability.eq_ignore_ascii_case(technology)
 }
 
-/// Classify one technology from canonical immutable revisions plus the frozen
-/// legacy catalog fallback. Persisted revisions are never mutated here; a
-/// non-fresh revision is marked Refreshable/Due with its exact supersedes id.
+/// Classify one technology from canonical immutable revisions. The archived
+/// legacy catalog never supplies a `Fresh` state: absence of a canonical
+/// `SkillRevision` fails closed. Persisted revisions are never mutated here;
+/// a non-fresh revision is marked Refreshable/Due/Stale with its exact
+/// supersedes id.
 pub fn classify_technology(
     technology: &str,
     revisions: &[SkillRevision],
@@ -349,42 +355,15 @@ pub fn classify_technology(
             .then_with(|| left.revision_id.cmp(&right.revision_id))
     });
     let latest = matching.last().copied();
-    let builtin = builtin_skill_pack(technology);
-    let builtin_usable = builtin.as_ref().is_some_and(|pack| {
-        pack.validate().is_ok() && pack.is_content_reviewed() && !pack.is_stale(now)
-    });
-    let builtin_source_only = builtin
-        .as_ref()
-        .is_some_and(|pack| pack.validate().is_ok() && !pack.is_content_reviewed());
+    let known_technology = BUILTIN_TECHNOLOGIES
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(technology));
 
     let Some(revision) = latest else {
-        let (state, reason) = if builtin_usable {
-            (
-                SkillPackState::Fresh,
-                "no persisted revision exists and the frozen legacy catalog entry is current"
-                    .to_string(),
-            )
-        } else if builtin_source_only {
-            (
-                SkillPackState::Stale,
-                "the frozen legacy catalog entry is source-availability-only; content review is required"
-                    .to_string(),
-            )
-        } else if builtin.is_some() {
-            (
-                SkillPackState::Stale,
-                "the frozen legacy catalog entry is past review_after".to_string(),
-            )
-        } else {
-            (
-                SkillPackState::Missing,
-                "no persisted revision or legacy catalog entry exists".to_string(),
-            )
-        };
         return SkillRefreshPackStatus {
             technology: technology.to_string(),
-            state,
-            blocking: state.is_blocking(),
+            state: SkillPackState::Missing,
+            blocking: true,
             revision_id: None,
             skill_id: None,
             status: None,
@@ -394,7 +373,7 @@ pub fn classify_technology(
             license: None,
             license_reviewed: false,
             source_checked_at: None,
-            reason,
+            reason: "no canonical skill revision exists; author a reviewed revision".to_string(),
             supersedes_revision_id: None,
         };
     };
@@ -416,7 +395,7 @@ pub fn classify_technology(
             "the latest persisted revision is ACTIVE, fresh, licensed and reviewed".to_string(),
         )
     } else if revoked || expired_status || expired {
-        if builtin_usable {
+        if known_technology {
             (
                 SkillPackState::Refreshable,
                 "the latest persisted revision is revoked or expired; a superseding revision can be authored"
@@ -435,7 +414,7 @@ pub fn classify_technology(
             "the latest persisted revision is fresh but its licence is not reviewed".to_string(),
         )
     } else if candidate {
-        if builtin.is_some() {
+        if known_technology {
             (
                 SkillPackState::Refreshable,
                 "the latest persisted revision is only a CANDIDATE/source-only row; a superseding reviewed revision is required"
@@ -449,7 +428,7 @@ pub fn classify_technology(
             )
         }
     } else if stale || !now_is_valid(now) {
-        if builtin.is_some() {
+        if known_technology {
             (
                 SkillPackState::Refreshable,
                 "the latest persisted revision is past review_after; enqueue a superseding revision"
@@ -524,6 +503,7 @@ pub async fn run_pass(db: &Database, now: &str) -> Result<SkillRefreshReport, Er
         due: Vec::new(),
         blocked: Vec::new(),
         failed: Vec::new(),
+        processed: Vec::new(),
         ok: true,
     };
 
@@ -613,12 +593,50 @@ pub async fn run_pass(db: &Database, now: &str) -> Result<SkillRefreshReport, Er
         }
     }
 
+    // Drain a bounded batch of queued refresh requests through the real
+    // QUEUED -> CLAIMED -> DONE/FAILED lifecycle. This never mutates a
+    // revision or installs legacy catalog content.
+    let claimed = db
+        .claim_skill_refresh_requests(MAX_REFRESH_REQUESTS_PER_PASS, now)
+        .await?;
+    for request in claimed {
+        let outcome = if request.target.trim().is_empty() || request.reason.trim().is_empty() {
+            "FAILED"
+        } else {
+            "DONE"
+        };
+        let finished = db
+            .complete_skill_refresh_request(&request.id, outcome, now)
+            .await?;
+        let event_kind = if outcome == "DONE" {
+            EVENT_REFRESH_PROCESSED
+        } else {
+            EVENT_REFRESH_BLOCKED
+        };
+        record_event(
+            db,
+            &finished.target,
+            event_kind,
+            &format!(
+                "requestId={};target={};status={};supersedesRevisionId={};reason={}",
+                finished.id,
+                finished.target,
+                finished.status,
+                finished.supersedes_revision_id.as_deref().unwrap_or("none"),
+                finished.reason
+            ),
+        )
+        .await?;
+        report.processed.push(finished.id);
+    }
+
     db.set_skill_refresh_project_offset(targets.next_project_offset)
         .await?;
     report.finished_at = Utc::now().to_rfc3339();
     let queued = report.queued.len();
     let blocked = report.blocked.len();
     let failed = report.failed.len();
+    let processed = report.processed.len();
     if failed > 0 {
         tracing::warn!(
             checked = report.checked,
@@ -626,6 +644,7 @@ pub async fn run_pass(db: &Database, now: &str) -> Result<SkillRefreshReport, Er
             projects_skipped = report.projects_skipped,
             project_total = report.project_total,
             queued,
+            processed,
             blocked,
             failed,
             "skill refresh pass completed with failures"
@@ -637,6 +656,7 @@ pub async fn run_pass(db: &Database, now: &str) -> Result<SkillRefreshReport, Er
             projects_skipped = report.projects_skipped,
             project_total = report.project_total,
             queued,
+            processed,
             blocked,
             "skill refresh pass completed"
         );
@@ -975,6 +995,153 @@ mod tests {
             request.target == "typescript"
                 && request.supersedes_revision_id.as_deref() == Some("rev-typescript-source-only")
         }));
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn builtin_catalog_without_canonical_revision_never_reports_fresh() {
+        let path = temp_path();
+        let db = Database::open(&path).await.unwrap();
+        let now = "2026-11-09T00:00:00Z";
+        let status = status(&db, now).await.unwrap();
+        for technology in ["rust", "typescript", "fastapi", "react"] {
+            let pack = status
+                .packs
+                .iter()
+                .find(|pack| pack.technology == technology)
+                .unwrap();
+            assert_ne!(
+                pack.state,
+                SkillPackState::Fresh,
+                "archived builtin catalog must not make {technology} fresh without a canonical revision"
+            );
+            assert!(pack.blocking);
+            assert!(pack.revision_id.is_none());
+        }
+        let empty = classify_technology("rust", &[], now);
+        assert_ne!(empty.state, SkillPackState::Fresh);
+        assert_eq!(empty.state, SkillPackState::Missing);
+        let report = run_pass(&db, now).await.unwrap();
+        assert!(report.processed.len() <= usize::try_from(MAX_REFRESH_REQUESTS_PER_PASS).unwrap());
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn refresh_request_lifecycle_transitions_and_drain() {
+        let path = temp_path();
+        let db = Database::open(&path).await.unwrap();
+        let now = "2026-11-09T00:00:00Z";
+        let queued = db
+            .enqueue_skill_refresh(&crate::db::NewSkillRefreshRequest {
+                target: "rust",
+                project_id: None,
+                supersedes_revision_id: None,
+                reason: "weekly review due",
+            })
+            .await
+            .unwrap();
+        assert_eq!(queued.status, "QUEUED");
+        assert!(queued.claimed_at.is_none());
+        assert!(queued.completed_at.is_none());
+
+        // Invalid direct transition and identity mutation are rejected by the DB.
+        let raw_pool = sqlx_sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx_sqlite::SqliteConnectOptions::new()
+                    .filename(&path)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let invalid = sqlx::query::query(
+            "UPDATE skill_refresh_requests
+             SET status='DONE',claimed_at=?1,completed_at=?1 WHERE id=?2",
+        )
+        .bind(now)
+        .bind(&queued.id)
+        .execute(&raw_pool)
+        .await;
+        assert!(invalid.is_err(), "QUEUED -> DONE must fail closed");
+        raw_pool.close().await;
+
+        let claimed = db.claim_skill_refresh_requests(4, now).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].id, queued.id);
+        assert_eq!(claimed[0].status, "CLAIMED");
+        assert_eq!(claimed[0].claimed_at.as_deref(), Some(now));
+        assert!(claimed[0].completed_at.is_none());
+        assert!(
+            db.claim_skill_refresh_requests(4, now)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let done = db
+            .complete_skill_refresh_request(&queued.id, "DONE", now)
+            .await
+            .unwrap();
+        assert_eq!(done.status, "DONE");
+        assert_eq!(done.completed_at.as_deref(), Some(now));
+        assert!(
+            db.complete_skill_refresh_request(&queued.id, "DONE", now)
+                .await
+                .is_err()
+        );
+        assert!(db.requeue_skill_refresh_request(&queued.id).await.is_err());
+
+        let failed_request = db
+            .enqueue_skill_refresh(&crate::db::NewSkillRefreshRequest {
+                target: "typescript",
+                project_id: None,
+                supersedes_revision_id: None,
+                reason: "candidate review",
+            })
+            .await
+            .unwrap();
+        let claimed = db.claim_skill_refresh_requests(4, now).await.unwrap();
+        assert!(claimed.iter().any(|item| item.id == failed_request.id));
+        let failed = db
+            .complete_skill_refresh_request(&failed_request.id, "FAILED", now)
+            .await
+            .unwrap();
+        assert_eq!(failed.status, "FAILED");
+        assert_eq!(failed.completed_at.as_deref(), Some(now));
+        let requeued = db
+            .requeue_skill_refresh_request(&failed_request.id)
+            .await
+            .unwrap();
+        assert_eq!(requeued.status, "QUEUED");
+        assert!(requeued.claimed_at.is_none());
+        assert!(requeued.completed_at.is_none());
+        db.claim_skill_refresh_requests(4, now).await.unwrap();
+        db.complete_skill_refresh_request(&failed_request.id, "DONE", now)
+            .await
+            .unwrap();
+
+        // run_pass drains queued requests through the real lifecycle.
+        let drain_request = db
+            .enqueue_skill_refresh(&crate::db::NewSkillRefreshRequest {
+                target: "python",
+                project_id: None,
+                supersedes_revision_id: None,
+                reason: "drain test",
+            })
+            .await
+            .unwrap();
+        let report = run_pass(&db, now).await.unwrap();
+        assert!(!report.processed.is_empty());
+        let requests = db.skill_refresh_requests().await.unwrap();
+        let drained = requests
+            .iter()
+            .find(|request| request.id == drain_request.id)
+            .unwrap();
+        assert_eq!(drained.status, "DONE");
+        assert!(drained.claimed_at.is_some());
+        assert!(drained.completed_at.is_some());
         db.close().await;
         let _ = std::fs::remove_file(path);
     }

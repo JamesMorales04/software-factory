@@ -2467,6 +2467,10 @@ pub fn review_handoff(
 /// `COMBINED` records `independent=false` and is rejected whenever Core's
 /// deterministic floor requires `INDEPENDENT`. Independent mode requires one
 /// receipt per required specialization with a distinct session and principal.
+/// The persisted Quality Gate first selects at most one current verdict per
+/// specialization (active session, then newest verdict) before calling this
+/// strict aggregator, so historical duplicate specialization rows cannot mix
+/// into a single Gate decision.
 pub fn validate_review_gate_receipts(
     floor: &crate::execution_profile::ReviewPolicy,
     required: &ReviewerPlan,

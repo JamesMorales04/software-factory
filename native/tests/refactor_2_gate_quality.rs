@@ -899,9 +899,12 @@ fn intake_and_planning_actions_compose_frozen_bundles_without_free_prompt_constr
 
 #[test]
 fn r2_1_removes_semantic_toggle_legacy_route_and_gate_uses_canonical_validation() {
-    let runtime_settings = read_repo_file("native/src/db/runtime_settings.rs");
-    assert!(!runtime_settings.contains("semantic_review_enabled"));
-    assert!(!runtime_settings.contains("semanticReviewEnabled"));
+    assert!(
+        !repo_root()
+            .join("native/src/db/runtime_settings.rs")
+            .exists(),
+        "the retired runtime-settings module must not exist"
+    );
 
     let core = read_repo_file("native/src/bin/core.rs");
     assert!(!core.contains("semantic_review_enabled"));
@@ -956,10 +959,9 @@ fn r2_2_lead_model_core_and_planning_prompts_have_no_free_role_prompts() {
     assert!(!core.contains("system_prompt = format!"));
     assert!(!core.contains("system_prompt: format!"));
     assert!(!core.contains("prompt: format!"));
-    for builder in ["fn stack_selection_system_prompt"] {
-        assert!(
-            !core.contains(builder),
-            "free role prompt builder survives: {builder}"
-        );
-    }
+    let builder = "fn stack_selection_system_prompt";
+    assert!(
+        !core.contains(builder),
+        "free role prompt builder survives: {builder}"
+    );
 }

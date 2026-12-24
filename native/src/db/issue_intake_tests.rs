@@ -318,6 +318,15 @@ async fn policy_is_default_off_explicit_and_never_autonomous_from_profile() {
     assert!(policy.enabled);
     assert_eq!(policy.max_risk_class, "R0");
     assert_eq!(policy.connection_revision, 1);
+    let v1_legacy: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as::query_as(
+        "SELECT max_attempts,max_sessions,max_turns,max_wall_clock_secs
+             FROM issue_intake_policy_revisions WHERE id=?1",
+    )
+    .bind(&policy.id)
+    .fetch_one(&fixture.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(v1_legacy, (Some(2), Some(3), Some(4), Some(900)));
     let grants: (i64,) = sqlx::query_as::query_as(
         "SELECT COUNT(*) FROM execution_policy_grants WHERE project_id='project'",
     )
@@ -729,11 +738,20 @@ async fn v2_policy_write_omits_obsolete_campaign_inputs() {
         .unwrap()
         .policy;
     assert_eq!(policy.schema_version, 2);
-    // Frozen 0033 storage placeholders; never Campaign authority.
-    assert_eq!(policy.max_attempts, 1);
-    assert_eq!(policy.max_sessions, 1);
-    assert_eq!(policy.max_turns, 1);
-    assert_eq!(policy.max_wall_clock_secs, 1);
+    // V2 rows keep the obsolete campaign columns NULL instead of placeholders.
+    assert_eq!(policy.max_attempts, 0);
+    assert_eq!(policy.max_sessions, 0);
+    assert_eq!(policy.max_turns, 0);
+    assert_eq!(policy.max_wall_clock_secs, 0);
+    let stored: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as::query_as(
+        "SELECT max_attempts,max_sessions,max_turns,max_wall_clock_secs
+             FROM issue_intake_policy_revisions WHERE id=?1",
+    )
+    .bind(&policy.id)
+    .fetch_one(&fixture.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (None, None, None, None));
 
     let mut issue = issue(5, 55, 7, "MEMBER");
     issue.body = "Implement the bounded change.".into();

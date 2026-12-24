@@ -1,6 +1,6 @@
 # Agent execution cutover contract
 
-**Status:** Normative target — 2026-12-23.
+**Status:** Implemented normative contract — accepted 2026-12-23; implementation in `rework/agent-execution-cutover` verified deterministically where recorded in the cutover/Refactor 2 verification reports. Real Compose/Podman, browser/Playwright and independent acceptance remain `NOT_TESTED`/`BLOCKED`.
 **Owner:** Core.
 **Decision record:** [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md).
 
@@ -201,8 +201,9 @@ below the floor; otherwise Core rejects with `REVIEW_PLAN_INCOMPLETE` or
 adds a missing specialization.
 
 `COMBINED`: one session/principal/model, base prompt bundle plus the required
-specialization skills, one combined receipt; the Gate records
-`independent=false` and rejects it when the floor requires independence.
+specialization skills, one combined receipt echoing `reviewerMode: "COMBINED"`;
+Core/Gate derives independence from mode and identities (no `independent` receipt
+field) and rejects combined review when the floor requires independence.
 
 `INDEPENDENT`: one session/principal/receipt per required specialization,
 sharing provider/model is allowed; optional route overrides apply. Receipts echo
@@ -261,11 +262,26 @@ Commands execute only when they match frozen ActionSpec checks/allowlist.
 - **0124**: immutable skill revision model, supersession, uses bound to
   revision, sources/license/freshness, gaps and policy revisions; migrate
   `agentic_skills` and planning `skill_packs` rows into initial revisions and
-  record their provenance.
+  record their provenance; drop the retired legacy skill tables.
+- **0125**: add reviewer specialization override `thinking` with the canonical
+  `DEFAULT`/`LOW`/`MEDIUM`/`HIGH` check.
+- **0126**: retire the semantic-review toggle, remap historical semantic-review
+  ledger rows to canonical roles without dropping evidence, rebuild
+  reservations with the current columns/triggers and link canonical role
+  verdicts to Gate decisions (`gate_decision_role_verdicts`).
+- **0127**: skill registry integrity (event actor/transition guards, use
+  request/project/dedupe binding, one pin per skill/session, gap dedupe keys
+  and the `QUEUED`/`CLAIMED`/`DONE`/`FAILED` refresh lifecycle) without new
+  tables.
+- **0128**: DB/planning integrity fixes over 0123/0126 and removal of the
+  orphan `factory_settings` table.
 
-Upgrade tests start from the pre-cutover schema (0122-equivalent fixture/fresh
-migration path in the available tree), assert no legacy role survives and that
-existing configuration migrates losslessly into canonical rows.
+Upgrade tests start from the last pre-cutover schema available in the tree
+(baseline `0114_quality_oracle_enforcement.sql`; migrations 0115–0122 are not
+present) as the 0122-equivalent fixture, or execute the fresh migration path.
+They assert no legacy role survives and that existing configuration migrates
+losslessly into canonical rows; deterministic fresh/upgrade tests cover
+0123/0124/0125 plus the integrity follow-ups.
 
 ## 8. Execution cutover
 

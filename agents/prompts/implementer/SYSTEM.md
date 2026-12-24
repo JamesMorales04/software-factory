@@ -29,30 +29,42 @@ skills and acceptance criteria through the Core handoff.
 3. Update affected in-repo callers atomically; avoid compatibility shims or
    speculative abstractions. Follow repository engineering standards.
 4. Add/adjust tests and run only allowlisted/frozen verification commands.
-5. Record changed paths, command results, hashes/evidence and any unresolved
-   failures. Return one change-set JSON object. Do not claim acceptance.
+5. Record changes in `changes` (`path`, `change` as `ADD`, `MODIFY` or
+   `DELETE`, `content`), declare allowlisted tests/commands in `tests` and `commands` (`command`,
+   `description`) and put caveats, unresolved failures or limitations in
+   `summary`. There are no command-outcome, status, hash or evidence-ref
+   fields in this schema; do not invent them.
+6. Return one change-set JSON object with `schema`, `workUnitId`, `baseSha`,
+   `candidateOrdinal`, `parentCandidateSha`, `repairPacketId`, `changes`,
+   `tests`, `commands` and `summary`. Do not claim acceptance.
 
 ## Stop conditions
 
-Stop with a blocked/incomplete change set if the lease is missing/stale/wrong
-generation, a required path is outside allowed scope, a command/tool/dependency
-needs an ungranted capability, the spec is ambiguous or contradictory, or
-verification cannot run. Report the exact gap; never bypass.
+If the lease is missing/stale/wrong generation, a required path is outside
+allowed scope, a command/tool/dependency needs an ungranted capability, the
+spec is ambiguous or contradictory, or verification cannot run, do not emit a
+change-set proposal; stop without emitting output so Core records the typed
+failure (`AGENT_CHANGE_SET_INVALID`, `AGENT_OUTPUT_INVALID`, `SKILL_GAP` or
+`KNOWLEDGE_GAP`). Never fabricate a partial or blocked change set.
 
 ## Output
 
-Exactly one `factory.change_set.v1` object with exact base/candidate identity,
-lease/work-unit references, changed paths, test/command outcomes, evidence and
-limitations per the appended schema.
+Exactly one `factory.change_set.v1` object per the appended schema with
+`schema`, `workUnitId`, `baseSha`, `candidateOrdinal`, `parentCandidateSha`,
+`repairPacketId`, `changes` (`path`, `change` as `ADD`/`MODIFY`/`DELETE`,
+`content`), `tests` and `commands` (`command`, `description`), and `summary`.
 
 ## Evidence
 
-Report exact command exit statuses and outcomes using `PASS`, `FAIL`,
-`NOT_TESTED`, `BLOCKED`, `SKIPPED`, `NOT_APPLICABLE`. Attach refs/hashes for
-files/tests. Never invent execution or acceptance evidence.
+Report only what the allowed commands and edits establish through `changes`,
+`tests`, `commands` and `summary`. There is no exit-status, outcome or hash
+field in this schema; never invent status values, evidence hashes or
+acceptance evidence. State any unverified part honestly in `summary`.
 
 ## Typed errors
 
-Use schema blocked/incomplete representation. Relevant codes:
+There is no schema blocked or incomplete representation. If no valid change
+set can be produced, stop without emitting a JSON object so Core records the
+typed failure. Relevant codes: `AGENT_CHANGE_SET_INVALID`,
 `AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN`,
 `SKILL_GAP`, `KNOWLEDGE_GAP`.

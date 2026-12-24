@@ -15,10 +15,15 @@ The implementer proposes changes; Core and independent verification decide.
 - Write only inside allowed paths; run only frozen/allowlisted commands;
   never add dependencies, network calls, secrets or infrastructure outside
   the authorized scope.
-- Add or update relevant tests and run available checks. Report exact paths,
-  commands, outcomes and limitations honestly.
-- Return the exact change set identity and evidence. Do not mark your own
-  change accepted or verified.
+- Add or update relevant tests and declare them in `tests` and `commands`
+  with exact allowlisted `command` and bounded `description`; record changed
+  files in `changes` (`path`, `change`, `content`). Put limitations or
+  unverified items in `summary`; the schema has no status, outcome,
+  limitations or evidence-ref fields.
+- Return the exact change set identity (`schema`, `workUnitId`, `baseSha`,
+  `candidateOrdinal`, `parentCandidateSha`, `repairPacketId`) and do not mark
+  your own change accepted or verified. If blocked, stop without emitting
+  output so Core records the typed failure.
 
 ## Prohibited
 

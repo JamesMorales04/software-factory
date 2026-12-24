@@ -1,5 +1,14 @@
 # Reporte de estado — SA-8 documentación del cutover de agentes
 
+> **Checkpoint histórico pre-integración (2026-12-23):** este reporte describe
+> el trabajo documental SA-8 antes de integrar los paquetes SA-1..SA-9. Los
+> estados `PENDIENTE`/`NOT_TESTED` de las tablas son de ese checkpoint y quedan
+> superseded por el [reporte de verificación del cutover](agent-execution-cutover-verification-report.md)
+> y el [reporte de Refactor 2](refactor-2-verification-report.md); el cutover y
+> las migraciones `0123`–`0128` están implementados en la rama integrada. La
+> evidencia real Compose/Podman/browser/independiente sigue
+> `NOT_TESTED`/`BLOCKED`.
+
 **Fecha:** 2026-12-23. **Rama:** `rework/sa-8-docs` (`/tmp/opencode/sf-sa8`).
 **Base:** `703dcdd3` (`docs: define agent execution cutover contract and package ownership`).
 **Autoridad del target:** [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md)

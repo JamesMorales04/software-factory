@@ -239,7 +239,7 @@ impl Database {
             environment_constraints,
         )?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(id) = replay(
             &mut transaction,
             idempotency_key,
@@ -548,7 +548,7 @@ impl Database {
         }
         let body_sha256 = sha256_hex(body.as_bytes());
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(id) = replay(
             &mut transaction,
             idempotency_key,
@@ -702,7 +702,7 @@ impl Database {
         validate_execution_policy_input(&input)?;
         let digest = execution_policy_digest(&input);
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(delegation_id) = replay(
             &mut transaction,
             input.idempotency_key,
@@ -1702,7 +1702,7 @@ async fn resolve_intake_profile_in_tx(
         ));
     }
     let content = current.content.clone();
-    let _ = cache;
+    validate_intake_profile_executability_in_tx(connection, cache).await?;
     Ok(ResolvedIntakeProfile {
         profile_id,
         revision_id: current.revision_id,
@@ -1710,6 +1710,28 @@ async fn resolve_intake_profile_in_tx(
         content_hash: content_hash.0,
         content,
     })
+}
+
+/// Re-evaluate the canonical execution routes required by an intake request
+/// against current provider availability and verified capabilities inside the
+/// caller's transaction. A disabled/unverified provider fails closed instead
+/// of accepting a request that cannot execute.
+async fn validate_intake_profile_executability_in_tx(
+    connection: &mut SqliteConnection,
+    cache: &crate::provider_catalog::ProviderModelCache,
+) -> Result<(), Error> {
+    let blockers =
+        super::agent_roles::intake_execution_route_blockers_in_tx(connection, cache).await?;
+    if !blockers.is_empty() {
+        return Err(Error::IntakeConflict {
+            code: crate::intake::IntakeAuthorizationReason::ExecutionProfileNotExecutable.as_str(),
+            message: format!(
+                "the execution profile has no executable canonical route: {}",
+                blockers.join("; ")
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Load and validate one exact immutable profile revision. This is used by
@@ -1757,8 +1779,8 @@ pub(super) async fn load_exact_intake_profile_in_tx(
             message: "stored execution profile content does not match its hash".into(),
         });
     }
+    validate_intake_profile_executability_in_tx(connection, cache).await?;
     let content = decoded;
-    let _ = cache;
     Ok(ResolvedIntakeProfile {
         profile_id: profile_id.into(),
         revision_id: revision_id.into(),
@@ -2123,7 +2145,9 @@ async fn load_intake_approval_context(
     if !matches!(mechanism.0.as_str(), "MODEL" | "FIXTURE") {
         return Err(Error::Invalid("stored lead assessment mechanism"));
     }
-    let _ = (allow_started, cache);
+    if !allow_started {
+        validate_intake_profile_executability_in_tx(connection, cache).await?;
+    }
     let usage = load_delegation_usage(connection, &grant.id).await?;
     let scope =
         validate_execution_scope(&profile, &proposal, &grant, &intake.mode).map_err(|error| {
@@ -4733,6 +4757,62 @@ mod tests {
                 ..
             }
         ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn disabled_provider_fails_intake_profile_executability_closed() {
+        let (path, db, profile, config) = fixture().await;
+        let _policy = create_policy(&db, &profile, &config).await;
+        let settings = db.provider_settings("opencode-go").await.unwrap();
+        db.save_provider_settings(
+            &ProviderSettingsWrite {
+                provider: settings.provider.clone(),
+                kind: settings.kind.clone(),
+                model: settings.model.clone(),
+                base_url: settings.base_url.clone(),
+                auth_mode: settings.auth_mode.clone(),
+                credential_ciphertext: settings.credential_ciphertext.clone(),
+                credential_nonce: settings.credential_nonce.clone(),
+                credential_fingerprint: settings.credential_fingerprint.clone(),
+                enabled: false,
+                is_default: settings.is_default,
+                max_turns: settings.max_turns,
+                max_input_tokens: settings.max_input_tokens,
+                max_output_tokens: settings.max_output_tokens,
+                max_cost_micros: settings.max_cost_micros,
+                input_micros_per_million: settings.input_micros_per_million,
+                output_micros_per_million: settings.output_micros_per_million,
+            },
+            "test-operator",
+        )
+        .await
+        .unwrap();
+        let error = db
+            .create_intake_request(
+                "project",
+                "Implement a bounded intake endpoint.",
+                Some(&profile.id),
+                IntakeMode::ReviewPlan,
+                "disabled-provider-request",
+                "operator-token",
+                &[],
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::IntakeConflict {
+                    code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        let count = db.intake_requests().await.unwrap().len();
+        assert_eq!(count, 0, "no intake row may be committed on a closed route");
+        db.close().await;
         let _ = std::fs::remove_file(path);
     }
 }

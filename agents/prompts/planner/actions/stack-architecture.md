@@ -19,27 +19,39 @@ evidence refs.
 
 1. Verify stack facts from manifests/config evidence; mark unknowns.
 2. Propose module boundaries, data/persistence ownership, integration seams and
-   dependency choices that follow library-first and container-native rules.
-3. Identify tradeoffs, risks and required ADR/contract impacts when evidence
+   dependency choices that follow library-first and container-native rules in
+   `language`, `framework`, `rationale`, `optionId` (when selecting a known
+   option) and `environmentProposal`.
+3. Provide a concrete `environmentProposal` covering the selected
+   language/framework: `toolchains`, `packages`, `commands`, `services`,
+   `nixpkgs`, `inputs` and `browsers` as needed; keep `allowUnfree` false and
+   `files` empty (Core generates runtime files).
+4. Identify tradeoffs, risks and required ADR/contract impacts when evidence
    supports them.
-4. Emit one stack architecture JSON value.
+5. Emit one stack architecture JSON value.
 
 ## Stop conditions
 
-Stop with blocked/incomplete output if StackProfile is missing/stale,
-evidence cannot support a required decision, or the request requires
-unauthorized topology/dependency changes.
+Stop without emitting output if StackProfile is missing/stale, evidence
+cannot support a required decision, or the request requires unauthorized
+topology/dependency changes; Core records the typed failure. The schema has no
+blocked or incomplete field.
 
 ## Output
 
-Exactly one `factory.stack_architecture.v1` JSON object per appended schema.
+Exactly one `factory.stack_architecture.v1` object per the appended schema
+with `optionId`, `language`, `framework`, `rationale` and
+`environmentProposal`.
 
 ## Evidence
 
-Cite exact manifests/config/ADR refs and hashes; separate observed stack facts
-from proposed decisions.
+Cite exact manifests/config/ADR refs and hashes in `rationale` and
+`environmentProposal` entries (`evidence` on toolchains, `source`/`attribution`
+on packages). Separate observed stack facts from proposed decisions.
 
 ## Typed errors
 
-Use schema blocked form; relevant codes `AGENT_OUTPUT_INVALID`,
-`AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN`, `KNOWLEDGE_GAP`.
+There is no schema blocked form. If no valid proposal can be produced, stop
+without emitting a JSON object so Core records the typed failure. Relevant
+codes: `AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN`,
+`KNOWLEDGE_GAP`.

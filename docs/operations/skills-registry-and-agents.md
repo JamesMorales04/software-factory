@@ -1,15 +1,17 @@
 # Skills Registry, agentes y procesos reviewer — guía de operador
 
-**Estado:** implementación del cutover — 2026-12-23. La evidencia de código y
-tests deterministas está en el reporte de verificación; la evidencia real de
-Compose/Podman, navegador y acceptance independiente permanece
-`NOT_TESTED`/`BLOCKED` y este documento no afirma despliegue ni aceptación.
+**Estado:** implementación del cutover — 2026-12-24. La evidencia de código y
+tests deterministas está en el [reporte de cutover](../implementation/agent-execution-cutover-verification-report.md)
+y el [reporte de Refactor 2](../implementation/refactor-2-verification-report.md);
+la evidencia real de Compose/Podman, navegador y acceptance independiente
+permanece `NOT_TESTED`/`BLOCKED` y este documento no afirma despliegue ni
+aceptación.
 
 Autoridades: [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutover.md),
 [cutover contract](../contracts/agent-execution-cutover.md),
 [prompts, skills y outputs](../contracts/agent-prompts-skills-outputs.md),
 [agent roles](../contracts/agent-roles.md) y
-[migración 0123/0124](../implementation/agent-execution-cutover-migration.md).
+[migración 0123–0128](../implementation/agent-execution-cutover-migration.md).
 
 ## 1. Configuración de agentes (`agents.routes`)
 
@@ -32,20 +34,28 @@ Autoridades: [ADR-0051](../architecture/decisions/ADR-0051-agent-execution-cutov
 
 ## 2. Skills UI y Skill Registry
 
-Rutas y superficies target (detalle en el contrato de prompts/skills/outputs):
+Superficie implementada y acciones reales (Core + Office):
 
-- Listado/inspección de revisiones: `skillId`, `revisionId`, `status`, `scope`,
-  fuentes, provenance, licencia, compatibilidad, `reviewAfter`, usos y estado de
-  revisión semanal.
-- Gaps visibles y separados: **KnowledgeGap** (falta conocimiento externo
-  autorizado para investigar) y **SkillGap** (no hay revisión `ACTIVE`
-  compatible/fresca/licenciada/no revocada/en scope). Una dependencia pineada en
-  lockfile no elimina el SkillGap.
-- Acciones del operador: revisar/revocar con razón, promover `RUN`→`PROJECT`
-  solo tras dos usos exitosos verificados, y `PROJECT`→`GLOBAL` solo con
-  aprobación del Owner. Un refresh crea una nueva revisión con
-  `supersedesRevisionId`; las revisiones previas y los pins de sesiones activas
-  no se tocan.
+| Operación | Endpoint Core | UI Office |
+|---|---|---|
+| Listar/inspeccionar revisiones (`skillId`, `revisionId`, `status`, `scope`, fuentes, provenance, licencia, compatibilidad, `reviewAfter`, usos, stale/expired) y gaps separados | `GET /agentic/skills` (opcional `?project_id=`) devuelve `revisions`, `skillGaps`, `knowledgeGaps`, `refreshRequests` | vista `Skills` y `KnowledgePanel`; muestra `SkillGap` y `KnowledgeGap` separados |
+| Revisar licencia y marcar revisión periódica | `POST /agentic/skills/{id}/license` y `POST /agentic/skills/{id}/review` | vista `Skills` (`reviewLicense`/`review`) |
+| Promover `RUN`→`PROJECT` solo tras dos usos exitosos verificados, y `PROJECT`→`GLOBAL` solo con aprobación explícita del Owner | `POST /agentic/skills/{id}/promote` (`scope`, `owner_approved`, `confirm`; GLOBAL sin aprobación devuelve `OWNER_DECISION_REQUIRED`) | vista `Skills` con confirmación de Owner para `GLOBAL` |
+| Revocar con razón | `POST /agentic/skills/{id}/revoke` | vista `Skills` |
+| Registrar uso verificado de una revisión exacta | `POST /agentic/skills/{id}/uses` | `KnowledgePanel` registra usos; no hay botón de uso libre en `Skills` |
+| Adoptar/pinnear una revisión en una request | `POST /agentic/requests/{id}/skills/{skill_id}/adopt` | endpoint Core; sin botón dedicado en `Skills` |
+| Estado/ejecución del refresco y cola `QUEUED`/`CLAIMED`/`DONE`/`FAILED` | `GET/POST /agentic/skills/refresh` | **PENDIENTE**: el botón de refresh se retira de Office; el endpoint encola solicitudes con `supersedesRevisionId` y drena su ciclo, pero no crea una revisión sucesora concreta |
+
+Las revisiones son inmutables y append-only; un refresh debe crear una nueva
+revisión con `supersedesRevisionId` sin tocar revisiones previas ni pins de
+sesiones activas. **Refresh/supersession de autoría de una nueva revisión
+queda explícitamente `PENDIENTE`**: no hay endpoint ni UI que cree la revisión
+sucesora y el botón de refresh se retira en Office para no presentar una
+acción decorativa. Los gaps visibles distinguen **KnowledgeGap** (falta
+conocimiento externo autorizado para investigar) y **SkillGap** (no hay
+revisión `ACTIVE` compatible/fresca/licenciada/no revocada/en scope). Una
+dependencia pineada en lockfile no elimina el SkillGap.
+
 - Las propuestas del Librarian (`factory.skill_proposal.v1`) pasan por
   validación de Core/TrustGate; la UI muestra el rechazo tipado
   (`SKILL_PROPOSAL_INVALID`, `SKILL_SOURCE_MISMATCH`, `SKILL_LICENSE_DENIED`)
@@ -55,10 +65,12 @@ Rutas y superficies target (detalle en el contrato de prompts/skills/outputs):
   máximo una proyección de solo lectura; los comandos solo corren si coinciden
   con checks/allowlist congelados del ActionSpec.
 
-Estado real: los endpoints y la vista `Skills` previos al cutover existen en el
-árbol, pero la integración con revisiones inmutables/0124, la UI final de
-revisiones/gaps y la regeneración de tipos/fixtures de Office están
-`PENDIENTE` (SA-4/SA-7). No se claim aceptación de navegador.
+Estado real: las revisiones inmutables, gaps, usos, pins, promoción/revocación
+y migraciones `0124`/`0127` están integradas en Core y la vista `Skills` cubre
+listado/inspección, licencia, revisión, promoción y revocación; la UI final de
+gaps y la regeneración de tipos/fixtures de Office están integradas con tests
+deterministas. La creación de una revisión sucesora por refresh/supersession y
+la aceptación real de navegador/Compose siguen `PENDIENTE`/`NOT_TESTED`.
 
 ## 3. Reviewer: modos, receipts y procesos Compose
 
@@ -67,7 +79,9 @@ revisiones/gaps y la regeneración de tipos/fixtures de Office están
   planes incompletos o modos insuficientes.
 - `COMBINED`: una sesión/principal/modelo, skills de todas las especialidades
   requeridas, un receipt `factory.combined_review_receipt.v1` con
-  `independent=false`; rechazado si el piso exige `INDEPENDENT`.
+  `reviewerMode: "COMBINED"`; Core/Gate deriva la independencia de modo e
+  identidades (no hay campo `independent`) y lo rechaza si el piso exige
+  `INDEPENDENT`.
 - `INDEPENDENT`: una sesión/principal/receipt por especialidad requerida
   (`factory.review_receipt.v1`); compartir provider/model está permitido. El Gate
   rechaza receipts combinados, duplicados o con principal duplicado.
@@ -79,11 +93,15 @@ revisiones/gaps y la regeneración de tipos/fixtures de Office están
   `reviewer` es el único entry point de review y consume bundles congelados
   emitidos por Core; no construye system prompts de rol ni elige
   proveedor/modelo. `/model/calls` no es una API genérica de ejecución de roles.
-- La autenticación Codex/ChatGPT, el aislamiento read-only de credenciales y la
-  ubicación de `/codex-home` descritos en
-  [codex-review-auth](codex-review-auth.md) aplican al rol único `reviewer`.
+- La autenticación Codex/ChatGPT y el aislamiento read-only de credenciales
+  descritos en [codex-review-auth](codex-review-auth.md) aplican al rol único
+  `reviewer`, pero el flujo Compose `codex-auth`/`codex-status` y el volumen
+  `factory-codex-home` son `NOT_IMPLEMENTED`/protocol-only en este cutover; el
+  binario `factory-reviewer` es el proceso determinista y no implementa
+  `codex-login`/`codex-status`.
 
-Estado real: el contrato de rol único y Compose está implementado en el árbol;
+Estado real: el contrato de rol único, `COMBINED`/`INDEPENDENT`, receipts y
+Gate canónico está implementado en el árbol y verificado de forma determinista;
 la evidencia real de navegador/Compose/Playwright y acceptance independiente
 sigue `NOT_TESTED`/`BLOCKED` hasta el reporte de verificación.
 
@@ -99,9 +117,14 @@ sigue `NOT_TESTED`/`BLOCKED` hasta el reporte de verificación.
   propio ADR/Action y evidencia. Si un test existente bloquea, se escala; no se
   relaja política.
 
-## 5. Verificación operativa pendiente
+## 5. Verificación y pendientes reales
 
-La verificación de Compose/reviewer, migraciones 0123/0124, UI de Skills y
-journeys de navegador es `PENDIENTE`/`NOT_TESTED` hasta que SA-3..SA-7 y SA-9
-ejecuten y registren sus comandos. Ver el
-[reporte de estado del cutover documental](../implementation/agent-execution-cutover-docs-report.md).
+Las migraciones `0123`–`0128` (incluidas `0124`/`0127` del Skill Registry y
+`0128` de integridad DB/planning), los endpoints/Core y la UI de Skills están
+integrados en la rama con tests deterministas. Siguen `PENDIENTE`/`NOT_TESTED`:
+la creación de una revisión sucesora por refresh/supersession (el botón de
+refresh se retira de Office), la verificación real Compose/Podman del
+reviewer/stack, los journeys de navegador con Chromium real y la aceptación
+independiente. Ver el
+[reporte de verificación del cutover](../implementation/agent-execution-cutover-verification-report.md)
+y el [reporte de Refactor 2](../implementation/refactor-2-verification-report.md).

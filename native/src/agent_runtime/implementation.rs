@@ -162,23 +162,26 @@ pub struct ChangeSetModel {
     pub summary: String,
 }
 
-pub fn change_set_schema() -> Value {
-    serde_json::to_value(schema_for!(ChangeSetModel))
-        .expect("generated change-set schema is serializable")
+pub fn change_set_schema() -> Result<Value, ImplementationError> {
+    serde_json::to_value(schema_for!(ChangeSetModel)).map_err(|error| {
+        ImplementationError::ChangeSet(format!("change-set schema encoding failed: {error}"))
+    })
 }
 
-pub fn change_set_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&change_set_schema())
-        .expect("generated change-set schema is serializable");
-    Sha256::digest(bytes)
+pub fn change_set_schema_sha256() -> Result<String, ImplementationError> {
+    let schema = change_set_schema()?;
+    let bytes = serde_json::to_vec(&schema).map_err(|error| {
+        ImplementationError::ChangeSet(format!("change-set schema encoding failed: {error}"))
+    })?;
+    Ok(Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect()
+        .collect())
 }
 
 pub fn decode_change_set(raw: &[u8]) -> Result<ChangeSetModel, String> {
     let value: Value = serde_json::from_slice(raw).map_err(|error| error.to_string())?;
-    let schema = change_set_schema();
+    let schema = change_set_schema().map_err(|error| error.to_string())?;
     let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
     validator
         .validate(&value)
@@ -3203,7 +3206,7 @@ mod tests {
 
     #[test]
     fn change_set_schema_is_closed_and_provider_compatible() {
-        let schema = change_set_schema();
+        let schema = change_set_schema().unwrap();
         crate::model_output::validate_provider_schema(&schema).unwrap();
         let properties = schema["properties"].as_object().unwrap();
         for forbidden in [
@@ -3220,6 +3223,6 @@ mod tests {
             assert!(!properties.contains_key(forbidden), "{forbidden}");
         }
         assert_eq!(CHANGE_SET_SCHEMA, "factory.change_set.v1");
-        assert_eq!(change_set_schema_sha256().len(), 64);
+        assert_eq!(change_set_schema_sha256().unwrap().len(), 64);
     }
 }

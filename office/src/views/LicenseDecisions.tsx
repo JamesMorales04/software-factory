@@ -11,17 +11,13 @@ import {
 } from "../components/ui/Surface";
 import {
   type AgenticOwnerDecision,
-  CoreApiError,
   coreApi,
   type IntakeRequestSummary,
   type LicenseDecisionRecord,
   type Project,
 } from "../coreApi";
 import { useI18n } from "../i18n";
-
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
-}
+import { errorText } from "../lib/errors";
 
 function decisionTone(decision: string): BadgeTone {
   if (decision === "ACCEPT") return "success";

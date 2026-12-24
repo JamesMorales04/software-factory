@@ -2891,7 +2891,9 @@ fn api_error(error: Error) -> Response {
             factory_native::execution_policy::SubscriptionFundingRefusal::InvalidEvidence,
         ) => StatusCode::FORBIDDEN,
         Error::SubscriptionFunding(_) => StatusCode::SERVICE_UNAVAILABLE,
-        Error::PortableConfig(_) | Error::QualityReceipt { .. } => StatusCode::BAD_REQUEST,
+        Error::PortableConfig(_) | Error::QualityReceipt { .. } | Error::SkillRegistry(_) => {
+            StatusCode::BAD_REQUEST
+        }
         Error::Sqlx(_) | Error::Migrate(_) | Error::File(_) => StatusCode::INTERNAL_SERVER_ERROR,
         Error::AgentRole(ref error) => match error {
             factory_native::agent_roles::AgentRoleError::UnknownRole(_) => StatusCode::NOT_FOUND,
@@ -2943,6 +2945,13 @@ fn api_error(error: Error) -> Response {
         return (status, Json(json!({"error": message, "code": code}))).into_response();
     }
     if let Error::AgentRole(error) = &error {
+        return (
+            status,
+            Json(json!({"error": error.to_string(), "code": error.code()})),
+        )
+            .into_response();
+    }
+    if let Error::SkillRegistry(error) = &error {
         return (
             status,
             Json(json!({"error": error.to_string(), "code": error.code()})),
@@ -14678,7 +14687,7 @@ fn compose_core_action_bundle(
     action: &str,
     context: serde_json::Value,
     error_code: &'static str,
-) -> Result<factory_native::agent_assets::PromptBundle, Response> {
+) -> Result<factory_native::agent_assets::PromptBundle, Box<Response>> {
     factory_native::lead_model::compose_action_bundle(role, action, context).map_err(|error| {
         let message = error.to_string();
         let code = if message.contains("AGENT_BUNDLE_FROZEN") {
@@ -14686,11 +14695,13 @@ fn compose_core_action_bundle(
         } else {
             error_code
         };
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": bounded_agentic_model_error(&message), "code": code})),
+        Box::new(
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": bounded_agentic_model_error(&message), "code": code})),
+            )
+                .into_response(),
         )
-            .into_response()
     })
 }
 
@@ -16919,32 +16930,33 @@ async fn compile_skill_plan(
 ) -> Result<factory_native::planning::SkillPlan, PlanningCompileFailure> {
     // Legacy planning skill packs were migrated by 0124 into immutable
     // `skill_revisions`. Domain skills are authored only through the Librarian
-    // `skill-author` flow; this deterministic planning artifact uses only the
-    // frozen builtin catalog and never persists a builtin pack as a revision.
-    let _revisions = app
+    // `skill-author` flow; planning reads only canonical revisions and never
+    // persists a builtin pack as a revision.
+    let revisions = app
         .db
         .skill_revisions(Some(&record.project_id))
         .await
         .map_err(PlanningCompileFailure::Internal)?;
     let now = chrono::Utc::now().to_rfc3339();
-    let skill_plan = match factory_native::planning::skills::build_skill_plan(stack, &[], &now) {
-        Ok(plan) => plan,
-        Err(error) => {
-            let _ = app
-                .db
-                .record_event_once(
-                    &format!("request:{}", record.id),
-                    "skill.pack.refresh_blocked",
-                    &format!("planning blocked: {error}"),
-                )
-                .await;
-            return Err(PlanningCompileFailure::Conflict(PlanningCompileConflict {
-                code: "SKILL_PACK_REQUIRED",
-                message: error.to_string(),
-                options: None,
-            }));
-        }
-    };
+    let skill_plan =
+        match factory_native::planning::skills::build_skill_plan(stack, &revisions, &now) {
+            Ok(plan) => plan,
+            Err(error) => {
+                let _ = app
+                    .db
+                    .record_event_once(
+                        &format!("request:{}", record.id),
+                        "skill.pack.refresh_blocked",
+                        &format!("planning blocked: {error}"),
+                    )
+                    .await;
+                return Err(PlanningCompileFailure::Conflict(PlanningCompileConflict {
+                    code: "SKILL_PACK_REQUIRED",
+                    message: error.to_string(),
+                    options: None,
+                }));
+            }
+        };
     Ok(skill_plan)
 }
 
@@ -17508,22 +17520,22 @@ const AGENTIC_PLAN_MAX_ATTEMPTS: usize = 3;
 
 #[derive(Debug)]
 enum PlannerWorkGraphFailure {
-    OutputInvalid(String),
-    GraphInvalid(String),
-    ReviewPlanInvalid { code: &'static str, detail: String },
+    Output(String),
+    Graph(String),
+    ReviewPlan { code: &'static str, detail: String },
 }
 
 impl PlannerWorkGraphFailure {
     fn output_invalid(error: impl std::fmt::Display) -> Self {
-        Self::OutputInvalid(bounded_agentic_model_error(&error.to_string()))
+        Self::Output(bounded_agentic_model_error(&error.to_string()))
     }
 
     fn graph_invalid(error: impl std::fmt::Display) -> Self {
-        Self::GraphInvalid(bounded_agentic_model_error(&error.to_string()))
+        Self::Graph(bounded_agentic_model_error(&error.to_string()))
     }
 
     fn review_plan_invalid(error: factory_native::planning::ReviewPlanError) -> Self {
-        Self::ReviewPlanInvalid {
+        Self::ReviewPlan {
             code: error.code(),
             detail: bounded_agentic_model_error(&error.to_string()),
         }
@@ -17531,24 +17543,22 @@ impl PlannerWorkGraphFailure {
 
     fn detail(&self) -> &str {
         match self {
-            Self::OutputInvalid(detail)
-            | Self::GraphInvalid(detail)
-            | Self::ReviewPlanInvalid { detail, .. } => detail,
+            Self::Output(detail) | Self::Graph(detail) | Self::ReviewPlan { detail, .. } => detail,
         }
     }
 
     fn code(&self) -> &'static str {
         match self {
-            Self::OutputInvalid(_) => "AGENTIC_PLAN_OUTPUT_INVALID",
-            Self::GraphInvalid(_) => "AGENTIC_PLAN_INVALID",
-            Self::ReviewPlanInvalid { code, .. } => code,
+            Self::Output(_) => "AGENTIC_PLAN_OUTPUT_INVALID",
+            Self::Graph(_) => "AGENTIC_PLAN_INVALID",
+            Self::ReviewPlan { code, .. } => code,
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
-            Self::OutputInvalid(_) => StatusCode::BAD_GATEWAY,
-            Self::GraphInvalid(_) | Self::ReviewPlanInvalid { .. } => StatusCode::BAD_REQUEST,
+            Self::Output(_) => StatusCode::BAD_GATEWAY,
+            Self::Graph(_) | Self::ReviewPlan { .. } => StatusCode::BAD_REQUEST,
         }
     }
 
@@ -17864,7 +17874,7 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
         "AGENT_ASSET_INVALID",
     ) {
         Ok(bundle) => bundle,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let schema_sha256 = bundle.schema_sha256.clone();
     let semantic_triage = context.semantic.as_ref().map(|(_, model)| model);
@@ -20554,7 +20564,7 @@ async fn author_agentic_spec_inner(app: Arc<App>, id: String) -> Response {
         "AGENT_ASSET_INVALID",
     ) {
         Ok(bundle) => bundle,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let schema_sha256 = bundle.schema_sha256.clone();
     let result = match call_agentic_lead_model(
@@ -23063,7 +23073,7 @@ async fn assess_agentic_request(
         match compose_core_action_bundle("triage", "assess", triage_context, "AGENT_ASSET_INVALID")
         {
             Ok(bundle) => bundle,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
     let schema_sha256 = bundle.schema_sha256.clone();
     let principal_id = grant.principal_id.clone();
@@ -26772,7 +26782,10 @@ async fn update_execution_profile(
         Ok(profile) => Json(execution_profile_value(&profile)).into_response(),
         Err(Error::Conflict("execution profile revision is stale")) => (
             StatusCode::CONFLICT,
-            Json(json!({"error":"execution profile revision is stale"})),
+            Json(json!({
+                "error": "execution profile revision is stale",
+                "code": "EXECUTION_PROFILE_STALE"
+            })),
         )
             .into_response(),
         Err(error) => api_error(error),
@@ -27296,13 +27309,13 @@ async fn reset_agent_role(
 
 fn reviewer_specialization_path(
     specialization: &str,
-) -> Result<factory_native::agent_roles::ReviewerSpecialization, Response> {
+) -> Result<factory_native::agent_roles::ReviewerSpecialization, Box<Response>> {
     factory_native::agent_roles::ReviewerSpecialization::parse(specialization).ok_or_else(|| {
-        api_error(Error::AgentRole(
+        Box::new(api_error(Error::AgentRole(
             factory_native::agent_roles::AgentRoleError::Invalid(format!(
                 "unknown reviewer specialization: {specialization}"
             )),
-        ))
+        )))
     })
 }
 
@@ -27318,7 +27331,7 @@ async fn update_reviewer_route_override(
     }
     let specialization = match reviewer_specialization_path(&specialization) {
         Ok(specialization) => specialization,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if let Err(error) = app
         .db
@@ -27357,7 +27370,7 @@ async fn clear_reviewer_route_override(
     }
     let specialization = match reviewer_specialization_path(&specialization) {
         Ok(specialization) => specialization,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let actor = agent_actor(session);
     match app
@@ -33841,6 +33854,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(conflict["error"], "execution profile revision is stale");
+        assert_eq!(conflict["code"], "EXECUTION_PROFILE_STALE");
 
         let (status, second) = send(
             &router,
@@ -44745,9 +44759,15 @@ mod tests {
                 &compiled.stack_profile,
                 &[],
                 &chrono::Utc::now().to_rfc3339(),
-            )
-            .unwrap();
-            assert!(skill_plan.needs.iter().any(|value| value == "rust"));
+            );
+            assert!(
+                matches!(
+                    skill_plan,
+                    Err(factory_native::planning::skills::SkillPlanError::Missing(_)
+                        | factory_native::planning::skills::SkillPlanError::Stale(_))
+                ),
+                "missing canonical revisions must fail closed"
+            );
             let reviewer_plan = factory_native::planning::ReviewerPlan::for_lane(
                 factory_native::planning::PlanningLane::FormalSpec,
                 true,

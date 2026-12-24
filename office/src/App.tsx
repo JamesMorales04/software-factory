@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { Button } from "./components/ui/Button";
@@ -8,6 +14,7 @@ import {
   CoreApiError,
   getAuthSession,
   logoutCurrentDevice,
+  onUnauthorized,
   setupStatus,
 } from "./coreApi";
 import { useI18n } from "./i18n";
@@ -124,18 +131,72 @@ function BootstrapGate({
   );
 }
 
+type BootstrapState =
+  | { status: "loading" }
+  | { status: "error"; cause: unknown }
+  | { status: "ready" };
+
 export function App() {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const authSessionRef = useRef<AuthSession | null>(null);
+  authSessionRef.current = authSession;
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null);
-  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const setupRequiredRef = useRef<boolean | null>(null);
+  setupRequiredRef.current = setupRequired;
+  const [bootstrap, setBootstrap] = useState<BootstrapState>({
+    status: "loading",
+  });
   const [authActionError, setAuthActionError] = useState<string | null>(null);
+  const bootstrapInFlight = useRef(false);
+  const lastUnauthorizedAt = useRef(0);
   const location = useLocation();
 
   const handlePairAuthenticated = useCallback((session: AuthSession) => {
     setSetupRequired(false);
     setAuthSession(session);
   }, []);
+
+  const loadBootstrap = useCallback(
+    async (options: { silent?: boolean; keepAuthenticated?: boolean } = {}) => {
+      if (bootstrapInFlight.current) return;
+      bootstrapInFlight.current = true;
+      if (!options.silent) setBootstrap({ status: "loading" });
+      try {
+        const [status, session] = await Promise.all([
+          setupStatus(),
+          getAuthSession(),
+        ]);
+        setSetupRequired(status.required);
+        setAuthSession(session);
+        setBootstrap({ status: "ready" });
+      } catch (cause) {
+        if (cause instanceof CoreApiError && cause.status === 401) {
+          setSetupRequired(false);
+          setAuthSession({
+            authenticated: false,
+            bootstrapAvailable: false,
+          });
+          setBootstrap({ status: "ready" });
+          return;
+        }
+        if (
+          options.keepAuthenticated &&
+          authSessionRef.current?.authenticated
+        ) {
+          // A transient Core/network failure must not replace an active
+          // authenticated workspace with the bootstrap gate.
+          return;
+        }
+        setBootstrap({ status: "error", cause });
+      } finally {
+        bootstrapInFlight.current = false;
+      }
+    },
+    [],
+  );
 
   useLayoutEffect(() => {
     if (location.pathname !== "/pair" || !location.search) return;
@@ -148,40 +209,54 @@ export function App() {
   }, [location.pathname, location.search]);
 
   useEffect(() => {
-    let active = true;
-    void Promise.all([setupStatus(), getAuthSession()])
-      .then(([status, session]) => {
-        if (active) {
-          setSetupRequired(status.required);
-          setAuthSession(session);
-          setConnectionError(null);
-        }
-      })
-      .catch((cause) => {
-        if (active) {
-          setConnectionError(
-            cause instanceof CoreApiError
-              ? cause.message
-              : t("app.coreUnavailable"),
-          );
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [t]);
+    void loadBootstrap();
+  }, [loadBootstrap]);
 
-  if (setupRequired === null || connectionError !== null) {
+  useEffect(
+    () =>
+      onUnauthorized(() => {
+        if (setupRequiredRef.current === true) return;
+        const now = Date.now();
+        if (now - lastUnauthorizedAt.current < 1500) return;
+        lastUnauthorizedAt.current = now;
+        // Revalidate before gating: a confirmed expired session returns the
+        // auth gate, while a transient network failure keeps the authenticated
+        // workspace instead of discarding it.
+        void loadBootstrap({ silent: true, keepAuthenticated: true });
+      }),
+    [loadBootstrap],
+  );
+
+  if (bootstrap.status === "loading") {
     return (
       <div className="gate">
-        <p className="muted" role={connectionError ? "alert" : undefined}>
-          {connectionError ?? t("app.connecting")}
+        <p className="muted" role="status">
+          {t("app.connecting")}
         </p>
-        {connectionError && (
-          <Button onClick={() => window.location.reload()}>
-            {t("common.retry")}
-          </Button>
-        )}
+      </div>
+    );
+  }
+  if (bootstrap.status === "error") {
+    const cause = bootstrap.cause;
+    const message =
+      cause instanceof CoreApiError ? cause.message : t("app.coreUnavailable");
+    return (
+      <div className="gate">
+        <p className="muted" role="alert">
+          {message}
+        </p>
+        <Button onClick={() => void loadBootstrap()}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
+  if (setupRequired === null) {
+    return (
+      <div className="gate">
+        <p className="muted" role="status">
+          {t("app.connecting")}
+        </p>
       </div>
     );
   }
@@ -222,7 +297,7 @@ export function App() {
             setAuthActionError(
               cause instanceof CoreApiError
                 ? cause.message
-                : t("app.lock.error"),
+                : tRef.current("app.lock.error"),
             );
           });
       }}

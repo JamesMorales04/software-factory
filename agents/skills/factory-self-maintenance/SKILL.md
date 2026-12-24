@@ -20,19 +20,24 @@ scope, tools or budget on its own.
 3. Propose the smallest coherent change through the role's normal typed
    output:
    - role code or docs: a `factory.change_set.v1` proposal inside the frozen
-     lease and allowed paths, with tests and verification evidence;
+     lease and allowed paths, with changes, declared tests/commands and
+     limitations in `summary` (no schema outcome/status fields exist);
    - a skill change: a strict `factory.skill_proposal.v1` authored by the
-     Librarian with exact source refs, hashes, provenance, compatibility,
-     license and freshness, never tools, authority, scope, commands, budget,
-     merge or approval fields;
-   - an operational diagnosis: a `factory.supervision_finding.v1` or
-     intervention proposal to the Operation Manager path;
-   - a routing or policy concern: a finding/proposal to Core or the Owner,
-     not a direct configuration write.
+     Librarian with `sourceRefs`, `contentSha256`, `provenance`, `license`,
+     `compatibility`, `reviewAfter` and `sections`, never tools, authority,
+     scope, commands, budget, merge or approval fields;
+   - an operational diagnosis: the wrapper output whose top-level fields are
+     `finding` (`factory.supervision_finding.v1`) and optional `proposal`
+     (`factory.intervention_proposal.v1`) to the Operation Manager path;
+   - a routing or policy concern: a typed finding/proposal to Core or the
+     Owner, not a direct configuration write. If no schema-valid output can be
+     produced, stop without emitting output so Core records the typed error;
+     schemas have no generic blocked field.
 4. Recommend review and verification. Protected surfaces require Owner
    approval and independent review; a model never approves its own proposal.
 5. Record the exact bundle, skill revision and schema hashes used. State what
-   remains unverified (`NOT_TESTED`, `BLOCKED`).
+   remains unverified (`NOT_TESTED`, `BLOCKED`) in the available schema text
+   fields.
 
 ## Explicit prohibitions
 

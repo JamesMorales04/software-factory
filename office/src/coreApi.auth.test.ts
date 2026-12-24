@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { bootstrapOwner, getAuthSession, logoutCurrentDevice } from "./coreApi";
+import {
+  bootstrapOwner,
+  coreApi,
+  getAuthSession,
+  logoutCurrentDevice,
+  onUnauthorized,
+} from "./coreApi";
 
 function jsonResponse(body: unknown, status = 200) {
   return {
@@ -78,5 +84,35 @@ describe("Office device-session API", () => {
     );
     expect(new Headers(request?.headers).has("authorization")).toBe(false);
     expect(sessionStorage.length).toBe(0);
+  });
+  it("notifies central unauthorized listeners when an authenticated API call returns 401", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        jsonResponse({ error: "device session expired" }, 401),
+      );
+    const listener = vi.fn();
+    const unsubscribe = onUnauthorized(listener);
+    try {
+      await expect(coreApi.listProjects()).rejects.toMatchObject({
+        status: 401,
+        code: null,
+      });
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener.mock.calls[0]?.[0]).toMatchObject({
+        status: 401,
+        message: "device session expired",
+      });
+      unsubscribe();
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ error: "device session expired" }, 401),
+      );
+      await expect(coreApi.listProjects()).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
   });
 });

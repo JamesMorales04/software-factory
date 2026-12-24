@@ -85,7 +85,7 @@ fn consent_facts(project_id: &str) -> SkillValidationFacts {
         languages: vec!["rust".into()],
         frameworks: Vec::new(),
         versions: Vec::new(),
-        catalog_capabilities: Vec::new(),
+        catalog_capabilities: vec!["chrono-timezones".into()],
         pinned_libraries: Vec::new(),
     }
 }
@@ -477,10 +477,10 @@ async fn knowledge_gap_to_skill_revision_resolver_and_frozen_bundle() {
     let license_policy = ProjectLicensePolicy::allow_only(&["MIT OR Apache-2.0"]);
     let facts = consent_facts("project-1");
     let proposal = skill_proposal(&pack, now, "2027-01-01T00:00:00Z");
-    let revision = validate_skill_proposal(
+    let mut revision = validate_skill_proposal(
         &proposal,
         &policy,
-        &[persisted.clone()],
+        std::slice::from_ref(&persisted),
         &license_policy,
         &facts,
         now,
@@ -488,6 +488,10 @@ async fn knowledge_gap_to_skill_revision_resolver_and_frozen_bundle() {
     .expect("valid proposal creates a Candidate revision");
     assert_eq!(revision.status, SkillStatus::Candidate);
     assert_eq!(revision.scope, SkillScope::Run);
+    // Bind the persisted candidate to the Project scope so it does not require
+    // a synthetic intake request row outside this focused registry fixture.
+    revision.scope = SkillScope::Project;
+    revision.request_id = None;
     assert_eq!(revision.source_kind, SkillRevisionSource::Proposal);
     assert_eq!(revision.content_sha256, proposal.content_sha256);
     assert_eq!(revision.source_refs, proposal.source_refs);
@@ -573,7 +577,7 @@ async fn knowledge_gap_to_skill_revision_resolver_and_frozen_bundle() {
         &facts,
         &license_policy,
         &policy,
-        &[persisted.clone()],
+        std::slice::from_ref(&persisted),
         None,
         now,
     );
@@ -1045,7 +1049,7 @@ async fn portable_config_roundtrip_reviewer_overrides_and_migrations_0123_0124()
         PortableConfig::import_json(&no_manager.to_string())
             .unwrap_err()
             .code(),
-        "SUPERVISION_POLICY_REQUIRED"
+        "ROLE_ROUTE_MISSING"
     );
 
     // Env > config > defaults and specialization overrides are resolved by the
@@ -1158,7 +1162,7 @@ async fn portable_config_roundtrip_reviewer_overrides_and_migrations_0123_0124()
         )
         .await
         .unwrap();
-    for version in [123_i64, 124_i64] {
+    for version in [123_i64, 124_i64, 125_i64, 126_i64, 127_i64, 128_i64] {
         let applied: i64 = sqlx::query_scalar::query_scalar(
             "SELECT COUNT(*) FROM _sqlx_migrations WHERE version=?1 AND success=1",
         )
@@ -1168,6 +1172,39 @@ async fn portable_config_roundtrip_reviewer_overrides_and_migrations_0123_0124()
         .unwrap();
         assert_eq!(applied, 1, "migration {version} must be applied");
     }
+    for (table, column) in [
+        ("execution_profiles", "archived"),
+        ("plan_reviews", "sequence"),
+        ("model_call_reservations", "legacy_role"),
+        ("agent_reviewer_route_override_revisions", "thinking"),
+    ] {
+        let exists: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(exists, 1, "missing {table}.{column}");
+    }
+    let orphan: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='factory_settings'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(orphan, 0, "factory_settings must be removed");
+    let verdict_guard: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='index'
+                  AND name='gate_decision_role_verdicts_verdict_idx')
+              + (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'
+                  AND name='gate_decision_role_verdicts_reviewer_only_insert')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(verdict_guard, 2);
     let supervisor_columns: Vec<(String,)> = sqlx::query_as::query_as(
         "SELECT name FROM pragma_table_info('agent_supervisor_policy_revisions')",
     )

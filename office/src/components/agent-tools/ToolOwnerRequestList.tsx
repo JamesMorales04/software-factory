@@ -48,7 +48,7 @@ export function ToolOwnerRequestList({
   ) => Promise<boolean>;
   emptyMessage?: string;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [target, setTarget] = useState<{
     request: AgentToolOwnerRequestRecord;
     approve: boolean;
@@ -131,7 +131,7 @@ export function ToolOwnerRequestList({
                     <br />
                     <span className="muted">
                       {t("toolGrants.owner.created", {
-                        date: formatTimestamp(request.createdAt),
+                        date: formatTimestamp(request.createdAt, locale),
                       })}
                     </span>
                   </th>
@@ -160,7 +160,7 @@ export function ToolOwnerRequestList({
                     })}
                   </td>
                   <td data-label={t("toolGrants.owner.expiry")}>
-                    {formatTimestamp(request.expiresAt)}
+                    {formatTimestamp(request.expiresAt, locale)}
                   </td>
                   <td data-label={t("toolGrants.owner.state")}>
                     <Badge tone={stateTone(request.state)}>
@@ -172,7 +172,10 @@ export function ToolOwnerRequestList({
                         <span className="muted">
                           {t("toolGrants.owner.decided", {
                             actor: request.decidedBy,
-                            date: formatTimestamp(request.decidedAt ?? ""),
+                            date: formatTimestamp(
+                              request.decidedAt ?? "",
+                              locale,
+                            ),
                           })}
                         </span>
                       </>

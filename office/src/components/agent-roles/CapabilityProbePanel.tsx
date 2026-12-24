@@ -34,7 +34,7 @@ export function CapabilityProbePanel({
   error: ProbeErrorView | null;
   onProbe: () => void;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, locale } = useI18n();
   const headingId = useId();
   const noteId = useId();
   const route = role.effectiveRoute;
@@ -95,7 +95,7 @@ export function CapabilityProbePanel({
             {capability.lastProbeAt && (
               <span className="muted">
                 {t("agentRoles.probe.lastProbe", {
-                  date: formatTimestamp(capability.lastProbeAt),
+                  date: formatTimestamp(capability.lastProbeAt, locale),
                 })}
               </span>
             )}
@@ -199,7 +199,7 @@ export function CapabilityProbePanel({
                       {capability.verifiedAt !== "" && (
                         <span className="muted">
                           {" "}
-                          · {formatTimestamp(capability.verifiedAt)}
+                          · {formatTimestamp(capability.verifiedAt, locale)}
                         </span>
                       )}
                     </>
@@ -263,7 +263,7 @@ export function CapabilityProbePanel({
             </Badge>
             <span className="muted">
               {t("agentRoles.probe.completed", {
-                date: formatTimestamp(result.probe.completedAt),
+                date: formatTimestamp(result.probe.completedAt, locale),
               })}
             </span>
           </div>
@@ -279,11 +279,17 @@ export function CapabilityProbePanel({
                 <dt>{t("agentRoles.probe.maxOutputTokens")}</dt>
                 <dd>{formatNumber(result.authorization.maxOutputTokens)}</dd>
                 <dt>{t("agentRoles.probe.maxCost")}</dt>
-                <dd>{formatCostMicros(result.authorization.maxCostMicros)}</dd>
+                <dd>
+                  {formatCostMicros(result.authorization.maxCostMicros, locale)}
+                </dd>
                 <dt>{t("agentRoles.probe.issued")}</dt>
-                <dd>{formatTimestamp(result.authorization.issuedAt)}</dd>
+                <dd>
+                  {formatTimestamp(result.authorization.issuedAt, locale)}
+                </dd>
                 <dt>{t("agentRoles.probe.expires")}</dt>
-                <dd>{formatTimestamp(result.authorization.expiresAt)}</dd>
+                <dd>
+                  {formatTimestamp(result.authorization.expiresAt, locale)}
+                </dd>
               </dl>
             </div>
             <div>
@@ -296,7 +302,7 @@ export function CapabilityProbePanel({
                 <dt>{t("agentRoles.probe.outputTokens")}</dt>
                 <dd>{formatNumber(result.probe.outputTokens)}</dd>
                 <dt>{t("agentRoles.probe.cost")}</dt>
-                <dd>{formatCostMicros(result.probe.costMicros)}</dd>
+                <dd>{formatCostMicros(result.probe.costMicros, locale)}</dd>
                 <dt>{t("agentRoles.probe.usageKnown")}</dt>
                 <dd>
                   {result.probe.usageKnown ? t("common.yes") : t("common.no")}

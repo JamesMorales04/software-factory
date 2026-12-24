@@ -1,56 +1,53 @@
-//! Technology skill-pack requirements and deterministic freshness checks.
+//! Canonical technology skill requirements and freshness classification.
 //!
-//! The builtin catalog below is a frozen legacy planning seed and must not
-//! grow with hand-written implementation/domain skills; new domain skills are
-//! authored only by the Librarian `skill-author` flow and persisted as
-//! immutable canonical `SkillRevision` rows in `skill_registry`. This planning
-//! artifact is advisory: it never grants tools or authority. A stale or missing
-//! pack blocks `FORMAL_SPEC` planning until a superseding reviewed revision is
-//! produced; refresh scheduling only enqueues bounded investigation/revision
-//! requests with `supersedesRevisionId` and never mutates review dates.
-//! `<project>/.factory/skills/<id>/SKILL.md` is at most an optional read-only
-//! projection; the immutable Skill Registry revision is the source of truth.
+//! `skill_revisions` is the single source of truth. The frozen legacy
+//! `SkillPack` catalog is archived for historical evidence tests only and is
+//! never consulted by active planning or refresh classification. A technology
+//! is `Fresh` only when the latest immutable canonical revision is ACTIVE,
+//! unexpired, within `review_after` and licence-reviewed. Planning never
+//! installs or mutates a revision; missing or non-fresh canonical revisions
+//! fail closed and refresh scheduling enqueues a bounded superseding request.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::agentic::StackProfile;
-use crate::planning::{SkillPack, SkillPlan, SkillReviewBasis};
+use crate::planning::{SkillPlan, SkillReviewBasis};
+use crate::skill_registry::{SkillRevision, SkillStatus};
 
 mod catalog;
 
+pub use catalog::BUILTIN_TECHNOLOGIES;
+#[cfg(test)]
 pub use catalog::{
     BUILTIN_CATALOG_FROZEN_LEN, BUILTIN_CONTENT_REVIEWED_AT, BUILTIN_REVIEW_AFTER,
-    BUILTIN_SOURCE_CHECKED_AT, BUILTIN_TECHNOLOGIES, builtin_skill_pack,
+    BUILTIN_SOURCE_CHECKED_AT,
 };
 
 pub const SKILL_PACK_REVIEW_DAYS: i64 = 90;
 pub const MAX_SKILL_PACK_STATUSES: usize = 256;
 
-/// Effective freshness of a technology pack. `blocking` states prevent a
-/// `FORMAL_SPEC` plan from proceeding until the pack is refreshed or the owner
-/// explicitly waives it through the existing decision mechanism.
+/// Effective freshness of a technology's canonical skill revision. Only
+/// `Fresh` is usable by `FORMAL_SPEC` planning; every other state blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SkillPackState {
-    /// A usable, in-date pack exists (persisted or builtin).
+    /// A canonical APPROVED/ACTIVE revision is fresh, licensed and reviewed.
     Fresh,
-    /// A persisted pack is past `review_after` and no newer builtin source
-    /// exists; it cannot be refreshed without human research.
+    /// A persisted canonical revision exists but is not yet fresh/usable; a
+    /// superseding bounded refresh request may be enqueued.
     Due,
-    /// A persisted pack is due and a newer builtin revision with a different
-    /// content hash can be installed immutably.
+    /// A persisted canonical revision is due/refreshable; refresh scheduling
+    /// may enqueue a superseding revision request without mutating it.
     Refreshable,
-    /// The builtin catalog entry is past `review_after` or invalid and no
-    /// usable persisted revision exists.
+    /// A persisted canonical revision failed validation or cannot be used.
     Stale,
-    /// Neither a persisted revision nor a builtin pack exists.
+    /// No canonical revision exists for this technology.
     Missing,
 }
 
 impl SkillPackState {
     pub const fn is_blocking(self) -> bool {
-        matches!(self, Self::Due | Self::Stale | Self::Missing)
+        !matches!(self, Self::Fresh)
     }
 }
 
@@ -76,150 +73,93 @@ pub struct SkillPackStatus {
     pub reason: String,
 }
 
-fn pack_content_sha256(pack: &SkillPack) -> String {
-    let bytes = serde_json::to_vec(pack).expect("skill pack is serializable");
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+fn revision_matches_technology(revision: &SkillRevision, technology: &str) -> bool {
+    revision.skill_id.eq_ignore_ascii_case(technology)
+        || revision.capability.eq_ignore_ascii_case(technology)
 }
 
-fn summary(pack: &SkillPack) -> SkillPackSummary {
+fn revision_summary(revision: &SkillRevision) -> SkillPackSummary {
     SkillPackSummary {
-        version: pack.version.clone(),
-        content_sha256: pack_content_sha256(pack),
-        source_checked_at: pack.source_checked_at.clone(),
-        content_reviewed_at: pack.content_reviewed_at.clone(),
-        review_basis: pack.review_basis,
-        review_after: pack.review_after.clone(),
+        version: revision.capability.clone(),
+        content_sha256: revision.content_sha256.clone(),
+        source_checked_at: revision.created_at.clone(),
+        content_reviewed_at: revision.license_reviewed_at.clone().unwrap_or_default(),
+        review_basis: if revision.license_reviewed() {
+            SkillReviewBasis::ContentReviewed
+        } else {
+            SkillReviewBasis::SourceAvailabilityOnly
+        },
+        review_after: revision.review_after.clone(),
     }
 }
 
-fn timestamp(value: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
-    chrono::DateTime::parse_from_rfc3339(value).ok()
-}
-
-fn builtin_is_usable(pack: &SkillPack, now: &str) -> bool {
-    pack.validate().is_ok() && !pack.is_stale(now)
-}
-
-fn builtin_block_reason(pack: &SkillPack) -> &'static str {
-    if pack.review_basis == SkillReviewBasis::SourceAvailabilityOnly {
-        "the builtin pack has source availability evidence only; content review is required"
-    } else if pack.validate().is_err() {
-        "the builtin pack is invalid"
-    } else {
-        "the builtin pack is past review_after"
-    }
-}
-
-/// Classify one required technology from the latest persisted revision and the
-/// curated builtin catalog. Callers must pass persisted packs in append order so
-/// the last matching revision is the newest immutable record.
+/// Classify one required technology strictly from canonical immutable
+/// revisions. The archived builtin catalog never turns a missing revision into
+/// a `Fresh` state.
 pub fn classify_technology(
     technology: &str,
-    persisted: &[SkillPack],
+    revisions: &[SkillRevision],
     now: &str,
 ) -> SkillPackStatus {
-    let builtin = builtin_skill_pack(technology);
-    let persisted_pack = persisted
+    let mut matching: Vec<&SkillRevision> = revisions
         .iter()
-        .filter(|pack| pack.technology.eq_ignore_ascii_case(technology))
-        .next_back();
+        .filter(|revision| revision_matches_technology(revision, technology))
+        .collect();
+    matching.sort_by(|left, right| {
+        left.created_at
+            .cmp(&right.created_at)
+            .then_with(|| left.revision_id.cmp(&right.revision_id))
+    });
+    let Some(revision) = matching.last().copied() else {
+        return SkillPackStatus {
+            technology: technology.to_string(),
+            state: SkillPackState::Missing,
+            blocking: true,
+            persisted: None,
+            builtin: None,
+            reason: "no canonical skill revision exists for this technology".to_string(),
+        };
+    };
 
-    let persisted_summary = persisted_pack.map(summary);
-    let builtin_summary = builtin.as_ref().map(summary);
-    let persisted_fresh =
-        persisted_pack.is_some_and(|pack| pack.validate().is_ok() && !pack.is_stale(now));
-    let builtin_usable = builtin
-        .as_ref()
-        .is_some_and(|pack| builtin_is_usable(pack, now));
-
-    let (state, reason) = if persisted_fresh {
+    let (state, reason) = if revision.verify_integrity().is_err() {
+        (
+            SkillPackState::Stale,
+            "the latest canonical skill revision failed integrity verification".to_string(),
+        )
+    } else if revision.status == SkillStatus::Active
+        && !revision.is_expired(now)
+        && !revision.is_stale(now)
+        && revision.license_reviewed()
+    {
         (
             SkillPackState::Fresh,
-            "the latest persisted revision is valid and before review_after".to_string(),
+            "the latest canonical revision is ACTIVE, fresh and licence-reviewed".to_string(),
         )
-    } else if persisted_pack.is_none() {
-        match builtin.as_ref() {
-            Some(_) if builtin_usable => (
-                SkillPackState::Fresh,
-                "no persisted revision exists and the builtin pack is current".to_string(),
-            ),
-            Some(pack) => (
-                SkillPackState::Stale,
-                builtin_block_reason(pack).to_string(),
-            ),
-            None => (
-                SkillPackState::Missing,
-                "no persisted revision or builtin pack exists".to_string(),
-            ),
-        }
-    } else if let Some(builtin) = builtin.as_ref() {
-        let persisted_source_only = persisted_pack.is_some_and(|pack| !pack.is_content_reviewed());
-        let newer_than_persisted = persisted_pack.is_some_and(|persisted| {
-            match (
-                timestamp(&builtin.content_reviewed_at),
-                timestamp(&persisted.content_reviewed_at),
-            ) {
-                (Some(builtin_verified), Some(persisted_verified)) => {
-                    builtin_verified > persisted_verified
-                }
-                _ => false,
-            }
-        });
-        let different_content = persisted_pack.is_some_and(|persisted| {
-            pack_content_sha256(builtin) != pack_content_sha256(persisted)
-        });
-        let reviewed_not_before_legacy_check = persisted_pack.is_some_and(|persisted| {
-            match (
-                timestamp(&builtin.content_reviewed_at),
-                timestamp(&persisted.source_checked_at),
-            ) {
-                (Some(reviewed), Some(checked)) => reviewed >= checked,
-                _ => false,
-            }
-        });
-        if persisted_source_only
-            && builtin_usable
-            && different_content
-            && reviewed_not_before_legacy_check
-        {
-            (
-                SkillPackState::Refreshable,
-                "the persisted revision is source-only and a reviewed builtin revision is available"
-                    .to_string(),
-            )
-        } else if !persisted_source_only
-            && builtin_usable
-            && newer_than_persisted
-            && different_content
-        {
-            (
-                SkillPackState::Refreshable,
-                "the persisted revision is due and the builtin revision is newer with different content"
-                    .to_string(),
-            )
-        } else if persisted_source_only && builtin_usable {
-            (
-                SkillPackState::Due,
-                "the source-only persisted revision cannot be upgraded: the builtin content is unchanged or predates the legacy source check"
-                    .to_string(),
-            )
-        } else if builtin_usable {
-            (
-                SkillPackState::Due,
-                "the persisted revision is due and the builtin pack has no newer, different revision"
-                    .to_string(),
-            )
-        } else {
-            (
-                SkillPackState::Stale,
-                builtin_block_reason(builtin).to_string(),
-            )
-        }
-    } else {
+    } else if revision.status == SkillStatus::Revoked {
+        (
+            SkillPackState::Stale,
+            "the latest canonical revision is REVOKED".to_string(),
+        )
+    } else if revision.status == SkillStatus::Expired || revision.is_expired(now) {
         (
             SkillPackState::Due,
-            "the persisted revision is due and no builtin refresh source exists".to_string(),
+            "the latest canonical revision is EXPIRED; a superseding revision is required"
+                .to_string(),
+        )
+    } else if revision.status == SkillStatus::Candidate {
+        (
+            SkillPackState::Due,
+            "the latest canonical revision is CANDIDATE and not active".to_string(),
+        )
+    } else if revision.is_stale(now) {
+        (
+            SkillPackState::Due,
+            "the latest canonical revision is past review_after".to_string(),
+        )
+    } else {
+        (
+            SkillPackState::Stale,
+            "the latest canonical revision is not active, fresh and licence-reviewed".to_string(),
         )
     };
 
@@ -227,38 +167,37 @@ pub fn classify_technology(
         technology: technology.to_string(),
         state,
         blocking: state.is_blocking(),
-        persisted: persisted_summary,
-        builtin: builtin_summary,
+        persisted: Some(revision_summary(revision)),
+        builtin: None,
         reason,
     }
 }
 
-/// Classify a bounded, de-duplicated technology list. The input order is
-/// preserved so callers can keep a deterministic presentation order.
+/// Classify a bounded, de-duplicated technology list in deterministic order.
 pub fn classify_skill_packs(
     technologies: &[String],
-    persisted: &[SkillPack],
+    revisions: &[SkillRevision],
     now: &str,
 ) -> Vec<SkillPackStatus> {
     technologies
         .iter()
         .take(MAX_SKILL_PACK_STATUSES)
-        .map(|technology| classify_technology(technology, persisted, now))
+        .map(|technology| classify_technology(technology, revisions, now))
         .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SkillPlanError {
-    #[error("skill pack is required for: {0}")]
+    #[error("skill revision is required for: {0}")]
     Missing(String),
-    #[error("skill pack is stale for: {0}")]
+    #[error("skill revision is stale for: {0}")]
     Stale(String),
     #[error("invalid skill plan: {0}")]
     Invalid(String),
 }
 
 /// Technologies evidenced by the detected stack. Names are normalized to lower
-/// case and de-duplicated so the same technology cannot require two packs.
+/// case and de-duplicated so the same technology cannot require two revisions.
 pub fn required_technologies(stack: &StackProfile) -> Vec<String> {
     let mut technologies = Vec::new();
     for technology in stack
@@ -281,44 +220,33 @@ pub fn required_technologies(stack: &StackProfile) -> Vec<String> {
     technologies
 }
 
-/// Build a skill plan from fresh persisted packs and curated official-source
-/// packs. Unknown technologies and stale knowledge fail closed instead of
-/// receiving invented guidance. A refreshable pack is proposed as a new
-/// immutable revision; its review dates are never extended in place.
+/// Build a canonical skill plan from persisted `skill_revisions`. Every
+/// required technology must be covered by a `Fresh` canonical revision; the
+/// archived legacy catalog is never proposed or installed. The plan lists only
+/// existing canonical coverage and proposes no legacy packs.
 pub fn build_skill_plan(
     stack: &StackProfile,
-    persisted: &[SkillPack],
+    revisions: &[SkillRevision],
     now: &str,
 ) -> Result<SkillPlan, SkillPlanError> {
     let needs = required_technologies(stack);
-    let statuses = classify_skill_packs(&needs, persisted, now);
+    let statuses = classify_skill_packs(&needs, revisions, now);
     let mut existing = Vec::new();
-    let mut proposed = Vec::new();
     for status in statuses {
         match status.state {
-            SkillPackState::Fresh if status.persisted.is_some() => {
-                existing.push(status.technology);
-            }
-            SkillPackState::Fresh | SkillPackState::Refreshable => {
-                let pack = builtin_skill_pack(&status.technology)
-                    .ok_or_else(|| SkillPlanError::Missing(status.technology.clone()))?;
-                if pack.validate().is_err() || pack.is_stale(now) {
-                    return Err(SkillPlanError::Stale(status.technology));
-                }
-                proposed.push(pack);
-            }
-            SkillPackState::Due | SkillPackState::Stale => {
-                return Err(SkillPlanError::Stale(status.technology));
-            }
+            SkillPackState::Fresh => existing.push(status.technology),
             SkillPackState::Missing => {
                 return Err(SkillPlanError::Missing(status.technology));
+            }
+            SkillPackState::Due | SkillPackState::Refreshable | SkillPackState::Stale => {
+                return Err(SkillPlanError::Stale(status.technology));
             }
         }
     }
     let plan = SkillPlan {
         needs,
         existing,
-        proposed,
+        proposed: Vec::new(),
         owner: "Librarian".into(),
     };
     plan.validate().map_err(SkillPlanError::Invalid)?;
@@ -328,7 +256,16 @@ pub fn build_skill_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agentic::StackProfile;
+    use crate::agent_runtime::discovery::KnowledgeProvenance;
+    use crate::output_contracts::{
+        SCHEMA_SKILL_PROPOSAL, SkillCompatibility, SkillContentSections, SkillProposal,
+        SkillSourceRef,
+    };
+    use crate::skill_registry::{
+        PersistedKnowledgePack, ProjectLicensePolicy, SkillPolicyRevision, validate_skill_proposal,
+    };
+
+    const NOW: &str = "2026-11-09T00:00:00Z";
 
     fn rust_stack() -> StackProfile {
         StackProfile {
@@ -339,125 +276,158 @@ mod tests {
         }
     }
 
-    #[test]
-    fn builtin_packs_are_fresh_source_cited_and_valid() {
-        let plan = build_skill_plan(&rust_stack(), &[], "2026-11-09T00:00:00Z").unwrap();
-        assert!(plan.needs.contains(&"rust".into()));
-        assert!(plan.proposed.iter().any(|pack| pack.technology == "rust"));
-        for pack in &plan.proposed {
-            pack.validate().unwrap();
-            assert!(!pack.source_urls.is_empty());
+    fn pack() -> crate::knowledge::KnowledgePack {
+        crate::knowledge::KnowledgePack {
+            library: "chrono".into(),
+            library_id: "/chronotope/chrono".into(),
+            query: "timezone aware export".into(),
+            sources: vec![crate::knowledge::KnowledgeSource {
+                title: "Chrono docs".into(),
+                url: "https://context7.com/chronotope/chrono".into(),
+                kind: "CONTEXT7_MCP".into(),
+                snippet: "Use Utc::now().to_rfc3339().".into(),
+                reputation: None,
+                benchmark_score: None,
+            }],
+            pack_sha256: String::new(),
+            fetched_at: "2026-12-22T00:00:00Z".into(),
         }
-        assert!(matches!(
-            build_skill_plan(&rust_stack(), &[], "2028-01-01T00:00:00Z"),
-            Err(SkillPlanError::Stale(_))
-        ));
+        .seal()
+    }
+
+    fn proposal(pack: &crate::knowledge::KnowledgePack, skill_id: &str) -> SkillProposal {
+        let source = &pack.sources[0];
+        let mut proposal = SkillProposal {
+            schema: SCHEMA_SKILL_PROPOSAL.into(),
+            skill_id: skill_id.into(),
+            name: format!("{skill_id} guidance"),
+            description: "Advisory guidance derived from official documentation.".into(),
+            capability: skill_id.into(),
+            compatibility: SkillCompatibility {
+                languages: vec!["rust".into()],
+                frameworks: vec![],
+                versions: vec![],
+            },
+            sections: SkillContentSections {
+                purpose: "Use deterministic checks.".into(),
+                best_practices: vec!["Verify against official docs.".into()],
+                anti_patterns: vec![],
+                security_notes: vec![],
+                deprecations: vec![],
+                verification: vec!["cargo test".into()],
+            },
+            source_refs: vec![SkillSourceRef {
+                source_ref: source.source_ref(),
+                sha256: source.content_sha256(),
+            }],
+            provenance: KnowledgeProvenance::OfficialDocumentation,
+            license: "MIT".into(),
+            review_after: "2027-01-20T00:00:00Z".into(),
+            content_sha256: String::new(),
+            supersedes_revision_id: None,
+        };
+        proposal.content_sha256 = proposal.canonical_content_sha256();
+        proposal
+    }
+
+    fn active_revision(technology: &str, status: SkillStatus, review_after: &str) -> SkillRevision {
+        let pack = pack();
+        let mut policy = SkillPolicyRevision::default_v1();
+        policy.allowed_licenses = vec!["MIT".into()];
+        policy.seal();
+        let facts = crate::skill_registry::SkillValidationFacts {
+            project_id: Some("project-1".into()),
+            request_id: Some("request-1".into()),
+            languages: vec!["rust".into()],
+            frameworks: vec![],
+            versions: vec![],
+            catalog_capabilities: vec![technology.into()],
+            pinned_libraries: vec![],
+        };
+        let proposal = proposal(&pack, technology);
+        let mut revision = validate_skill_proposal(
+            &proposal,
+            &policy,
+            &[PersistedKnowledgePack::from_knowledge_pack(&pack)],
+            &ProjectLicensePolicy::allow_only(&["MIT"]),
+            &facts,
+            "2026-10-01T00:00:00Z",
+        )
+        .unwrap();
+        revision.review_after = review_after.into();
+        revision.status = status;
+        revision.license_reviewed_at = Some("2026-10-01T01:00:00Z".into());
+        revision.license_reviewed_by = Some("owner".into());
+        revision
     }
 
     #[test]
-    fn unknown_technology_fails_closed() {
+    fn builtin_catalog_never_makes_a_missing_revision_fresh() {
+        for technology in ["rust", "cargo", "typescript"] {
+            let status = classify_technology(technology, &[], NOW);
+            assert_ne!(status.state, SkillPackState::Fresh, "{technology}");
+            assert!(status.blocking);
+            assert!(status.persisted.is_none());
+            assert!(status.builtin.is_none());
+        }
+        let plan = build_skill_plan(&rust_stack(), &[], NOW);
+        assert!(
+            matches!(
+                plan,
+                Err(SkillPlanError::Missing(_) | SkillPlanError::Stale(_))
+            ),
+            "missing canonical revisions must fail closed, got {plan:?}"
+        );
+    }
+
+    #[test]
+    fn canonical_fresh_revision_is_required_for_planning() {
+        let revisions = vec![
+            active_revision("rust", SkillStatus::Active, "2027-01-01T00:00:00Z"),
+            active_revision("cargo", SkillStatus::Active, "2027-01-01T00:00:00Z"),
+        ];
+        let status = classify_technology("rust", &revisions, NOW);
+        assert_eq!(status.state, SkillPackState::Fresh);
+        assert!(!status.blocking);
+        assert!(status.persisted.is_some());
+        let plan = build_skill_plan(&rust_stack(), &revisions, NOW).unwrap();
+        assert!(plan.needs.contains(&"rust".into()));
+        assert!(plan.existing.contains(&"rust".into()));
+        assert!(plan.existing.contains(&"cargo".into()));
+        assert!(
+            plan.proposed.is_empty(),
+            "planning never proposes archived legacy packs"
+        );
+        plan.validate().unwrap();
+    }
+
+    #[test]
+    fn stale_or_candidate_revision_blocks_planning() {
+        let stale = active_revision("rust", SkillStatus::Active, "2026-04-01T00:00:00Z");
+        let status = classify_technology("rust", std::slice::from_ref(&stale), NOW);
+        assert_ne!(status.state, SkillPackState::Fresh);
+        assert!(status.blocking);
         let stack = StackProfile {
-            languages: vec!["brainfuck".into()],
+            languages: vec!["rust".into()],
             ..StackProfile::default()
         };
         assert!(matches!(
-            build_skill_plan(&stack, &[], "2026-11-09T00:00:00Z"),
-            Err(SkillPlanError::Missing(_))
+            build_skill_plan(&stack, &[stale], NOW),
+            Err(SkillPlanError::Stale(_))
         ));
-    }
 
-    fn persisted(technology: &str, content_reviewed_at: &str, review_after: &str) -> SkillPack {
-        let mut pack = builtin_skill_pack(technology).unwrap();
-        pack.content_reviewed_at = content_reviewed_at.into();
-        pack.review_after = review_after.into();
-        pack.best_practices
-            .push("persisted revision content marker".into());
-        pack
+        let candidate = active_revision("rust", SkillStatus::Candidate, "2027-01-01T00:00:00Z");
+        let status = classify_technology("rust", &[candidate], NOW);
+        assert_ne!(status.state, SkillPackState::Fresh);
+        assert!(status.blocking);
     }
 
     #[test]
-    fn classification_covers_fresh_due_refreshable_stale_and_missing() {
-        let now = "2026-11-09T00:00:00Z";
-        let builtin = builtin_skill_pack("rust").unwrap();
-
-        let fresh = classify_technology("rust", std::slice::from_ref(&builtin), now);
-        assert_eq!(fresh.state, SkillPackState::Fresh);
-        assert!(!fresh.blocking);
-
-        let due = classify_technology(
-            "legacy-tool",
-            &[{
-                let mut pack = builtin.clone();
-                pack.technology = "legacy-tool".into();
-                pack.content_reviewed_at = "2026-01-01T00:00:00Z".into();
-                pack.review_after = "2026-02-01T00:00:00Z".into();
-                pack
-            }],
-            now,
-        );
-        assert_eq!(due.state, SkillPackState::Due);
-        assert!(due.blocking);
-
-        let refreshable = classify_technology(
-            "rust",
-            &[persisted(
-                "rust",
-                "2026-01-01T00:00:00Z",
-                "2026-04-01T00:00:00Z",
-            )],
-            now,
-        );
-        assert_eq!(refreshable.state, SkillPackState::Refreshable);
-        assert!(!refreshable.blocking);
-
-        let mut legacy_source_only = builtin.clone();
-        legacy_source_only.source_checked_at = "2026-01-01T00:00:00Z".into();
-        legacy_source_only.content_reviewed_at = String::new();
-        legacy_source_only.review_basis = SkillReviewBasis::SourceAvailabilityOnly;
-        legacy_source_only.review_after = String::new();
-        legacy_source_only.review_scope = String::new();
-        legacy_source_only.reviewed_sections = Vec::new();
-        legacy_source_only
-            .best_practices
-            .push("legacy source-only content marker".into());
-        let legacy_refresh = classify_technology("rust", &[legacy_source_only.clone()], now);
-        assert_eq!(legacy_refresh.state, SkillPackState::Refreshable);
-        assert_eq!(
-            legacy_refresh.reason,
-            "the persisted revision is source-only and a reviewed builtin revision is available"
-        );
-        let legacy_plan =
-            build_skill_plan(&rust_stack(), &[legacy_source_only.clone()], now).unwrap();
-        assert!(
-            legacy_plan
-                .proposed
-                .iter()
-                .any(|pack| pack.technology == "rust")
-        );
-
-        legacy_source_only.source_checked_at = "2027-01-01T00:00:00Z".into();
-        let legacy_blocked = classify_technology("rust", &[legacy_source_only], now);
-        assert_eq!(legacy_blocked.state, SkillPackState::Due);
-        assert_eq!(
-            legacy_blocked.reason,
-            "the source-only persisted revision cannot be upgraded: the builtin content is unchanged or predates the legacy source check"
-        );
-
-        let stale = classify_technology("rust", &[], "2028-01-01T00:00:00Z");
-        assert_eq!(stale.state, SkillPackState::Stale);
-        assert!(stale.blocking);
-
-        let missing = classify_technology("brainfuck", &[], now);
-        assert_eq!(missing.state, SkillPackState::Missing);
-        assert!(missing.blocking);
-    }
-
-    #[test]
-    fn catalog_does_not_grow_with_handwritten_technology_skills() {
+    fn archived_legacy_catalog_is_frozen_only_in_tests() {
         assert_eq!(
             BUILTIN_TECHNOLOGIES.len(),
             BUILTIN_CATALOG_FROZEN_LEN,
-            "the legacy builtin catalog is frozen; author new skills through the canonical Skill Registry flow"
+            "the archived legacy catalog is frozen; author new skills through the canonical Skill Registry flow"
         );
     }
 
@@ -466,10 +436,10 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for technology in BUILTIN_TECHNOLOGIES {
             assert!(seen.insert(*technology), "duplicate catalog entry");
-            let pack = builtin_skill_pack(technology)
-                .unwrap_or_else(|| panic!("missing builtin pack for {technology}"));
+            let pack = super::catalog::builtin_skill_pack(technology)
+                .unwrap_or_else(|| panic!("missing archived pack for {technology}"));
             pack.validate()
-                .unwrap_or_else(|error| panic!("invalid pack for {technology}: {error}"));
+                .unwrap_or_else(|error| panic!("invalid archived pack for {technology}: {error}"));
             assert!(!pack.best_practices.is_empty());
             assert!(!pack.security_notes.is_empty());
             assert!(!pack.commands.is_empty());
@@ -483,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn broad_detected_stack_is_fully_covered_by_the_catalog() {
+    fn broad_detected_stack_is_fully_covered_by_the_archived_catalog() {
         let root =
             std::env::temp_dir().join(format!("factory-skill-catalog-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("migrations")).unwrap();
@@ -545,170 +515,11 @@ tauri = "2"
         );
         for technology in &required {
             assert!(
-                builtin_skill_pack(technology).is_some(),
-                "detected technology {technology} has no catalog pack"
-            );
-        }
-        for expected in [
-            "java",
-            "gradle",
-            "kotlin",
-            "python",
-            "pip",
-            "django",
-            "flask",
-            "pytest",
-            "ruff",
-            "csharp",
-            "dotnet",
-            "ruby",
-            "rails",
-            "php",
-            "laravel",
-            "swift",
-            "vue",
-            "svelte",
-            "angular",
-            "pnpm",
-            "deno",
-            "postgresql",
-            "mysql",
-            "redis",
-            "kubernetes",
-            "terraform",
-            "github-actions",
-            "tauri",
-            "electron",
-            "actix-web",
-            "rocket",
-            "serde",
-            "tracing",
-            "reqwest",
-            "hyper",
-            "tonic",
-        ] {
-            assert!(
-                required.contains(&expected.to_string()),
-                "expected {expected} in detected stack {required:?}"
+                super::catalog::builtin_skill_pack(technology).is_some(),
+                "detected technology {technology} has no archived catalog entry"
             );
         }
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn python_manifest_with_pip_and_web_frameworks_does_not_block_planning() {
-        let root = std::env::temp_dir().join(format!(
-            "factory-python-skill-catalog-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("requirements.txt"),
-            "django==5\nflask==3\npytest==8\nruff==0.8\n",
-        )
-        .unwrap();
-        let stack = crate::agentic::detect_stack(&root);
-        let required = required_technologies(&stack);
-        for technology in ["python", "pip", "django", "flask", "pytest", "ruff"] {
-            assert!(
-                required.contains(&technology.to_string()),
-                "expected {technology} in detected stack {required:?}"
-            );
-        }
-        let plan = build_skill_plan(&stack, &[], "2026-11-09T00:00:00Z").unwrap();
-        assert!(plan.needs.contains(&"pip".to_string()));
-        assert!(plan.proposed.iter().any(|pack| pack.technology == "pip"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn docker_aliases_use_docker_specific_sources_and_commands() {
-        for technology in ["docker", "docker-compose"] {
-            let pack = builtin_skill_pack(technology).unwrap();
-            assert_eq!(pack.technology, technology);
-            assert!(
-                pack.source_urls
-                    .iter()
-                    .all(|url| url.starts_with("https://docs.docker.com/")),
-                "{technology} must cite Docker documentation"
-            );
-            assert!(
-                pack.commands
-                    .iter()
-                    .any(|command| command == "docker compose config"),
-                "{technology} must use the Docker Compose command"
-            );
-            assert!(
-                pack.source_urls.iter().all(|url| !url.contains("podman")),
-                "{technology} must not cite Podman documentation"
-            );
-        }
-    }
-
-    #[test]
-    fn fastapi_is_content_reviewed_and_plannable() {
-        let pack = builtin_skill_pack("fastapi").unwrap();
-        assert_eq!(pack.review_basis, SkillReviewBasis::ContentReviewed);
-        assert_eq!(pack.content_reviewed_at, BUILTIN_CONTENT_REVIEWED_AT);
-        assert_eq!(pack.review_after, BUILTIN_REVIEW_AFTER);
-        assert_eq!(pack.reviewed_sections.len(), 4);
-        assert!(!pack.is_stale(BUILTIN_CONTENT_REVIEWED_AT));
-
-        let stack = StackProfile {
-            languages: vec!["python".into()],
-            frameworks: vec!["fastapi".into()],
-            package_managers: vec!["pip".into()],
-            test_frameworks: vec!["pytest".into()],
-            ..StackProfile::default()
-        };
-        let plan = build_skill_plan(&stack, &[], BUILTIN_CONTENT_REVIEWED_AT).unwrap();
-        assert!(plan.needs.contains(&"fastapi".into()));
-        assert!(
-            plan.proposed
-                .iter()
-                .any(|pack| pack.technology == "fastapi")
-        );
-
-        // A source-only pack for the same technology still fails closed; the
-        // reviewed builtin is what makes the live plan plannable.
-        let mut source_only = pack.clone();
-        source_only.content_reviewed_at.clear();
-        source_only.review_after.clear();
-        source_only.review_scope.clear();
-        source_only.reviewed_sections.clear();
-        source_only.review_basis = SkillReviewBasis::SourceAvailabilityOnly;
-        assert!(source_only.validate().is_ok());
-        assert!(!source_only.is_content_reviewed());
-        assert!(source_only.is_stale(BUILTIN_CONTENT_REVIEWED_AT));
-    }
-
-    #[test]
-    fn source_availability_alone_never_makes_a_pack_fresh() {
-        let pack = builtin_skill_pack("angular").unwrap();
-        assert_eq!(pack.review_basis, SkillReviewBasis::SourceAvailabilityOnly);
-        assert!(pack.validate().is_ok());
-        assert!(!pack.is_content_reviewed());
-        assert!(pack.is_stale("2026-11-09T00:00:00Z"));
-        let status = classify_technology("angular", &[], "2026-11-09T00:00:00Z");
-        assert_eq!(status.state, SkillPackState::Stale);
-        assert_eq!(
-            status.reason,
-            "the builtin pack has source availability evidence only; content review is required"
-        );
-        let mut mislabeled = pack.clone();
-        mislabeled.review_after = "2027-02-07T00:00:00Z".into();
-        assert!(
-            mislabeled.validate().is_err(),
-            "source-only packs must not carry a content review window"
-        );
-        let stack = StackProfile {
-            frameworks: vec!["angular".into()],
-            ..StackProfile::default()
-        };
-        assert!(matches!(
-            build_skill_plan(&stack, &[], "2026-11-09T00:00:00Z"),
-            Err(SkillPlanError::Stale(_))
-        ));
     }
 
     #[test]
@@ -735,7 +546,7 @@ tauri = "2"
             );
         }
         for (technology, entry) in packs {
-            let pack = builtin_skill_pack(technology)
+            let pack = super::catalog::builtin_skill_pack(technology)
                 .unwrap_or_else(|| panic!("review evidence has unknown pack {technology}"));
             assert_eq!(
                 entry["sourceCheckedAt"].as_str(),

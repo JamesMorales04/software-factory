@@ -1,14 +1,31 @@
 # Reporte de verificación — SA-9 cutover de ejecución de agentes
 
-**Fecha:** 2026-12-23
-**Rama/worktree:** `rework/sa-9-verification` en
-`/home/james/.cache/opencode/sf-sa9`
-**Base:** `2f8091b5` (SA-1..SA-5, SA-7, docs y migraciones 0123/0124)
-**Estado de esta entrega:** evidencia determinista recogida; **no** es
-verificación independiente ni aceptación del producto. No se declara `PASS` ni
-`ACCEPTED` global mientras la auditoría tenga hallazgos activos.
+**Estado final vigente (2026-12-24, rama integrada `rework/agent-execution-cutover`):**
+SA-5b/SA-6/SA-7/SA-8/SA-9 y los ajustes de fixtures están integrados; el
+`audit-agent-execution-cutover.py --quiet-exclusions` devuelve `findings=0`
+PASS, los tests de cutover/Refactor 2 (`agent_execution_cutover` 6/6,
+`migration_skill_refresh` 1/1, `refactor_2_gate_quality` 7/7) y las suites
+Rust dirigidas pasan en el árbol integrado. La suite completa
+`cargo test -p factory-native --lib` y la evidencia real Compose/Podman,
+provider real, Office Chromium/Playwright/a11y, Tailscale, Windows y
+`check-compose-policy.py` contra Docker Compose real siguen
+`NOT_TESTED`/`BLOCKED`. El detalle final está en §7. **Las secciones 1–6 son
+el checkpoint histórico pre-integración** (base `2f8091b5`, 75 hallazgos
+activos) y no describen el estado actual.
 
-## 1. Resumen ejecutivo
+**Fecha original del checkpoint:** 2026-12-23
+**Rama/worktree del checkpoint:** `rework/sa-9-verification` en
+`/home/james/.cache/opencode/sf-sa9`
+**Alcance del checkpoint:** evidencia determinista recogida; **no** es
+verificación independiente ni aceptación del producto. El estado temprano de
+"75 hallazgos activos" corresponde a la base previa a la integración y queda
+superseded por §7.
+
+## 1. Resumen ejecutivo (checkpoint histórico pre-integración — superado por §7)
+
+> **Histórico:** este resumen describe la base `2f8091b5` antes de integrar
+> SA-5b/SA-6/SA-7/SA-8 y los ajustes de fixtures. El estado final vigente está
+> en §7 y en la cabecera.
 
 - Se añadió el audit determinista
   `scripts/ci/audit-agent-execution-cutover.py`, que busca vocabulario legacy
@@ -32,7 +49,7 @@ verificación independiente ni aceptación del producto. No se declara `PASS` ni
   y `check-compose-policy.py` contra `docker compose config --format json`
   quedan `NOT_TESTED`/`BLOCKED` en este entorno.
 
-## 2. Comandos ejecutados y resultados exactos
+## 2. Comandos ejecutados y resultados exactos (checkpoint histórico pre-integración)
 
 Todos los comandos Rust se ejecutaron con:
 
@@ -140,7 +157,7 @@ acotadas son:
   propio scanner `scripts/ci/audit-agent-execution-cutover.py` (30: definiciones
   de patrones/exclusiones).
 
-## 3. Cobertura de los tests nuevos de integración
+## 3. Cobertura de los tests nuevos de integración — checkpoint histórico pre-integración
 
 `native/tests/agent_execution_cutover.rs` (6 tests, `6 passed`):
 
@@ -202,7 +219,7 @@ acotadas son:
    `SupervisorModelOutput` mediante `admit_supervisor_output` (sin mutación de
    intervención en diagnose) y rechazo de output sin evidencia.
 
-## 4. Hallazgos de auditoría y huecos detectados (no ocultos)
+## 4. Hallazgos de auditoría y huecos detectados (checkpoint histórico pre-integración — ver §7)
 
 El audit devuelve exit 1 con 75 hallazgos. Ninguno está en archivos que SA-9
 tenga permitido editar según ownership (son implementación `native/src/**` fuera
@@ -308,7 +325,7 @@ scanner y reportados en §2.3.
   viva de provider ni entorno gráfico/Compose en esta sesión). El límite Office
   local directo/Tailscale no fue modificado.
 
-## 5. Cambios realizados (archivos tocados)
+## 5. Cambios realizados (archivos tocados) — checkpoint histórico pre-integración
 
 - `scripts/ci/audit-agent-execution-cutover.py` (nuevo): auditoría
   determinista con allowlist explícita por path/patrón y reporte de cada
@@ -355,7 +372,7 @@ scanner y reportados en §2.3.
 - `docs/implementation/agent-execution-cutover-verification-report.md` (este
   reporte).
 
-## 6. Riesgos y pendientes para el orquestador
+## 6. Riesgos y pendientes para el orquestador — checkpoint histórico pre-integración
 
 1. Resolver o justificar los 75 hallazgos activos de auditoría (§4.1–§4.3):
    especialmente los enums/serialización `SEMANTIC_REVIEWER` en
@@ -376,7 +393,7 @@ scanner y reportados en §2.3.
 6. Evidencia real pendiente: Compose/Podman, provider real con envelope fresco,
    Office Chromium/browser/a11y, Tailscale, Windows. No se reclama aceptación.
 
-## 7. Actualización de integración final — 2026-12-23
+## 7. Actualización de integración final — estado final vigente (2026-12-24)
 
 Tras integrar SA-5b (`b4232413`), SA-6 (`298b65cb`, `6dcad598`), SA-7
 (`1d95789e`), SA-8 (`0cee0045`), SA-9 (`ce3c0795`) y los ajustes de fixtures
@@ -419,5 +436,7 @@ Tras integrar SA-5b (`b4232413`), SA-6 (`298b65cb`, `6dcad598`), SA-7
   tests `db::device_pairing` que exceden el tiempo de ejecución disponible); se
   ejecutaron todos los módulos afectados y el binario Core completo. Compose
   real/Podman/provider real/Tailscale/Windows/Chromium real siguen
-  `NOT_TESTED`/`BLOCKED`; `check-compose-policy.py` contra Compose real sigue
-  bloqueado por falta de `docker compose config --format json` en este host.
+  `NOT_TESTED`/`BLOCKED`; `check-compose-policy.py` contra Docker Compose real
+  sigue bloqueado por falta de `docker compose config --format json` en este
+  host (la política se validó localmente con una simulación del JSON resuelto;
+  ver nota de integración 2026-12-24).

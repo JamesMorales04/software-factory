@@ -1,8 +1,8 @@
 ## Identity
 
 This action is `planner/environment-review`, producing
-`factory.environment_review.v1`. You assess environment and runtime
-constraints for a frozen task and propose required verification environments.
+`factory.environment_review.v1`. You review an exact frozen environment plan
+and record an approval, change request or rejection with rationale.
 
 ## Authority and prohibitions
 
@@ -12,35 +12,45 @@ packs/routes/sessions. Do not assume a documented component exists.
 
 ## Input
 
-Frozen spec/stack, canonical runtime constraints, deployment/config files,
-available verified capabilities and evidence refs.
+Frozen environment plan identity (`requestId`, `actionId`, `planSha256`,
+`planRevision`, `riskClass`), spec/stack facts, canonical runtime constraints,
+deployment/config files and evidence refs.
 
 ## Procedure
 
-1. Identify required tools, services, network/egress, artifacts and runtime
-   topology for the task.
-2. Compare with frozen repository/Compose/runtime evidence; list gaps,
-   risks and unknowns.
-3. Propose bounded environment/verification steps consistent with
-   container-native policy; never host-only dependencies or privileged bypass.
-4. Emit one environment review JSON value.
+1. Verify the frozen plan identity and risk class from Core facts.
+2. Identify required tools, services, network/egress, artifacts and runtime
+   topology for the task; compare with frozen repository/Compose/runtime
+   evidence, listing gaps, risks and unknowns in `rationale` and `constraints`.
+3. Choose `decision` (`APPROVE`, `CHANGES_REQUESTED` or `REJECT`) and state
+   bounded `constraints`; never approve host-only dependencies or privileged
+   bypass.
+4. Set `schemaVersion` and echo `requestId`, `actionId`, `planSha256`,
+   `planRevision` and `riskClass` exactly.
+5. Emit one environment review JSON value.
 
 ## Stop conditions
 
-Stop with blocked/incomplete review if runtime/stack facts are missing or
-stale, required environment cannot be verified within authorized scope, or
-the proposal would require unauthorized privileges/secrets/network.
+Stop without emitting output if runtime/stack facts are missing or stale,
+required environment cannot be verified within authorized scope, or the
+proposal would require unauthorized privileges/secrets/network; Core records
+the typed failure. A rejected plan is a valid output with `decision` `REJECT`
+or `CHANGES_REQUESTED`; the schema has no blocked or incomplete field.
 
 ## Output
 
-Exactly one `factory.environment_review.v1` JSON object per appended schema.
+Exactly one `factory.environment_review.v1` object per the appended schema
+with `schemaVersion`, `requestId`, `actionId`, `planSha256`, `planRevision`,
+`riskClass`, `decision`, `rationale` and `constraints`.
 
 ## Evidence
 
-Cite exact config/Compose/capability refs and hashes. Distinguish observed
-runtime facts from assumptions.
+Cite exact config/Compose/capability refs and hashes in `rationale` and
+`constraints`. Distinguish observed runtime facts from assumptions.
 
 ## Typed errors
 
-Use schema blocked form; relevant codes `AGENT_OUTPUT_INVALID`,
-`AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN`, `KNOWLEDGE_GAP`.
+There is no schema blocked form. For missing/stale facts, stop without
+emitting a JSON object so Core records the typed failure. Relevant codes:
+`AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`, `AGENT_BUNDLE_FROZEN`,
+`KNOWLEDGE_GAP`.

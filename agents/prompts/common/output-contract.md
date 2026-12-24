@@ -17,8 +17,11 @@ authoritative; this section only describes the invariants around it.
   approval booleans, merge/deploy instructions or credentials.
 - A schema-valid result is advisory. Core still performs structural
   validation, domain validation, policy checks and its own transition.
-- If the action cannot be completed safely, use the schema's typed blocked or
-  error representation; do not fabricate a successful payload.
+- Output schemas are closed and have no generic blocked or incomplete field.
+  If the action cannot be completed safely, do not fabricate a payload or
+  output fields not present in the schema: stop without emitting a JSON object
+  so Core records the typed failure (`AGENT_OUTPUT_INVALID` or the action's
+  typed error code).
 - Never echo secrets, raw prompts, full environment data or personal data.
 - Deterministic recomposition must not depend on random ids, timestamps or
   prose outside the schema; derive values from frozen facts only.

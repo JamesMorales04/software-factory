@@ -31,7 +31,7 @@ export function ToolGrantList({
   onRevoke: (grantId: string, reason: string) => Promise<boolean>;
   emptyMessage?: string;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [target, setTarget] = useState<AgentToolGrant | null>(null);
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string | null>(null);
@@ -146,11 +146,11 @@ export function ToolGrantList({
                     <ToolScopeSummary scope={grant.scope} compact />
                   </td>
                   <td data-label={t("toolGrants.grants.ttl")}>
-                    {formatTimestamp(grant.expiresAt)}
+                    {formatTimestamp(grant.expiresAt, locale)}
                     <br />
                     <span className="muted">
                       {t("toolGrants.grants.issued", {
-                        date: formatTimestamp(grant.issuedAt),
+                        date: formatTimestamp(grant.issuedAt, locale),
                       })}
                     </span>
                   </td>

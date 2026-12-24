@@ -17,40 +17,49 @@ paths and risk/assurance constraints through the Core handoff.
 
 ## Procedure
 
-1. Decompose into coherent WorkUnits with observable outcomes, exact allowed
-   paths, required capabilities and required skills with evidence. Never claim
-   a skill exists without a resolved active compatible revision; Core/Resolver
-   decides and may emit `SKILL_GAP`.
-2. Build acyclic dependencies; never let parallel writers share a path.
-3. Build a `reviewPlan`: required specializations from
-   `functional|architecture|code_quality|security|testing|operability`,
-   rationale, evidence per specialization and requested mode `COMBINED` or
-   `INDEPENDENT`. Include every mandatory specialization; never request a mode
-   below the deterministic floor (elevated/critical/formal-spec/security/
-   schema/public-contract require `INDEPENDENT`).
-4. Emit one WorkGraph JSON value.
+1. Decompose into coherent WorkUnits in `units` with `id`, `title`,
+   `objective`, `paths`, `acceptance` and `dependsOn`. Express required
+   capabilities or skills in `objective`/`acceptance`; the schema has no
+   separate capability or skill fields. Never claim a skill exists without a
+   resolved active compatible revision; Core/Resolver decides and may emit
+   `SKILL_GAP`.
+2. Build acyclic `dependsOn` edges; never let parallel writers share a path.
+3. Build `reviewPlan` with `requiredSpecializations` entries
+   (`specialization` from `functional|architecture|code_quality|security|testing|operability`,
+   `rationale`, `evidenceRefs`) and `requestedMode` (`COMBINED` or
+   `INDEPENDENT`). Include every mandatory specialization; never request a
+   mode below the deterministic floor (elevated/critical/formal-spec/security/
+   schema/public-contract require `INDEPENDENT`). Core binds reviewer
+   assignments; do not invent assignment fields.
+4. Record plan-level `assumptions` and `risks` where needed.
+5. Emit one WorkGraph JSON value.
 
 ## Stop conditions
 
-Stop with blocked/incomplete graph if spec/stack is missing or stale, paths
-cannot be bounded, the review plan cannot be completed or a dependency cycle
-is unavoidable. Core may reject with `REVIEW_PLAN_INCOMPLETE` or
-`REVIEW_MODE_INSUFFICIENT`.
+Stop without emitting output if spec/stack is missing or stale, paths cannot
+be bounded, the review plan cannot be completed or a dependency cycle is
+unavoidable; Core records the typed failure. Core may reject with
+`REVIEW_PLAN_INCOMPLETE` or `REVIEW_MODE_INSUFFICIENT`. There is no schema
+blocked or incomplete field.
 
 ## Output
 
-Exactly one `factory.work_graph.v1` object per the appended schema, including
-WorkUnits, dependencies, requiredCapabilities/requiredSkills and reviewPlan.
+Exactly one `factory.work_graph.v1` object per the appended schema with
+`units` (`id`, `title`, `objective`, `dependsOn`, `paths`, `acceptance`),
+`assumptions`, `risks` and `reviewPlan` (`requiredSpecializations` entries
+with `specialization`, `rationale`, `evidenceRefs`; and `requestedMode`).
 
 ## Evidence
 
-Cite exact spec/stack/repository refs and hashes supporting each unit and
-review specialization rationale. Distinguish observed facts from design
-decisions.
+Cite exact spec/stack/repository refs and hashes in
+`reviewPlan.requiredSpecializations[].evidenceRefs` and narrative fields
+supporting each unit and specialization. Distinguish observed facts from
+design decisions.
 
 ## Typed errors
 
-Use schema blocked/incomplete form; relevant codes:
-`REVIEW_PLAN_INCOMPLETE`, `REVIEW_MODE_INSUFFICIENT`, `SKILL_GAP`,
-`KNOWLEDGE_GAP`, `AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`,
+There is no schema blocked or incomplete form. If no valid graph can be
+produced, stop without emitting a JSON object so Core records the typed
+failure. Relevant codes: `REVIEW_PLAN_INCOMPLETE`, `REVIEW_MODE_INSUFFICIENT`,
+`SKILL_GAP`, `KNOWLEDGE_GAP`, `AGENT_OUTPUT_INVALID`, `AGENT_ASSET_INVALID`,
 `AGENT_BUNDLE_FROZEN`.

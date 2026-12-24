@@ -47,6 +47,7 @@ pub mod model_gateway;
 pub mod model_output;
 pub mod model_routing;
 pub mod observability;
+pub mod office_api;
 pub mod openspec;
 pub mod openspec_cli;
 pub mod otel_metrics;

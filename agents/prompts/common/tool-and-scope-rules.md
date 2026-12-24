@@ -22,5 +22,8 @@ immutable for this session.
 - Network, secrets, arbitrary execution, external side effects and new tool
   sources require an explicit, role-appropriate Owner/Core grant. Absence of
   a grant is a stop condition.
-- Report missing capability or a stale/revoked grant as a typed blocker. Never
-  retry with a wider scope, hidden tool, shared credential or another session.
+- When a capability or grant is missing, stale or revoked, do not fabricate a
+  schema payload; stop without emitting output so Core records the typed
+  failure (`AGENT_OUTPUT_INVALID`, `SKILL_GAP`, `KNOWLEDGE_GAP`,
+  `ROLE_CAPABILITY_UNVERIFIED` or the action's typed error code). Never retry
+  with a wider scope, hidden tool, shared credential or another session.

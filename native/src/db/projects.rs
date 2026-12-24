@@ -157,7 +157,7 @@ impl Database {
             .as_bytes(),
         );
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(id) = replay(&mut transaction, key, "register_project", &request_digest).await?
         {
             let project = load_project(&mut transaction, &id).await?;
@@ -319,7 +319,7 @@ impl Database {
             ),
         };
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(id) = replay(&mut transaction, key, "create_action", &request_digest).await? {
             let action = load_action(&mut transaction, &id).await?;
             transaction.commit().await?;
@@ -439,7 +439,7 @@ impl Database {
             ));
         }
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let campaigns: (i64,) =
             sqlx::query_as::query_as("SELECT COUNT(*) FROM campaigns WHERE action_id=?1")
                 .bind(action_id)
@@ -495,7 +495,7 @@ impl Database {
                 .as_bytes(),
         );
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(id) = replay(&mut transaction, key, "classify_action", &digest).await? {
             let action = load_action(&mut transaction, &id).await?;
             transaction.commit().await?;
@@ -640,7 +640,7 @@ impl Database {
         discovery: &ProjectDiscovery,
     ) -> Result<ProjectDiscoveryRecord, Error> {
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let exists: Option<(String,)> =
             sqlx::query_as::query_as("SELECT id FROM projects WHERE id=?1")
                 .bind(project_id)

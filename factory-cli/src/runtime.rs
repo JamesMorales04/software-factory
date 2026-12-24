@@ -18,6 +18,7 @@ use crate::{
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const SUPERVISOR_TOKEN_FILE: &str = "supervisor.token";
+const SUPERVISOR_WORKER_TOKEN_FILE: &str = "supervisor-worker.token";
 const SUPERVISOR_PID_FILE: &str = "supervisor.pid";
 const WORKER_PID_FILE: &str = "worker.pid";
 const SUPERVISOR_LOG: &str = "supervisor.log";
@@ -53,6 +54,8 @@ pub(crate) fn start(
     }
     prepare_runtime_dir(&runtime_dir).map_err(Failure::usage)?;
     let supervisor_token = load_or_create_supervisor_token(&runtime_dir).map_err(Failure::usage)?;
+    let supervisor_worker_token =
+        load_or_create_supervisor_worker_token(&runtime_dir).map_err(Failure::usage)?;
     let bootstrap =
         tokens::read(token_file, "FACTORY_WORKER_BOOTSTRAP_TOKEN").map_err(Failure::usage)?;
     let attempt_grant_key =
@@ -102,6 +105,7 @@ pub(crate) fn start(
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("FACTORY_SUPERVISOR_TOKEN", &supervisor_token)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", &supervisor_worker_token)
         .env("FACTORY_CORE_URL", core_url)
         .env("FACTORY_ATTEMPT_GRANT_KEY", &attempt_grant_key)
         .env("FACTORY_SUPERVISOR_CAPABILITY_KEY", &capability_key)
@@ -154,7 +158,7 @@ pub(crate) fn start(
             "factory-host-worker-registration-v1",
         )
         .env("FACTORY_SUPERVISOR_URL", &supervisor_url)
-        .env("FACTORY_SUPERVISOR_TOKEN", supervisor_token)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", supervisor_worker_token)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", fixture_image)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -232,19 +236,27 @@ fn prepare_runtime_dir(path: &Path) -> Result<(), String> {
 }
 
 fn load_or_create_supervisor_token(dir: &Path) -> Result<String, String> {
-    let path = dir.join(SUPERVISOR_TOKEN_FILE);
+    load_or_create_runtime_token(dir, SUPERVISOR_TOKEN_FILE)
+}
+
+fn load_or_create_supervisor_worker_token(dir: &Path) -> Result<String, String> {
+    load_or_create_runtime_token(dir, SUPERVISOR_WORKER_TOKEN_FILE)
+}
+
+fn load_or_create_runtime_token(dir: &Path, filename: &str) -> Result<String, String> {
+    let path = dir.join(filename);
     match fs::read_to_string(&path) {
         Ok(value) => {
             let value = value.trim().to_owned();
             if value.len() < 32 || value.len() > 256 {
-                return Err("supervisor token file has an invalid value".into());
+                return Err(format!("{filename} has an invalid value"));
             }
             let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
             if metadata.file_type().is_symlink()
                 || !metadata.is_file()
                 || metadata.permissions().mode() & 0o077 != 0
             {
-                return Err("supervisor token file must be a private regular file".into());
+                return Err(format!("{filename} must be a private regular file"));
             }
             Ok(value)
         }

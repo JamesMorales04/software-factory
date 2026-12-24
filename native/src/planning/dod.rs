@@ -216,36 +216,48 @@ pub fn build_definition_of_done_with_commands(
     })
 }
 
-fn legacy_placeholder_checks() -> Vec<SpecCheck> {
+fn pending_environment_checks() -> Vec<SpecCheck> {
     vec![
-        check(
-            "project-test",
-            CheckKind::Test,
-            "Fail-closed placeholder: no environment test command was supplied.",
-            &["false"],
-            60,
-        ),
-        check(
-            "project-functional",
-            CheckKind::Functional,
-            "Fail-closed placeholder: no environment functional command was supplied.",
-            &["false"],
-            60,
-        ),
-        check(
-            "project-negative",
-            CheckKind::Negative,
-            "Fail-closed placeholder: no environment negative command was supplied.",
-            &["false"],
-            60,
-        ),
+        SpecCheck {
+            id: "project-test".into(),
+            kind: CheckKind::Test,
+            description: "Pending environment command: no frozen test command was supplied.".into(),
+            command: Vec::new(),
+            expect_exit: 0,
+            timeout_secs: 60,
+            environment_plan_id: None,
+            environment_spec_sha256: None,
+        },
+        SpecCheck {
+            id: "project-functional".into(),
+            kind: CheckKind::Functional,
+            description: "Pending environment command: no frozen functional command was supplied."
+                .into(),
+            command: Vec::new(),
+            expect_exit: 0,
+            timeout_secs: 60,
+            environment_plan_id: None,
+            environment_spec_sha256: None,
+        },
+        SpecCheck {
+            id: "project-negative".into(),
+            kind: CheckKind::Negative,
+            description: "Pending environment command: no frozen negative command was supplied."
+                .into(),
+            command: Vec::new(),
+            expect_exit: 1,
+            timeout_secs: 60,
+            environment_plan_id: None,
+            environment_spec_sha256: None,
+        },
     ]
 }
 
 /// Legacy DoD builder for callers without environment commands. It delegates
 /// to the command-aware builder with empty commands; when that contract cannot
-/// be established it emits explicit fail-closed placeholders instead of a
-/// documentation-only check.
+/// be established the returned pending checks have no command and therefore
+/// fail `DefinitionOfDone::validate` (explicit rejection before any persistence)
+/// instead of persisting a fake executable such as `false`.
 pub fn build_definition_of_done(
     lane: PlanningLane,
     stack: &StackProfile,
@@ -263,7 +275,7 @@ pub fn build_definition_of_done(
     ) {
         Ok(definition) => definition,
         Err(_) => {
-            let mut project_checks = legacy_placeholder_checks();
+            let mut project_checks = pending_environment_checks();
             append_documentation_and_agents_checks(lane, &documentation, &mut project_checks);
             DefinitionOfDone {
                 project_checks,
@@ -541,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_builder_without_commands_uses_fail_closed_placeholders() {
+    fn legacy_builder_without_commands_rejects_pending_checks_without_fake_commands() {
         let stack = StackProfile {
             languages: vec!["rust".into()],
             ..StackProfile::default()
@@ -552,22 +564,28 @@ mod tests {
             DocumentationPlan::default(),
             ReviewerPlan::for_lane(PlanningLane::FormalSpec, true),
         );
-        dod.validate().unwrap();
+        let error = dod.validate().unwrap_err();
+        assert!(error.contains("command"), "{error}");
         assert!(dod.all_findings_block);
         assert!(
             dod.project_checks
                 .iter()
-                .any(|check| check.id == "project-test")
+                .any(|check| check.id == "project-test" && check.command.is_empty())
         );
         assert!(
             dod.project_checks
                 .iter()
-                .any(|check| check.id == "project-functional")
+                .any(|check| check.id == "project-functional" && check.command.is_empty())
         );
         assert!(
             dod.project_checks
                 .iter()
-                .any(|check| check.id == "project-negative")
+                .any(|check| check.id == "project-negative" && check.command.is_empty())
+        );
+        assert!(
+            !dod.project_checks
+                .iter()
+                .any(|check| check.command.iter().any(|value| value == "false"))
         );
         assert!(
             !dod.project_checks

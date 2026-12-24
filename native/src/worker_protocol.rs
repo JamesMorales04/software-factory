@@ -114,7 +114,7 @@ pub const CHECK_FAILURE_HEADER_TEMPLATE: &str = "The Worker executed the remaini
 
 pub const INVALID_TOOL_ARGUMENTS_FEEDBACK: &str = "The tool_request arguments were rejected by the Worker protocol. Only the declared fields for the authorized tool are accepted; retry with the exact shape from operationalContext.";
 
-pub const INVALID_CODEX_TOOL_FEEDBACK: &str = "Arguments are only accepted by the authorized gateway or search tool; retry the tool with its declared fields from operationalContext.";
+pub const INVALID_CODEX_TOOL_FEEDBACK: &str = "Arguments are only accepted by the authorized gateway tool; retry the tool with its declared fields from operationalContext.";
 
 /// Deterministic SHA-256 over the exact protocol version and templates.
 pub fn protocol_sha256() -> String {

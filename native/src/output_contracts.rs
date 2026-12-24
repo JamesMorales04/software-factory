@@ -416,10 +416,10 @@ struct Registry {
     decoders: std::collections::BTreeMap<&'static str, Decoder>,
 }
 
-static REGISTRY: OnceLock<Registry> = OnceLock::new();
+static REGISTRY: OnceLock<Result<Registry, OutputContractError>> = OnceLock::new();
 
-fn registry() -> &'static Registry {
-    REGISTRY.get_or_init(build_registry)
+fn registry() -> Result<&'static Registry, &'static OutputContractError> {
+    REGISTRY.get_or_init(build_registry).as_ref()
 }
 
 const CONTRACT_DEFS: [(&str, &str, &str); 16] = [
@@ -449,11 +449,11 @@ const CONTRACT_DEFS: [(&str, &str, &str); 16] = [
     ("operation_manager", "supervise", SCHEMA_SUPERVISION_FINDING),
 ];
 
-fn build_registry() -> Registry {
+fn build_registry() -> Result<Registry, OutputContractError> {
     let mut contracts = Vec::with_capacity(CONTRACT_DEFS.len());
     for (role, action, schema_id) in CONTRACT_DEFS {
-        let schema = generated_schema(schema_id);
-        let digest = schema_sha256(&schema);
+        let schema = generated_schema(schema_id)?;
+        let digest = try_schema_sha256(&schema)?;
         contracts.push(OutputContract {
             role,
             action,
@@ -483,13 +483,13 @@ fn build_registry() -> Registry {
     ] {
         decoders.insert(schema_id, decoder);
     }
-    Registry {
+    Ok(Registry {
         contracts,
         decoders,
-    }
+    })
 }
 
-fn generated_schema(schema_id: &str) -> Value {
+fn generated_schema(schema_id: &str) -> Result<Value, OutputContractError> {
     let schema = match schema_id {
         SCHEMA_ROUTING_DECISION => schema_for!(LeadRouteOutput),
         SCHEMA_TRIAGE_DECISION => schema_for!(AgenticTriageModel),
@@ -506,19 +506,30 @@ fn generated_schema(schema_id: &str) -> Value {
         SCHEMA_REVIEW_RECEIPT => schema_for!(ReviewReceipt),
         SCHEMA_COMBINED_REVIEW_RECEIPT => schema_for!(CombinedReviewReceipt),
         SCHEMA_SUPERVISION_FINDING => schema_for!(SupervisorModelOutput),
-        other => panic!("unregistered output schema id {other}"),
+        other => {
+            return Err(OutputContractError::UnknownSchema {
+                schema_id: other.to_owned(),
+            });
+        }
     };
-    serde_json::to_value(schema).expect("generated output contract schema is serializable")
+    serde_json::to_value(schema).map_err(|error| OutputContractError::Encoding {
+        detail: error.to_string(),
+    })
 }
 
-/// All registry contracts in canonical table order.
+/// All registry contracts in canonical table order. An initialization failure
+/// yields an empty slice so every lookup fails closed as unknown contract.
 pub fn contracts() -> &'static [OutputContract] {
-    &registry().contracts
+    match registry() {
+        Ok(registry) => &registry.contracts,
+        Err(_) => &[],
+    }
 }
 
 /// Resolve a contract by exact `(role, action)`. Unknown pairs fail closed.
 pub fn contract(role: &str, action: &str) -> Option<&'static OutputContract> {
     registry()
+        .ok()?
         .contracts
         .iter()
         .find(|contract| contract.role == role && contract.action == action)
@@ -529,6 +540,7 @@ pub fn contract(role: &str, action: &str) -> Option<&'static OutputContract> {
 /// returned and both entries carry the same generated schema and digest.
 pub fn contract_by_schema_id(schema_id: &str) -> Option<&'static OutputContract> {
     registry()
+        .ok()?
         .contracts
         .iter()
         .find(|contract| contract.schema_id == schema_id)
@@ -537,16 +549,31 @@ pub fn contract_by_schema_id(schema_id: &str) -> Option<&'static OutputContract>
 /// Every `(role, action)` contract that uses one exact schema id.
 pub fn contracts_for_schema_id(schema_id: &str) -> Vec<&'static OutputContract> {
     registry()
-        .contracts
-        .iter()
-        .filter(|contract| contract.schema_id == schema_id)
-        .collect()
+        .map(|registry| {
+            registry
+                .contracts
+                .iter()
+                .filter(|contract| contract.schema_id == schema_id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Fallible SHA-256 of the exact serialized schema value.
+pub fn try_schema_sha256(schema: &Value) -> Result<String, OutputContractError> {
+    let bytes = serde_json::to_vec(schema).map_err(|error| OutputContractError::Encoding {
+        detail: error.to_string(),
+    })?;
+    Ok(sha256_hex(&bytes))
 }
 
 /// SHA-256 of the exact serialized schema value.
+///
+/// Serialization of a `serde_json::Value` only fails for pathological nesting
+/// limits; in that case an empty digest is returned so every equality check
+/// fails closed instead of panicking in a production path.
 pub fn schema_sha256(schema: &Value) -> String {
-    let bytes = serde_json::to_vec(schema).expect("JSON schema is serializable");
-    sha256_hex(&bytes)
+    try_schema_sha256(schema).unwrap_or_default()
 }
 
 /// Exact JSON Schema text for a canonical action, for prompt assembly.
@@ -640,13 +667,15 @@ fn decode_contract_value(
             schema_id: contract.schema_id,
             detail: error.to_string(),
         })?;
-    let decoder =
-        registry()
-            .decoders
-            .get(contract.schema_id)
-            .ok_or(OutputContractError::UnknownSchema {
-                schema_id: contract.schema_id.to_owned(),
-            })?;
+    let decoder = registry()
+        .map_err(|error| OutputContractError::Encoding {
+            detail: format!("output contract registry unavailable: {error}"),
+        })?
+        .decoders
+        .get(contract.schema_id)
+        .ok_or(OutputContractError::UnknownSchema {
+            schema_id: contract.schema_id.to_owned(),
+        })?;
     decoder(&value, contract)?;
     Ok(value)
 }
@@ -2519,6 +2548,18 @@ mod tests {
             ),
             Err(OutputContractError::Domain { .. })
         ));
+    }
+
+    #[test]
+    fn supervision_contract_is_the_finding_proposal_wrapper() {
+        let contract = contract("operation_manager", "supervise").unwrap();
+        let properties = contract.schema["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), 2);
+        assert!(properties.contains_key("finding"));
+        assert!(properties.contains_key("proposal"));
+        assert!(!properties.contains_key("schema"));
+        assert!(!properties.contains_key("findingId"));
+        assert!(!properties.contains_key("evidenceRefs"));
     }
 
     #[test]

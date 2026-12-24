@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use crate::skill_registry::{
     PROJECT_PROMOTION_SUCCESSES, PersistedKnowledgePack, SkillGap, SkillGapReason,
-    SkillPolicyRevision, SkillRevision, SkillRevisionSource, SkillScope, SkillStatus,
-    SkillUseRecord, weekly_review_after,
+    SkillPolicyRevision, SkillRegistryError, SkillRevision, SkillRevisionSource, SkillScope,
+    SkillStatus, SkillUseRecord, weekly_review_after,
 };
 
 const REVISION_SELECT: &str =
@@ -153,6 +153,8 @@ pub struct SkillRefreshRequestRecord {
     pub supersedes_revision_id: Option<String>,
     pub reason: String,
     pub status: String,
+    pub claimed_at: Option<String>,
+    pub completed_at: Option<String>,
     pub created_at: String,
 }
 
@@ -180,6 +182,142 @@ fn sha256_hex_db(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn registry_error(error: SkillRegistryError) -> Error {
+    Error::SkillRegistry(error)
+}
+
+const DEDUPE_SEPARATOR: &str = "\u{1f}";
+
+fn join_dedupe(parts: &[&str]) -> String {
+    parts.join(DEDUPE_SEPARATOR)
+}
+
+fn skill_use_dedupe_key(
+    revision_id: &str,
+    request_id: &str,
+    session_id: Option<&str>,
+    role: &str,
+    outcome: &str,
+    verified: i64,
+    evidence: &str,
+) -> String {
+    let verified = verified.to_string();
+    join_dedupe(&[
+        revision_id,
+        request_id,
+        session_id.unwrap_or(""),
+        role,
+        outcome,
+        &verified,
+        evidence,
+    ])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn skill_gap_dedupe_key(
+    project_id: &str,
+    request_id: Option<&str>,
+    work_unit_id: Option<&str>,
+    role: &str,
+    capability: &str,
+    library: Option<&str>,
+    reason: &str,
+    candidate_revision_ids_json: &str,
+    pinned_libraries_json: &str,
+) -> String {
+    join_dedupe(&[
+        project_id,
+        request_id.unwrap_or(""),
+        work_unit_id.unwrap_or(""),
+        role,
+        capability,
+        library.unwrap_or(""),
+        reason,
+        candidate_revision_ids_json,
+        pinned_libraries_json,
+    ])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn knowledge_gap_dedupe_key(
+    project_id: &str,
+    request_id: Option<&str>,
+    work_unit_id: Option<&str>,
+    role: Option<&str>,
+    library: &str,
+    query: &str,
+    reasons_json: &str,
+    manifest_version: Option<&str>,
+    evidence_refs_json: &str,
+) -> String {
+    join_dedupe(&[
+        project_id,
+        request_id.unwrap_or(""),
+        work_unit_id.unwrap_or(""),
+        role.unwrap_or(""),
+        library,
+        query,
+        reasons_json,
+        manifest_version.unwrap_or(""),
+        evidence_refs_json,
+    ])
+}
+
+fn refresh_request_from_row(row: &SqliteRow) -> Result<SkillRefreshRequestRecord, Error> {
+    Ok(SkillRefreshRequestRecord {
+        id: row.try_get("id")?,
+        target: row.try_get("target")?,
+        project_id: row.try_get("project_id")?,
+        supersedes_revision_id: row.try_get("supersedes_revision_id")?,
+        reason: row.try_get("reason")?,
+        status: row.try_get("status")?,
+        claimed_at: row.try_get("claimed_at")?,
+        completed_at: row.try_get("completed_at")?,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+fn skill_gap_from_row(row: &SqliteRow) -> Result<SkillGapRecord, Error> {
+    let reason: String = row.try_get("reason")?;
+    let candidates_json: String = row.try_get("candidate_revision_ids_json")?;
+    let pinned_json: String = row.try_get("pinned_libraries_json")?;
+    Ok(SkillGapRecord {
+        id: row.try_get("id")?,
+        project_id: row.try_get("project_id")?,
+        request_id: row.try_get("request_id")?,
+        work_unit_id: row.try_get("work_unit_id")?,
+        role: row.try_get("role")?,
+        capability: row.try_get("capability")?,
+        library: row.try_get("library")?,
+        reason: SkillGapReason::parse(&reason).ok_or(Error::Invalid("stored skill gap reason"))?,
+        candidate_revision_ids: serde_json::from_str(&candidates_json)
+            .map_err(|_| Error::Invalid("stored skill gap candidates"))?,
+        pinned_libraries: serde_json::from_str(&pinned_json)
+            .map_err(|_| Error::Invalid("stored skill gap pinned libraries"))?,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+fn knowledge_gap_from_row(row: &SqliteRow) -> Result<KnowledgeGapRecord, Error> {
+    let reasons_json: String = row.try_get("reasons_json")?;
+    let evidence_json: String = row.try_get("evidence_refs_json")?;
+    Ok(KnowledgeGapRecord {
+        id: row.try_get("id")?,
+        project_id: row.try_get("project_id")?,
+        request_id: row.try_get("request_id")?,
+        work_unit_id: row.try_get("work_unit_id")?,
+        role: row.try_get("role")?,
+        library: row.try_get("library")?,
+        query: row.try_get("query")?,
+        reasons: serde_json::from_str(&reasons_json)
+            .map_err(|_| Error::Invalid("stored knowledge gap reasons"))?,
+        manifest_version: row.try_get("manifest_version")?,
+        evidence_refs: serde_json::from_str(&evidence_json)
+            .map_err(|_| Error::Invalid("stored knowledge gap evidence"))?,
+        created_at: row.try_get("created_at")?,
+    })
 }
 
 fn pack_from_row(row: &sqlx_sqlite::SqliteRow) -> Result<AgenticKnowledgePackRecord, Error> {
@@ -267,6 +405,7 @@ fn revision_from_row(row: &SqliteRow, events: &[SkillEventRow]) -> Result<SkillR
             revision.owner_approved_by = Some(owner_approved_by.clone());
         }
     }
+    revision.verify_integrity().map_err(registry_error)?;
     Ok(revision)
 }
 
@@ -615,9 +754,7 @@ impl Database {
         &self,
         revision: &SkillRevision,
     ) -> Result<SkillRevision, Error> {
-        revision
-            .verify_integrity()
-            .map_err(|error| Error::Validation(error.to_string()))?;
+        revision.verify_integrity().map_err(registry_error)?;
         let sections_json = serde_json::to_string(&revision.sections)
             .map_err(|_| Error::Validation("skill sections encoding".into()))?;
         let source_refs_json = serde_json::to_string(&revision.source_refs)
@@ -827,7 +964,7 @@ impl Database {
         revision_id: &str,
     ) -> Result<u32, Error> {
         let (count,): (i64,) = sqlx::query_as::query_as(
-            "SELECT COUNT(*) FROM skill_uses
+            "SELECT COUNT(DISTINCT dedupe_key) FROM skill_uses
              WHERE revision_id=?1 AND outcome='SUCCESS' AND verified=1",
         )
         .bind(revision_id)
@@ -847,7 +984,11 @@ impl Database {
     ) -> Result<SkillSessionPinRecord, Error> {
         if input.session_id.trim().is_empty()
             || input.session_id.len() > 200
+            || input.session_id.chars().any(char::is_control)
             || input.project_id.trim().is_empty()
+            || input
+                .request_id
+                .is_some_and(|request_id| request_id.trim().is_empty())
             || !matches!(
                 input.role,
                 "implementer" | "repairer" | "reviewer" | "verifier"
@@ -863,12 +1004,44 @@ impl Database {
                 "only an active skill revision can be pinned",
             ));
         }
-        if let Some(project_id) = &revision.project_id
-            && project_id != input.project_id
-        {
-            return Err(Error::Forbidden(
-                "skill revision belongs to another project".into(),
-            ));
+        if let Some(request_id) = input.request_id {
+            let request_project: Option<(String,)> =
+                sqlx::query_as::query_as("SELECT project_id FROM intake_requests WHERE id=?1")
+                    .bind(request_id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            let Some((request_project,)) = request_project else {
+                return Err(Error::NotFound);
+            };
+            if request_project != input.project_id {
+                return Err(Error::Forbidden(
+                    "skill session pin request belongs to another project".into(),
+                ));
+            }
+        }
+        match revision.scope {
+            SkillScope::Run => {
+                if input.request_id.is_none() {
+                    return Err(Error::Invalid(
+                        "RUN skill revision pin requires an intake request",
+                    ));
+                }
+                if revision.project_id.as_deref() != Some(input.project_id)
+                    || revision.request_id.as_deref() != input.request_id
+                {
+                    return Err(Error::Forbidden(
+                        "skill revision RUN scope does not match pin request/project".into(),
+                    ));
+                }
+            }
+            SkillScope::Project => {
+                if revision.project_id.as_deref() != Some(input.project_id) {
+                    return Err(Error::Forbidden(
+                        "skill revision belongs to another project".into(),
+                    ));
+                }
+            }
+            SkillScope::Global => {}
         }
         let existing: Option<(String, String)> = sqlx::query_as::query_as(
             "SELECT revision_id,content_sha256 FROM skill_session_pins
@@ -878,11 +1051,14 @@ impl Database {
         .bind(&revision.skill_id)
         .fetch_optional(&mut *transaction)
         .await?;
-        if let Some((existing_revision, _)) = existing {
+        if let Some((existing_revision, existing_sha256)) = existing {
             if existing_revision != input.revision_id {
                 return Err(Error::Conflict(
                     "session already pins a different revision of this skill",
                 ));
+            }
+            if existing_sha256 != revision.content_sha256 {
+                return Err(Error::Invalid("existing skill session pin digest mismatch"));
             }
             let row = sqlx::query::query(
                 "SELECT session_id,revision_id,content_sha256,skill_id,project_id,
@@ -893,8 +1069,9 @@ impl Database {
             .bind(input.revision_id)
             .fetch_one(&mut *transaction)
             .await?;
+            let pin = pin_from_row(&row)?;
             transaction.rollback().await?;
-            return pin_from_row(&row);
+            return Ok(pin);
         }
         let now = Utc::now().to_rfc3339();
         sqlx::query::query(
@@ -1010,47 +1187,116 @@ impl Database {
                 "skill licence must be reviewed before the revision is used",
             ));
         }
-        let pinned: Option<(String,)> = if let Some(session_id) = input.session_id {
-            sqlx::query_as::query_as(
-                "SELECT revision_id FROM skill_session_pins
-                 WHERE session_id=?1 AND revision_id=?2",
+        let request_row: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT project_id FROM intake_requests WHERE id=?1")
+                .bind(input.request_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let Some((project_id,)) = request_row else {
+            return Err(Error::NotFound);
+        };
+        if project_id.trim().is_empty() {
+            return Err(Error::Invalid("skill use request project"));
+        }
+        match revision.scope {
+            SkillScope::Run => {
+                if revision.project_id.as_deref() != Some(project_id.as_str())
+                    || revision.request_id.as_deref() != Some(input.request_id)
+                {
+                    return Err(Error::Forbidden(
+                        "RUN skill revision does not match use request/project".into(),
+                    ));
+                }
+            }
+            SkillScope::Project => {
+                if revision.project_id.as_deref() != Some(project_id.as_str()) {
+                    return Err(Error::Forbidden(
+                        "PROJECT skill revision belongs to another project".into(),
+                    ));
+                }
+            }
+            SkillScope::Global => {}
+        }
+
+        let pin_row = if let Some(session_id) = input.session_id {
+            sqlx::query::query(
+                "SELECT session_id,revision_id,content_sha256,skill_id,project_id,
+                        request_id,role,pinned_at
+                 FROM skill_session_pins WHERE session_id=?1 AND revision_id=?2",
             )
             .bind(session_id)
-            .bind(input.revision_id)
+            .bind(&revision.revision_id)
             .fetch_optional(&mut *transaction)
             .await?
         } else {
-            sqlx::query_as::query_as(
-                "SELECT revision_id FROM skill_session_pins
-                 WHERE request_id=?1 AND revision_id=?2 LIMIT 1",
+            sqlx::query::query(
+                "SELECT session_id,revision_id,content_sha256,skill_id,project_id,
+                        request_id,role,pinned_at
+                 FROM skill_session_pins
+                 WHERE request_id=?1 AND revision_id=?2
+                 ORDER BY pinned_at ASC,session_id ASC LIMIT 1",
             )
             .bind(input.request_id)
-            .bind(input.revision_id)
+            .bind(&revision.revision_id)
             .fetch_optional(&mut *transaction)
             .await?
         };
-        if pinned.is_none() {
+        let Some(pin_row) = pin_row else {
             return Err(Error::Conflict(
                 "skill revision must be pinned for the session/request before a use is recorded",
             ));
+        };
+        let pin = pin_from_row(&pin_row)?;
+        if pin.revision_id != revision.revision_id
+            || pin.skill_id != revision.skill_id
+            || pin.content_sha256 != revision.content_sha256
+            || pin.request_id.as_deref() != Some(input.request_id)
+            || pin.project_id != project_id
+            || input
+                .session_id
+                .is_some_and(|session_id| pin.session_id != session_id)
+        {
+            return Err(Error::Conflict(
+                "skill use pin does not match the request, project and revision",
+            ));
         }
+
         let verified = i64::from(input.verified && input.outcome == "SUCCESS");
+        let dedupe_key = skill_use_dedupe_key(
+            &revision.revision_id,
+            input.request_id,
+            input.session_id,
+            input.role,
+            input.outcome,
+            verified,
+            input.evidence,
+        );
+        let existing: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT id FROM skill_uses WHERE dedupe_key=?1")
+                .bind(&dedupe_key)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        if existing.is_some() {
+            transaction.rollback().await?;
+            return self.skill_revision(&revision.revision_id).await;
+        }
         sqlx::query::query(
             "INSERT INTO skill_uses
              (id,revision_id,content_sha256,project_id,request_id,session_id,role,
-              outcome,verified,evidence,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+              outcome,verified,evidence,dedupe_key,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(&revision.revision_id)
         .bind(&revision.content_sha256)
-        .bind(&revision.project_id)
+        .bind(&project_id)
         .bind(input.request_id)
         .bind(input.session_id)
         .bind(input.role)
         .bind(input.outcome)
         .bind(verified)
         .bind(input.evidence)
+        .bind(&dedupe_key)
         .bind(&now)
         .execute(&mut *transaction)
         .await?;
@@ -1329,7 +1575,8 @@ impl Database {
             "SELECT p.revision_id
              FROM skill_session_pins p
              JOIN intake_requests ir ON ir.id=p.request_id
-             WHERE ir.campaign_id=?1 AND p.role='implementer'
+             WHERE ir.campaign_id=?1
+               AND p.role IN ('implementer','repairer','reviewer','verifier')
              ORDER BY p.pinned_at ASC,p.revision_id ASC",
         )
         .bind(campaign_id)
@@ -1342,17 +1589,20 @@ impl Database {
             if !seen.insert(revision_id.clone()) {
                 continue;
             }
-            let Ok(revision) = self.skill_revision(&revision_id).await else {
-                continue;
-            };
-            if revision.status != SkillStatus::Active
-                || revision.is_expired(&now)
-                || revision.is_stale(&now)
-            {
-                continue;
+            let revision = self.skill_revision(&revision_id).await?;
+            if revision.status != SkillStatus::Active {
+                return Err(Error::Conflict("adopted skill revision is not active"));
             }
-            if revision.license_reviewed_at.is_none() {
-                continue;
+            if revision.is_expired(&now) {
+                return Err(Error::Conflict("adopted skill revision is expired"));
+            }
+            if revision.is_stale(&now) {
+                return Err(Error::Conflict("adopted skill revision is stale"));
+            }
+            if !revision.license_reviewed() {
+                return Err(Error::Conflict(
+                    "adopted skill revision licence is not reviewed",
+                ));
             }
             skills.push(AssignmentSkill {
                 revision_id: revision.revision_id,
@@ -1382,12 +1632,24 @@ impl Database {
             .map_err(|_| Error::Invalid("skill gap candidates"))?;
         let pinned_json = serde_json::to_string(&gap.pinned_libraries)
             .map_err(|_| Error::Invalid("skill gap pinned libraries"))?;
+        let dedupe_key = skill_gap_dedupe_key(
+            &gap.project_id,
+            gap.request_id.as_deref(),
+            gap.work_unit_id.as_deref(),
+            &gap.role,
+            &gap.capability,
+            gap.library.as_deref(),
+            gap.reason.as_str(),
+            &candidates_json,
+            &pinned_json,
+        );
         let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
         sqlx::query::query(
-            "INSERT INTO skill_gaps
+            "INSERT OR IGNORE INTO skill_gaps
              (id,project_id,request_id,work_unit_id,role,capability,library,reason,
-              candidate_revision_ids_json,pinned_libraries_json,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+              candidate_revision_ids_json,pinned_libraries_json,dedupe_key,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         )
         .bind(&id)
         .bind(&gap.project_id)
@@ -1399,22 +1661,21 @@ impl Database {
         .bind(gap.reason.as_str())
         .bind(&candidates_json)
         .bind(&pinned_json)
+        .bind(&dedupe_key)
         .bind(&now)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
-        Ok(SkillGapRecord {
-            id,
-            project_id: gap.project_id.clone(),
-            request_id: gap.request_id.clone(),
-            work_unit_id: gap.work_unit_id.clone(),
-            role: gap.role.clone(),
-            capability: gap.capability.clone(),
-            library: gap.library.clone(),
-            reason: gap.reason,
-            candidate_revision_ids: gap.candidate_revision_ids.clone(),
-            pinned_libraries: gap.pinned_libraries.clone(),
-            created_at: now,
-        })
+        let row = sqlx::query::query(
+            "SELECT id,project_id,request_id,work_unit_id,role,capability,library,reason,
+                    candidate_revision_ids_json,pinned_libraries_json,created_at
+             FROM skill_gaps WHERE dedupe_key=?1",
+        )
+        .bind(&dedupe_key)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let record = skill_gap_from_row(&row)?;
+        transaction.commit().await?;
+        Ok(record)
     }
 
     pub async fn skill_gaps(&self, project_id: Option<&str>) -> Result<Vec<SkillGapRecord>, Error> {
@@ -1436,29 +1697,7 @@ impl Database {
             .fetch_all(&self.pool)
             .await?
         };
-        let mut gaps = Vec::with_capacity(rows.len());
-        for row in rows {
-            let reason: String = row.try_get("reason")?;
-            let candidates_json: String = row.try_get("candidate_revision_ids_json")?;
-            let pinned_json: String = row.try_get("pinned_libraries_json")?;
-            gaps.push(SkillGapRecord {
-                id: row.try_get("id")?,
-                project_id: row.try_get("project_id")?,
-                request_id: row.try_get("request_id")?,
-                work_unit_id: row.try_get("work_unit_id")?,
-                role: row.try_get("role")?,
-                capability: row.try_get("capability")?,
-                library: row.try_get("library")?,
-                reason: SkillGapReason::parse(&reason)
-                    .ok_or(Error::Invalid("stored skill gap reason"))?,
-                candidate_revision_ids: serde_json::from_str(&candidates_json)
-                    .map_err(|_| Error::Invalid("stored skill gap candidates"))?,
-                pinned_libraries: serde_json::from_str(&pinned_json)
-                    .map_err(|_| Error::Invalid("stored skill gap pinned libraries"))?,
-                created_at: row.try_get("created_at")?,
-            });
-        }
-        Ok(gaps)
+        rows.iter().map(skill_gap_from_row).collect()
     }
 
     pub async fn record_knowledge_gap(
@@ -1477,12 +1716,24 @@ impl Database {
             .map_err(|_| Error::Invalid("knowledge gap reasons"))?;
         let evidence_json = serde_json::to_string(&input.gap.evidence_refs)
             .map_err(|_| Error::Invalid("knowledge gap evidence"))?;
+        let dedupe_key = knowledge_gap_dedupe_key(
+            input.project_id,
+            input.request_id,
+            input.work_unit_id,
+            input.role,
+            &input.gap.library,
+            &input.gap.query,
+            &reasons_json,
+            input.gap.manifest_version.as_deref(),
+            &evidence_json,
+        );
         let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
         sqlx::query::query(
-            "INSERT INTO knowledge_gaps
+            "INSERT OR IGNORE INTO knowledge_gaps
              (id,project_id,request_id,work_unit_id,role,library,query,reasons_json,
-              manifest_version,evidence_refs_json,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+              manifest_version,evidence_refs_json,dedupe_key,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         )
         .bind(&id)
         .bind(input.project_id)
@@ -1494,22 +1745,21 @@ impl Database {
         .bind(&reasons_json)
         .bind(&input.gap.manifest_version)
         .bind(&evidence_json)
+        .bind(&dedupe_key)
         .bind(&now)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
-        Ok(KnowledgeGapRecord {
-            id,
-            project_id: input.project_id.to_owned(),
-            request_id: input.request_id.map(str::to_owned),
-            work_unit_id: input.work_unit_id.map(str::to_owned),
-            role: input.role.map(str::to_owned),
-            library: input.gap.library.clone(),
-            query: input.gap.query.clone(),
-            reasons: input.gap.reasons.clone(),
-            manifest_version: input.gap.manifest_version.clone(),
-            evidence_refs: input.gap.evidence_refs.clone(),
-            created_at: now,
-        })
+        let row = sqlx::query::query(
+            "SELECT id,project_id,request_id,work_unit_id,role,library,query,reasons_json,
+                    manifest_version,evidence_refs_json,created_at
+             FROM knowledge_gaps WHERE dedupe_key=?1",
+        )
+        .bind(&dedupe_key)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let record = knowledge_gap_from_row(&row)?;
+        transaction.commit().await?;
+        Ok(record)
     }
 
     pub async fn knowledge_gaps(
@@ -1535,36 +1785,20 @@ impl Database {
             .fetch_all(&self.pool)
             .await?
         };
-        let mut gaps = Vec::with_capacity(rows.len());
-        for row in rows {
-            let reasons_json: String = row.try_get("reasons_json")?;
-            let evidence_json: String = row.try_get("evidence_refs_json")?;
-            gaps.push(KnowledgeGapRecord {
-                id: row.try_get("id")?,
-                project_id: row.try_get("project_id")?,
-                request_id: row.try_get("request_id")?,
-                work_unit_id: row.try_get("work_unit_id")?,
-                role: row.try_get("role")?,
-                library: row.try_get("library")?,
-                query: row.try_get("query")?,
-                reasons: serde_json::from_str(&reasons_json)
-                    .map_err(|_| Error::Invalid("stored knowledge gap reasons"))?,
-                manifest_version: row.try_get("manifest_version")?,
-                evidence_refs: serde_json::from_str(&evidence_json)
-                    .map_err(|_| Error::Invalid("stored knowledge gap evidence"))?,
-                created_at: row.try_get("created_at")?,
-            });
-        }
-        Ok(gaps)
+        rows.iter().map(knowledge_gap_from_row).collect()
     }
 
     /// Queue a bounded refresh/research request with an explicit supersedes
-    /// revision instead of mutating review dates or content in place.
+    /// revision instead of mutating review dates or content in place. Replays
+    /// with the same deterministic id are idempotent.
     pub async fn enqueue_skill_refresh(
         &self,
         input: &NewSkillRefreshRequest<'_>,
     ) -> Result<SkillRefreshRequestRecord, Error> {
-        if input.target.trim().is_empty() || input.reason.trim().is_empty() {
+        if input.target.trim().is_empty()
+            || input.target.len() > 200
+            || input.reason.trim().is_empty()
+        {
             return Err(Error::Invalid("skill refresh request"));
         }
         let mut key = format!(
@@ -1580,8 +1814,9 @@ impl Database {
         let _write = self.write_lock.lock().await;
         sqlx::query::query(
             "INSERT OR IGNORE INTO skill_refresh_requests
-             (id,target,project_id,supersedes_revision_id,reason,status,created_at)
-             VALUES (?1,?2,?3,?4,?5,'QUEUED',?6)",
+             (id,target,project_id,supersedes_revision_id,reason,status,claimed_at,
+              completed_at,created_at)
+             VALUES (?1,?2,?3,?4,?5,'QUEUED',NULL,NULL,?6)",
         )
         .bind(&id)
         .bind(input.target)
@@ -1592,43 +1827,161 @@ impl Database {
         .execute(&self.pool)
         .await?;
         let row = sqlx::query::query(
-            "SELECT id,target,project_id,supersedes_revision_id,reason,status,created_at
+            "SELECT id,target,project_id,supersedes_revision_id,reason,status,claimed_at,
+                    completed_at,created_at
              FROM skill_refresh_requests WHERE id=?1",
         )
         .bind(&id)
         .fetch_one(&self.pool)
         .await?;
-        Ok(SkillRefreshRequestRecord {
-            id: row.try_get("id")?,
-            target: row.try_get("target")?,
-            project_id: row.try_get("project_id")?,
-            supersedes_revision_id: row.try_get("supersedes_revision_id")?,
-            reason: row.try_get("reason")?,
-            status: row.try_get("status")?,
-            created_at: row.try_get("created_at")?,
-        })
+        refresh_request_from_row(&row)
     }
 
     pub async fn skill_refresh_requests(&self) -> Result<Vec<SkillRefreshRequestRecord>, Error> {
         let rows = sqlx::query::query(
-            "SELECT id,target,project_id,supersedes_revision_id,reason,status,created_at
+            "SELECT id,target,project_id,supersedes_revision_id,reason,status,claimed_at,
+                    completed_at,created_at
              FROM skill_refresh_requests ORDER BY created_at ASC,id ASC",
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(SkillRefreshRequestRecord {
-                    id: row.try_get("id")?,
-                    target: row.try_get("target")?,
-                    project_id: row.try_get("project_id")?,
-                    supersedes_revision_id: row.try_get("supersedes_revision_id")?,
-                    reason: row.try_get("reason")?,
-                    status: row.try_get("status")?,
-                    created_at: row.try_get("created_at")?,
-                })
-            })
-            .collect()
+        rows.iter().map(refresh_request_from_row).collect()
+    }
+
+    /// Claim a bounded batch of QUEUED refresh requests. Each claimed row
+    /// transitions atomically to CLAIMED with `claimed_at` recorded.
+    pub async fn claim_skill_refresh_requests(
+        &self,
+        limit: u32,
+        now: &str,
+    ) -> Result<Vec<SkillRefreshRequestRecord>, Error> {
+        if limit == 0 || limit > 256 || now.trim().is_empty() {
+            return Err(Error::Invalid("skill refresh request claim"));
+        }
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let ids: Vec<(String,)> = sqlx::query_as::query_as(
+            "SELECT id FROM skill_refresh_requests WHERE status='QUEUED'
+             ORDER BY created_at ASC,id ASC LIMIT ?1",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&mut *transaction)
+        .await?;
+        let mut claimed = Vec::with_capacity(ids.len());
+        for (id,) in ids {
+            sqlx::query::query(
+                "UPDATE skill_refresh_requests
+                 SET status='CLAIMED',claimed_at=?1
+                 WHERE id=?2 AND status='QUEUED'",
+            )
+            .bind(now)
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await?;
+            let row = sqlx::query::query(
+                "SELECT id,target,project_id,supersedes_revision_id,reason,status,claimed_at,
+                        completed_at,created_at
+                 FROM skill_refresh_requests WHERE id=?1",
+            )
+            .bind(&id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            claimed.push(refresh_request_from_row(&row)?);
+        }
+        transaction.commit().await?;
+        Ok(claimed)
+    }
+
+    /// Finish one CLAIMED request as DONE or FAILED with `completed_at`.
+    pub async fn complete_skill_refresh_request(
+        &self,
+        id: &str,
+        outcome: &str,
+        now: &str,
+    ) -> Result<SkillRefreshRequestRecord, Error> {
+        if id.trim().is_empty() || !matches!(outcome, "DONE" | "FAILED") || now.trim().is_empty() {
+            return Err(Error::Invalid("skill refresh request completion"));
+        }
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let current: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT status FROM skill_refresh_requests WHERE id=?1")
+                .bind(id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let Some((status,)) = current else {
+            return Err(Error::NotFound);
+        };
+        if status != "CLAIMED" {
+            return Err(Error::Conflict(
+                "only a claimed skill refresh request can be completed",
+            ));
+        }
+        sqlx::query::query(
+            "UPDATE skill_refresh_requests
+             SET status=?1,completed_at=?2
+             WHERE id=?3 AND status='CLAIMED'",
+        )
+        .bind(outcome)
+        .bind(now)
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+        let row = sqlx::query::query(
+            "SELECT id,target,project_id,supersedes_revision_id,reason,status,claimed_at,
+                    completed_at,created_at
+             FROM skill_refresh_requests WHERE id=?1",
+        )
+        .bind(id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let record = refresh_request_from_row(&row)?;
+        transaction.commit().await?;
+        Ok(record)
+    }
+
+    /// Requeue one FAILED request after an explicit bounded retry decision.
+    pub async fn requeue_skill_refresh_request(
+        &self,
+        id: &str,
+    ) -> Result<SkillRefreshRequestRecord, Error> {
+        if id.trim().is_empty() {
+            return Err(Error::Invalid("skill refresh request requeue"));
+        }
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let current: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT status FROM skill_refresh_requests WHERE id=?1")
+                .bind(id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let Some((status,)) = current else {
+            return Err(Error::NotFound);
+        };
+        if status != "FAILED" {
+            return Err(Error::Conflict(
+                "only a failed skill refresh request can be requeued",
+            ));
+        }
+        sqlx::query::query(
+            "UPDATE skill_refresh_requests
+             SET status='QUEUED',claimed_at=NULL,completed_at=NULL
+             WHERE id=?1 AND status='FAILED'",
+        )
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+        let row = sqlx::query::query(
+            "SELECT id,target,project_id,supersedes_revision_id,reason,status,claimed_at,
+                    completed_at,created_at
+             FROM skill_refresh_requests WHERE id=?1",
+        )
+        .bind(id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let record = refresh_request_from_row(&row)?;
+        transaction.commit().await?;
+        Ok(record)
     }
 }
 
@@ -1697,6 +2050,67 @@ mod tests {
 
     fn license_policy() -> ProjectLicensePolicy {
         ProjectLicensePolicy::allow_only(&["MIT", "Apache-2.0"])
+    }
+
+    async fn insert_request(db: &Database, project_id: &str, request_id: &str) {
+        let now = Utc::now().to_rfc3339();
+        let mut connection = db.pool.acquire().await.unwrap();
+        sqlx::query::query("PRAGMA foreign_keys=OFF")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "INSERT INTO intake_requests
+             (id,project_id,objective,mode,profile_id,profile_revision_id,profile_revision,
+              profile_hash,profile_name,action_id,delegation_id,lead_request_id,campaign_id,
+              submission_json,submission_hash,idempotency_key,created_at,updated_at)
+             VALUES (?1,?2,'objective','REVIEW_PLAN','profile','profile-revision',1,
+                     'hash','profile',?3,'delegation',?4,NULL,
+                     '{}','hash',?5,?6,?6)",
+        )
+        .bind(request_id)
+        .bind(project_id)
+        .bind(format!("action-{request_id}"))
+        .bind(format!("lead-{request_id}"))
+        .bind(format!("intake-{request_id}"))
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    }
+
+    async fn save_active_revision_variant(
+        db: &Database,
+        pack: &crate::knowledge::KnowledgePack,
+        project_id: &str,
+        request_id: &str,
+        skill_id: &str,
+        capability: &str,
+        marker: &str,
+    ) -> SkillRevision {
+        let mut proposal = proposal_for(pack, skill_id, capability, project_id, request_id);
+        proposal
+            .sections
+            .best_practices
+            .push(format!("variant marker: {marker}"));
+        proposal.content_sha256 = proposal.canonical_content_sha256();
+        let revision = validate_skill_proposal(
+            &proposal,
+            &policy(),
+            &[PersistedKnowledgePack::from_knowledge_pack(pack)],
+            &license_policy(),
+            &facts(project_id, request_id, capability),
+            &Utc::now().to_rfc3339(),
+        )
+        .unwrap();
+        let saved = db.save_skill_revision(&revision).await.unwrap();
+        let saved = db
+            .review_skill_license(&saved.revision_id, "owner", "MIT")
+            .await
+            .unwrap();
+        db.activate_skill_revision(&saved.revision_id, "core")
+            .await
+            .unwrap()
     }
 
     fn knowledge_pack() -> crate::knowledge::KnowledgePack {
@@ -2313,12 +2727,21 @@ mod tests {
         assert_eq!(skill.scope, SkillScope::Run);
         assert_eq!(skill.license_reviewed_at, Some(now.clone()));
         assert_eq!(
+            skill.license_reviewed_by.as_deref(),
+            Some("migration:0124"),
+            "legacy licence review must name the migration actor"
+        );
+        assert_eq!(
             skill.source_refs[0].source_ref,
             "https://context7.com/chronotope/chrono"
         );
         let uses = db.skill_uses(&skill.revision_id).await.unwrap();
         assert_eq!(uses.len(), 1);
         assert_eq!(uses[0].outcome, "SUCCESS");
+        assert_eq!(
+            uses[0].role, "implementer",
+            "legacy adoption role join is deterministic"
+        );
         assert!(
             !uses[0].verified,
             "legacy uses were not verification-tracked"
@@ -2367,6 +2790,759 @@ mod tests {
                 .unwrap();
             assert!(row.is_none(), "legacy table must be dropped: {dropped}");
         }
+        db.close().await;
+        let _ = std::fs::remove_dir_all(subset);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn global_skill_use_uses_validated_request_project_and_pin_request() {
+        let path = temp_path("skill-global-use");
+        let db = Database::open(&path).await.unwrap();
+        let (project_id, request_id) = seed_project_and_request(&db).await;
+        let pack = knowledge_pack();
+        db.save_agentic_knowledge_pack(&NewAgenticKnowledgePack {
+            request_id: &request_id,
+            project_id: &project_id,
+            pack: &pack,
+            provider: "CONTEXT7_MCP",
+            source_url: &pack.sources[0].url,
+        })
+        .await
+        .unwrap();
+        let proposal = proposal_for(
+            &pack,
+            "global-skill",
+            "global-cap",
+            &project_id,
+            &request_id,
+        );
+        let mut revision = validate_skill_proposal(
+            &proposal,
+            &policy(),
+            &[PersistedKnowledgePack::from_knowledge_pack(&pack)],
+            &license_policy(),
+            &facts(&project_id, &request_id, "global-cap"),
+            &Utc::now().to_rfc3339(),
+        )
+        .unwrap();
+        let now = Utc::now().to_rfc3339();
+        revision.scope = SkillScope::Global;
+        revision.project_id = None;
+        revision.request_id = None;
+        revision.status = SkillStatus::Active;
+        revision.license_reviewed_at = Some(now.clone());
+        revision.license_reviewed_by = Some("owner".into());
+        let saved = db.save_skill_revision(&revision).await.unwrap();
+        assert_eq!(saved.scope, SkillScope::Global);
+        assert!(saved.project_id.is_none());
+
+        let pin = db
+            .pin_skill_revision(&NewSkillSessionPin {
+                session_id: "global-session",
+                revision_id: &saved.revision_id,
+                project_id: &project_id,
+                request_id: Some(&request_id),
+                role: "implementer",
+            })
+            .await
+            .unwrap();
+        assert_eq!(pin.project_id, project_id);
+        let used = db
+            .record_skill_use(&NewSkillUse {
+                revision_id: &saved.revision_id,
+                request_id: &request_id,
+                session_id: Some("global-session"),
+                role: "implementer",
+                outcome: "SUCCESS",
+                verified: true,
+                evidence: "global skill applied",
+            })
+            .await
+            .unwrap();
+        assert_eq!(used.scope, SkillScope::Global);
+        let uses = db.skill_uses(&saved.revision_id).await.unwrap();
+        assert_eq!(uses.len(), 1);
+        assert_eq!(uses[0].project_id, project_id);
+
+        // A use addressed by request B cannot borrow request A's pin.
+        insert_request(&db, &project_id, "request-other").await;
+        let error = db
+            .record_skill_use(&NewSkillUse {
+                revision_id: &saved.revision_id,
+                request_id: "request-other",
+                session_id: Some("global-session"),
+                role: "implementer",
+                outcome: "SUCCESS",
+                verified: true,
+                evidence: "borrowed pin",
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Conflict(_)), "got {error:?}");
+        assert_eq!(db.skill_uses(&saved.revision_id).await.unwrap().len(), 1);
+
+        // NULL project_id and incoherent project/request pairs fail in the DB.
+        let null_insert = sqlx::query::query(
+            "INSERT INTO skill_uses
+             (id,revision_id,content_sha256,project_id,request_id,session_id,role,
+              outcome,verified,evidence,dedupe_key,created_at)
+             VALUES ('bad-null',?1,?2,NULL,?3,NULL,'implementer','SUCCESS',1,'e','k',?4)",
+        )
+        .bind(&saved.revision_id)
+        .bind(&saved.content_sha256)
+        .bind(&request_id)
+        .bind(&now)
+        .execute(&db.pool)
+        .await;
+        assert!(null_insert.is_err());
+        let incoherent_insert = sqlx::query::query(
+            "INSERT INTO skill_uses
+             (id,revision_id,content_sha256,project_id,request_id,session_id,role,
+              outcome,verified,evidence,dedupe_key,created_at)
+             VALUES ('bad-project',?1,?2,'other-project',?3,NULL,'implementer','SUCCESS',1,'e','k2',?4)",
+        )
+        .bind(&saved.revision_id)
+        .bind(&saved.content_sha256)
+        .bind(&request_id)
+        .bind(&now)
+        .execute(&db.pool)
+        .await;
+        assert!(incoherent_insert.is_err());
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn identical_skill_uses_are_idempotent_and_do_not_auto_promote() {
+        let path = temp_path("skill-use-dedupe");
+        let db = Database::open(&path).await.unwrap();
+        let (project_id, request_id) = seed_project_and_request(&db).await;
+        let pack = knowledge_pack();
+        db.save_agentic_knowledge_pack(&NewAgenticKnowledgePack {
+            request_id: &request_id,
+            project_id: &project_id,
+            pack: &pack,
+            provider: "CONTEXT7_MCP",
+            source_url: &pack.sources[0].url,
+        })
+        .await
+        .unwrap();
+        let revision = save_active_revision(
+            &db,
+            &pack,
+            &project_id,
+            &request_id,
+            "dedupe-skill",
+            "dedupe-cap",
+        )
+        .await;
+        db.pin_skill_revision(&NewSkillSessionPin {
+            session_id: "dedupe-session",
+            revision_id: &revision.revision_id,
+            project_id: &project_id,
+            request_id: Some(&request_id),
+            role: "implementer",
+        })
+        .await
+        .unwrap();
+        let use_input = NewSkillUse {
+            revision_id: &revision.revision_id,
+            request_id: &request_id,
+            session_id: Some("dedupe-session"),
+            role: "implementer",
+            outcome: "SUCCESS",
+            verified: true,
+            evidence: "identical evidence",
+        };
+        let first = db.record_skill_use(&use_input).await.unwrap();
+        assert_eq!(first.scope, SkillScope::Run);
+        let replay = db.record_skill_use(&use_input).await.unwrap();
+        assert_eq!(replay.scope, SkillScope::Run);
+        assert_eq!(db.skill_uses(&revision.revision_id).await.unwrap().len(), 1);
+        assert_eq!(
+            db.verified_skill_success_count(&revision.revision_id)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.skill_revision(&revision.revision_id)
+                .await
+                .unwrap()
+                .scope,
+            SkillScope::Run
+        );
+
+        let second = db
+            .record_skill_use(&NewSkillUse {
+                evidence: "distinct verified evidence",
+                ..use_input
+            })
+            .await
+            .unwrap();
+        assert_eq!(second.scope, SkillScope::Project);
+        let uses = db.skill_uses(&revision.revision_id).await.unwrap();
+        assert_eq!(uses.len(), 2);
+        assert_eq!(
+            db.verified_skill_success_count(&revision.revision_id)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            uses.iter()
+                .filter(|record| record.project_id == project_id)
+                .count(),
+            2
+        );
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn adopted_skills_include_all_pin_roles_and_surface_inactive_revisions() {
+        let path = temp_path("skill-adopted-roles");
+        let db = Database::open(&path).await.unwrap();
+        let (project_id, request_id) = seed_project_and_request(&db).await;
+        let pack = knowledge_pack();
+        db.save_agentic_knowledge_pack(&NewAgenticKnowledgePack {
+            request_id: &request_id,
+            project_id: &project_id,
+            pack: &pack,
+            provider: "CONTEXT7_MCP",
+            source_url: &pack.sources[0].url,
+        })
+        .await
+        .unwrap();
+        let campaign_id = "campaign-skill";
+        let mut revisions = Vec::new();
+        for (role, skill_id) in [
+            ("implementer", "skill-impl"),
+            ("repairer", "skill-repair"),
+            ("reviewer", "skill-review"),
+            ("verifier", "skill-verify"),
+        ] {
+            let revision = save_active_revision_variant(
+                &db,
+                &pack,
+                &project_id,
+                &request_id,
+                skill_id,
+                skill_id,
+                role,
+            )
+            .await;
+            db.pin_skill_revision(&NewSkillSessionPin {
+                session_id: "role-session",
+                revision_id: &revision.revision_id,
+                project_id: &project_id,
+                request_id: Some(&request_id),
+                role,
+            })
+            .await
+            .unwrap();
+            revisions.push(revision);
+        }
+        let adopted = db.adopted_skills_for_campaign(campaign_id).await.unwrap();
+        assert_eq!(adopted.len(), 4);
+        for role_revision in &revisions {
+            assert!(
+                adopted
+                    .iter()
+                    .any(|skill| skill.revision_id == role_revision.revision_id)
+            );
+        }
+
+        db.revoke_skill_revision(&revisions[1].revision_id, "unsafe")
+            .await
+            .unwrap();
+        let error = db
+            .adopted_skills_for_campaign(campaign_id)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Conflict(_)),
+            "inactive adopted revision must surface as an error: {error:?}"
+        );
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn skill_and_knowledge_gaps_dedupe_by_natural_key() {
+        let path = temp_path("skill-gap-dedupe");
+        let db = Database::open(&path).await.unwrap();
+        let (project_id, request_id) = seed_project_and_request(&db).await;
+        let gap = SkillGap {
+            project_id: project_id.clone(),
+            request_id: Some(request_id.clone()),
+            work_unit_id: Some("unit-1".into()),
+            role: "implementer".into(),
+            capability: "sqlite-access".into(),
+            library: Some("rusqlite".into()),
+            reason: SkillGapReason::NoActiveRevision,
+            candidate_revision_ids: vec!["rev-a".into()],
+            pinned_libraries: vec!["rusqlite".into()],
+        };
+        let first = db
+            .record_skill_gap(&NewSkillGapRecord { gap: &gap })
+            .await
+            .unwrap();
+        let replay = db
+            .record_skill_gap(&NewSkillGapRecord { gap: &gap })
+            .await
+            .unwrap();
+        assert_eq!(first.id, replay.id);
+        assert_eq!(db.skill_gaps(Some(&project_id)).await.unwrap().len(), 1);
+        let mut other = gap.clone();
+        other.capability = "other-capability".into();
+        let second = db
+            .record_skill_gap(&NewSkillGapRecord { gap: &other })
+            .await
+            .unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(db.skill_gaps(Some(&project_id)).await.unwrap().len(), 2);
+
+        let knowledge_gap = crate::knowledge::KnowledgeGap {
+            library: "chrono".into(),
+            query: "format timestamps".into(),
+            reasons: vec!["named in objective".into()],
+            manifest_version: Some("*".into()),
+            evidence_refs: vec!["Cargo.toml".into()],
+        };
+        let knowledge_input = NewKnowledgeGapRecord {
+            project_id: &project_id,
+            request_id: Some(&request_id),
+            work_unit_id: Some("unit-1"),
+            role: Some("implementer"),
+            gap: &knowledge_gap,
+        };
+        let first_knowledge = db.record_knowledge_gap(&knowledge_input).await.unwrap();
+        let replay_knowledge = db.record_knowledge_gap(&knowledge_input).await.unwrap();
+        assert_eq!(first_knowledge.id, replay_knowledge.id);
+        assert_eq!(db.knowledge_gaps(Some(&project_id)).await.unwrap().len(), 1);
+        let mut other_knowledge = knowledge_gap.clone();
+        other_knowledge.query = "other query".into();
+        db.record_knowledge_gap(&NewKnowledgeGapRecord {
+            gap: &other_knowledge,
+            ..knowledge_input
+        })
+        .await
+        .unwrap();
+        assert_eq!(db.knowledge_gaps(Some(&project_id)).await.unwrap().len(), 2);
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn revision_load_verifies_integrity_and_events_reject_incoherent_transitions() {
+        let path = temp_path("skill-event-guards");
+        let db = Database::open(&path).await.unwrap();
+        let (project_id, request_id) = seed_project_and_request(&db).await;
+        let pack = knowledge_pack();
+        db.save_agentic_knowledge_pack(&NewAgenticKnowledgePack {
+            request_id: &request_id,
+            project_id: &project_id,
+            pack: &pack,
+            provider: "CONTEXT7_MCP",
+            source_url: &pack.sources[0].url,
+        })
+        .await
+        .unwrap();
+        let revision = save_active_revision(
+            &db,
+            &pack,
+            &project_id,
+            &request_id,
+            "guard-skill",
+            "guard-cap",
+        )
+        .await;
+
+        // Direct incoherent event is rejected: REVOKED event cannot carry ACTIVE.
+        let now = Utc::now().to_rfc3339();
+        let invalid = sqlx::query::query(
+            "INSERT INTO skill_revision_events
+             (id,revision_id,sequence,event_type,status,scope,actor,reason,created_at)
+             VALUES ('bad-revoked',?1,2,'REVOKED','ACTIVE','RUN','core','bad',?2)",
+        )
+        .bind(&revision.revision_id)
+        .bind(&now)
+        .execute(&db.pool)
+        .await;
+        assert!(invalid.is_err(), "REVOKED with ACTIVE must fail closed");
+
+        db.revoke_skill_revision(&revision.revision_id, "unsafe")
+            .await
+            .unwrap();
+        let revoked = db.skill_revision(&revision.revision_id).await.unwrap();
+        assert_eq!(revoked.status, SkillStatus::Revoked);
+        let reactivate_event = sqlx::query::query(
+            "INSERT INTO skill_revision_events
+             (id,revision_id,sequence,event_type,status,scope,actor,reason,created_at)
+             VALUES ('bad-activate',?1,3,'ACTIVATED','ACTIVE','RUN','core','bad',?2)",
+        )
+        .bind(&revision.revision_id)
+        .bind(&now)
+        .execute(&db.pool)
+        .await;
+        assert!(
+            reactivate_event.is_err(),
+            "REVOKED -> ACTIVE must fail closed"
+        );
+        assert!(
+            db.activate_skill_revision(&revision.revision_id, "core")
+                .await
+                .is_err()
+        );
+
+        // Loading a revision with tampered content fails verification with a typed error.
+        sqlx::query::query("DROP TRIGGER skill_revisions_immutable_update")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query::query("UPDATE skill_revisions SET content='tampered' WHERE revision_id=?1")
+            .bind(&revision.revision_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let error = db.skill_revision(&revision.revision_id).await.unwrap_err();
+        assert!(matches!(error, Error::SkillRegistry(_)), "got {error:?}");
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn session_pins_allow_one_revision_per_skill_per_session() {
+        let path = temp_path("skill-pin-unique");
+        let db = Database::open(&path).await.unwrap();
+        let (project_id, request_id) = seed_project_and_request(&db).await;
+        let pack = knowledge_pack();
+        db.save_agentic_knowledge_pack(&NewAgenticKnowledgePack {
+            request_id: &request_id,
+            project_id: &project_id,
+            pack: &pack,
+            provider: "CONTEXT7_MCP",
+            source_url: &pack.sources[0].url,
+        })
+        .await
+        .unwrap();
+        let first = save_active_revision_variant(
+            &db,
+            &pack,
+            &project_id,
+            &request_id,
+            "pinned-skill",
+            "pinned-cap",
+            "one",
+        )
+        .await;
+        let second = save_active_revision_variant(
+            &db,
+            &pack,
+            &project_id,
+            &request_id,
+            "pinned-skill",
+            "pinned-cap",
+            "two",
+        )
+        .await;
+        assert_ne!(first.revision_id, second.revision_id);
+        db.pin_skill_revision(&NewSkillSessionPin {
+            session_id: "pin-session",
+            revision_id: &first.revision_id,
+            project_id: &project_id,
+            request_id: Some(&request_id),
+            role: "implementer",
+        })
+        .await
+        .unwrap();
+        let conflict = db
+            .pin_skill_revision(&NewSkillSessionPin {
+                session_id: "pin-session",
+                revision_id: &second.revision_id,
+                project_id: &project_id,
+                request_id: Some(&request_id),
+                role: "implementer",
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(conflict, Error::Conflict(_)));
+        let raw_duplicate = sqlx::query::query(
+            "INSERT INTO skill_session_pins
+             (session_id,revision_id,content_sha256,skill_id,project_id,request_id,role,pinned_at)
+             VALUES ('pin-session',?1,?2,'pinned-skill',?3,?4,'implementer',?5)",
+        )
+        .bind(&second.revision_id)
+        .bind(&second.content_sha256)
+        .bind(&project_id)
+        .bind(&request_id)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&db.pool)
+        .await;
+        assert!(
+            raw_duplicate.is_err(),
+            "session/skill unique index must reject duplicates"
+        );
+        assert!(
+            db.pin_skill_revision(&NewSkillSessionPin {
+                session_id: "bad\nsession",
+                revision_id: &second.revision_id,
+                project_id: &project_id,
+                request_id: Some(&request_id),
+                role: "implementer",
+            })
+            .await
+            .is_err()
+        );
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn migration_0127_upgrades_legacy_registry_integrity() {
+        let path = temp_path("skill-upgrade-0127");
+        let repo_migrations =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+        let subset =
+            std::env::temp_dir().join(format!("factory-migrations-pre0127-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&subset).unwrap();
+        for entry in std::fs::read_dir(&repo_migrations).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(version) = name
+                .split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if version < 127 && name.ends_with(".sql") {
+                std::fs::copy(entry.path(), subset.join(name.as_ref())).unwrap();
+            }
+        }
+        let options = sqlx_sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = sqlx_sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::migrate::Migrator::new(subset.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let now = Utc::now().to_rfc3339();
+        let mut connection = pool.acquire().await.unwrap();
+        sqlx::query::query("PRAGMA foreign_keys=OFF")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "INSERT INTO projects(id,repository,base_commit,created_at,identity)
+             VALUES ('project-legacy','/legacy',?1,?2,'')",
+        )
+        .bind("a".repeat(40))
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO intake_requests
+             (id,project_id,objective,mode,profile_id,profile_revision_id,profile_revision,
+              profile_hash,profile_name,action_id,delegation_id,lead_request_id,campaign_id,
+              submission_json,submission_hash,idempotency_key,created_at,updated_at)
+             VALUES ('request-legacy','project-legacy','objective','REVIEW_PLAN',
+                     'profile','profile-revision',1,'hash','profile','action','delegation',
+                     'lead',NULL,'{}','hash','intake-legacy',?1,?1)",
+        )
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        let content = "legacy global content";
+        let content_sha = sha256_hex_db(content.as_bytes());
+        sqlx::query::query(
+            "INSERT INTO skill_revisions
+             (revision_id,skill_id,project_id,request_id,name,description,capability,
+              content,content_sha256,sections_json,source_refs_json,provenance,license,
+              compatibility_json,review_after,expires_at,created_at,supersedes_revision_id,
+              owner_approved_by,initial_status,initial_scope,source_kind,legacy_id)
+             VALUES ('rev-global-legacy','global-skill',NULL,NULL,'Global','desc','global-cap',
+                     ?1,?2,'{\"purpose\":\"purpose\",\"bestPractices\":[\"bp\"]}','[]',
+                     'OFFICIAL_DOCUMENTATION','MIT',
+                     '{\"languages\":[\"rust\"],\"frameworks\":[],\"versions\":[]}',
+                     '2027-01-01T00:00:00Z',NULL,?3,NULL,NULL,'CANDIDATE','GLOBAL','PROPOSAL',NULL)",
+        )
+        .bind(content)
+        .bind(&content_sha)
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO skill_revision_events
+             (id,revision_id,sequence,event_type,status,scope,actor,reason,license_reviewed_at,
+              license_reviewed_by,reviewed_license,created_at)
+             VALUES ('event-legacy','rev-global-legacy',1,'CREATED','CANDIDATE','GLOBAL',
+                     'migration:0124','migrated',?1,NULL,'MIT',?1)",
+        )
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO skill_uses
+             (id,revision_id,content_sha256,project_id,request_id,session_id,role,outcome,
+              verified,evidence,created_at)
+             VALUES ('use-a','rev-global-legacy',?1,'project-legacy','request-legacy','s1',
+                     'implementer','SUCCESS',1,'same evidence',?2),
+                    ('use-b','rev-global-legacy',?1,'project-legacy','request-legacy','s1',
+                     'implementer','SUCCESS',1,'same evidence',?2)",
+        )
+        .bind(&content_sha)
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO skill_gaps
+             (id,project_id,request_id,work_unit_id,role,capability,library,reason,
+              candidate_revision_ids_json,pinned_libraries_json,created_at)
+             VALUES ('gap-a','project-legacy','request-legacy',NULL,'implementer','cap','lib',
+                     'NO_ACTIVE_REVISION','[]','[]',?1),
+                    ('gap-b','project-legacy','request-legacy',NULL,'implementer','cap','lib',
+                     'NO_ACTIVE_REVISION','[]','[]',?1)",
+        )
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO knowledge_gaps
+             (id,project_id,request_id,work_unit_id,role,library,query,reasons_json,
+              manifest_version,evidence_refs_json,created_at)
+             VALUES ('kgap-a','project-legacy','request-legacy',NULL,'implementer','chrono',
+                     'query','[\"reason\"]',NULL,'[]',?1),
+                    ('kgap-b','project-legacy','request-legacy',NULL,'implementer','chrono',
+                     'query','[\"reason\"]',NULL,'[]',?1)",
+        )
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO skill_session_pins
+             (session_id,revision_id,content_sha256,skill_id,project_id,request_id,role,pinned_at)
+             VALUES ('session-legacy','rev-global-legacy',?1,'global-skill','project-legacy',
+                     'request-legacy','implementer',?2)",
+        )
+        .bind(&content_sha)
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO skill_refresh_requests
+             (id,target,project_id,supersedes_revision_id,reason,status,created_at)
+             VALUES ('refresh-legacy','global-skill','project-legacy','rev-global-legacy',
+                     'legacy queued','QUEUED',?1)",
+        )
+        .bind(&now)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        drop(connection);
+        pool.close().await;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let db = Database::open(&path).await.unwrap();
+        let (reviewed_by,): (Option<String>,) = sqlx::query_as::query_as(
+            "SELECT license_reviewed_by FROM skill_revision_events WHERE id='event-legacy'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(reviewed_by.as_deref(), Some("migration:0124"));
+        let uses = db.skill_uses("rev-global-legacy").await.unwrap();
+        assert_eq!(uses.len(), 1, "identical legacy uses are deduplicated");
+        assert_eq!(uses[0].project_id, "project-legacy");
+        let gaps = db.skill_gaps(Some("project-legacy")).await.unwrap();
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].id, "gap-a");
+        let knowledge_gaps = db.knowledge_gaps(Some("project-legacy")).await.unwrap();
+        assert_eq!(knowledge_gaps.len(), 1);
+        assert_eq!(knowledge_gaps[0].id, "kgap-a");
+
+        // Re-recording the same natural gap reuses the migrated row.
+        let same_gap = SkillGap {
+            project_id: "project-legacy".into(),
+            request_id: Some("request-legacy".into()),
+            work_unit_id: None,
+            role: "implementer".into(),
+            capability: "cap".into(),
+            library: Some("lib".into()),
+            reason: SkillGapReason::NoActiveRevision,
+            candidate_revision_ids: vec![],
+            pinned_libraries: vec![],
+        };
+        let replay_gap = db
+            .record_skill_gap(&NewSkillGapRecord { gap: &same_gap })
+            .await
+            .unwrap();
+        assert_eq!(replay_gap.id, "gap-a");
+        assert_eq!(
+            db.skill_gaps(Some("project-legacy")).await.unwrap().len(),
+            1
+        );
+
+        let requests = db.skill_refresh_requests().await.unwrap();
+        let legacy_request = requests
+            .iter()
+            .find(|request| request.id == "refresh-legacy")
+            .unwrap();
+        assert_eq!(legacy_request.status, "QUEUED");
+        assert!(legacy_request.claimed_at.is_none());
+        assert!(legacy_request.completed_at.is_none());
+        let claimed = db
+            .claim_skill_refresh_requests(1, "2026-12-24T00:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(claimed[0].id, "refresh-legacy");
+        let done = db
+            .complete_skill_refresh_request("refresh-legacy", "DONE", "2026-12-24T00:01:00Z")
+            .await
+            .unwrap();
+        assert_eq!(done.status, "DONE");
+        assert!(done.claimed_at.is_some());
+        assert!(done.completed_at.is_some());
+
+        let bad_event = sqlx::query::query(
+            "INSERT INTO skill_revision_events
+             (id,revision_id,sequence,event_type,status,scope,actor,reason,created_at)
+             VALUES ('bad','rev-global-legacy',2,'REVOKED','ACTIVE','GLOBAL','core','bad',?1)",
+        )
+        .bind(&now)
+        .execute(&db.pool)
+        .await;
+        assert!(bad_event.is_err());
+        let bad_transition = sqlx::query::query(
+            "UPDATE skill_refresh_requests SET status='FAILED',completed_at=?1
+             WHERE id='refresh-legacy'",
+        )
+        .bind(&now)
+        .execute(&db.pool)
+        .await;
+        assert!(bad_transition.is_err());
         db.close().await;
         let _ = std::fs::remove_dir_all(subset);
         let _ = std::fs::remove_file(path);

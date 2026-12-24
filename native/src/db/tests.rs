@@ -2953,15 +2953,15 @@ async fn deterministic_reviewer_pass_waits_for_verifier_without_a_runtime_toggle
         .await
         .unwrap();
     assert_eq!(result.gate.unwrap().outcome, GateOutcome::Accepted);
-    let columns: Vec<(String,)> =
-        sqlx::query_as::query_as("SELECT name FROM pragma_table_info('factory_settings')")
-            .fetch_all(&fixture.db.pool)
-            .await
-            .unwrap();
-    assert!(
-        !columns
-            .iter()
-            .any(|(name,)| name == concat!("semantic", "_review_enabled"))
+    let settings_tables: (i64,) = sqlx::query_as::query_as(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='factory_settings'",
+    )
+    .fetch_one(&fixture.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        settings_tables.0, 0,
+        "orphaned factory_settings compatibility table must be removed"
     );
     fixture.db.close().await;
     let _ = std::fs::remove_file(fixture.root.join("factory.sqlite"));
@@ -5790,25 +5790,15 @@ async fn gate_blocks_when_verifier_receipt_lacks_a_frozen_oracle_digest() {
 }
 
 #[tokio::test]
-async fn factory_settings_schema_has_no_semantic_review_columns() {
+async fn factory_settings_table_is_removed() {
     let fixture = candidate_fixture().await;
-    let columns: Vec<(String,)> = sqlx::query_as::query_as(
-        "SELECT name FROM pragma_table_info('factory_settings') ORDER BY cid",
+    let exists: (i64,) = sqlx::query_as::query_as(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='factory_settings'",
     )
-    .fetch_all(&fixture.db.pool)
+    .fetch_one(&fixture.db.pool)
     .await
     .unwrap();
-    let names: Vec<&str> = columns.iter().map(|(name,)| name.as_str()).collect();
-    assert_eq!(names, vec!["id", "updated_at"]);
-    assert!(
-        sqlx::query::query(concat!(
-            "UPDATE factory_settings SET semantic",
-            "_review_enabled=1 WHERE id=1"
-        ))
-        .execute(&fixture.db.pool)
-        .await
-        .is_err()
-    );
+    assert_eq!(exists.0, 0);
     fixture.db.close().await;
     let _ = std::fs::remove_file(fixture.root.join("factory.sqlite"));
 }
@@ -5961,6 +5951,7 @@ async fn provision_reviewer_session(
     (session.session_id, principal, route)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_canonical_review_verdict(
     fixture: &CandidateFixture,
     campaign_id: &str,
@@ -6468,6 +6459,32 @@ async fn canonical_duplicate_or_corrupt_review_verdicts_block_the_gate() {
     let _ = std::fs::remove_file(corrupt.root.join("factory.sqlite"));
 }
 
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{label}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn scalar_string(db: &Database, sql: &str) -> String {
+    sqlx::query_scalar::query_scalar::<_, String>(sql)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+}
+
 fn copy_migrations_through_for_test(root: &std::path::Path, maximum: u32) -> std::path::PathBuf {
     let directory = root.join("migrations");
     std::fs::create_dir_all(&directory).unwrap();
@@ -6487,6 +6504,674 @@ fn copy_migrations_through_for_test(root: &std::path::Path, maximum: u32) -> std
         }
     }
     directory
+}
+
+#[tokio::test]
+async fn migration_0114_baseline_upgrade_remaps_every_legacy_role_and_new_columns() {
+    let temp = TempDir::new("factory-baseline-0114");
+    let root = temp.path();
+    let migrations = copy_migrations_through_for_test(root, 114);
+    let path = root.join("factory.sqlite");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    sqlx::migrate::Migrator::new(migrations.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    let fixture_sql = r#"
+DROP TRIGGER IF EXISTS agent_role_route_revisions_immutable_update;
+UPDATE agent_role_route_revisions SET enabled=1,provider='opencode-go',model='deepseek-v4.1-flash' WHERE role='supervisor' AND revision=1;
+UPDATE agent_role_route_revisions SET enabled=1,provider='opencode-go',model='deepseek-v4.1-flash' WHERE role='semantic_reviewer' AND revision=1;
+UPDATE agent_role_route_revisions SET enabled=1,provider='codex',model='gpt-6-luna' WHERE role='reviewer_security' AND revision=1;
+INSERT INTO projects(id,repository,base_commit,created_at,identity)
+  VALUES ('legacy-project','/legacy','__BASE__','__NOW__','legacy');
+INSERT INTO actions(id,project_id,objective,provider,model,risk,status,objective_sha256,created_at)
+  VALUES ('action-legacy','legacy-project','objective','opencode','deepseek-v4.1-flash','R0','AUTHORIZED','__HASH__','__NOW__');
+INSERT INTO campaigns(id,action_id,status,created_at)
+  VALUES ('legacy-campaign','action-legacy','AUTHORIZED','__NOW__');
+INSERT INTO runs(id,campaign_id,status,created_at)
+  VALUES ('run-legacy','legacy-campaign','QUEUED','__NOW__');
+INSERT INTO attempts(id,run_id,status,created_at)
+  VALUES ('attempt-legacy','run-legacy','ACCEPTED','__NOW__');
+INSERT INTO candidates(id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at)
+  VALUES ('candidate-legacy','attempt-legacy','__HASH__','__BASE__','__BASE__','worker','__NOW__');
+INSERT INTO agent_principals(identity_id,role,principal_id,created_by,created_at) VALUES
+  ('sup-id','supervisor','sup-principal','fixture','__NOW__'),
+  ('sem-id','semantic_reviewer','sem-principal','fixture','__NOW__'),
+  ('sec-id','reviewer_security','sec-principal','fixture','__NOW__');
+INSERT INTO agent_sessions(session_id,campaign_id,operation_id,role,identity_id,principal_id,
+  role_definition_revision,route_revision,tool_pack,state,provider,model,created_at,updated_at) VALUES
+  ('session-sup','legacy-campaign','op-1','supervisor','sup-id','sup-principal',1,1,'SUPERVISION','ACTIVE','opencode-go','deepseek-v4.1-flash','__NOW__','__NOW__'),
+  ('session-sem','legacy-campaign','op-1','semantic_reviewer','sem-id','sem-principal',1,1,'REVIEW','ACTIVE','opencode-go','deepseek-v4.1-flash','__NOW__','__NOW__'),
+  ('session-sec','legacy-campaign','op-1','reviewer_security','sec-id','sec-principal',1,1,'REVIEW','ACTIVE','codex','gpt-6-luna','__NOW__','__NOW__');
+INSERT INTO agent_leases(lease_id,campaign_id,operation_id,work_unit_id,role,session_id,principal_id,
+  paths_json,generation,state,expires_at,created_at,updated_at)
+  VALUES ('lease-legacy','legacy-campaign','op-1','unit-1','supervisor','session-sup','sup-principal','[]',1,'ACTIVE','__NOW__','__NOW__','__NOW__');
+INSERT INTO agent_handoffs(handoff_id,schema,campaign_id,operation_id,parent_handoff_id,correlation_id,
+  idempotency_key,request_digest,from_role,from_session_id,from_principal_id,to_role,to_session_id,
+  task,expected_schema,risk,assurance,lease_id,lease_generation,state,envelope_json,revision,
+  expires_at,created_at,updated_at) VALUES
+  ('handoff-legacy','factory.handoff.v1','legacy-campaign','op-1',NULL,'corr-1','key-1','__HASH__',
+   'supervisor','session-sup','sup-principal','semantic_reviewer','session-sem','route','schema','R0',
+   'STANDARD',NULL,NULL,'CREATED','{}',1,'__NOW__','__NOW__','__NOW__');
+INSERT INTO role_verdicts(verdict_id,handoff_id,role,session_id,schema,output_json,output_sha256,
+  validation,detail,created_at)
+  VALUES ('verdict-legacy','handoff-legacy','supervisor','session-sup','schema','{}','__HASH__','VALID','','__NOW__');
+INSERT INTO role_usage(usage_id,role,session_id,handoff_id,campaign_id,operation_id,route_revision,
+  provider,model,purpose,input_tokens,output_tokens,cost_micros,latency_ms,usage_known,outcome,created_at)
+  VALUES ('usage-legacy','semantic_reviewer','session-sem','handoff-legacy','legacy-campaign','op-1',1,
+          'opencode-go','deepseek-v4.1-flash','test',0,0,0,0,1,'ok','__NOW__');
+INSERT INTO agent_config_audit(audit_id,subject,role,policy,action,actor,detail,created_at)
+  VALUES ('audit-legacy','supervisor','supervisor',NULL,'role_route_updated','fixture','legacy','__NOW__');
+INSERT INTO supervision_findings(finding_id,campaign_id,operation_id,supervisor_session_id,trigger,
+  category,severity,summary,evidence_refs_json,observed_metrics_json,hypothesis,confidence,
+  proposed_intervention_id,finding_json,finding_sha256,created_at)
+  VALUES ('finding-legacy','legacy-campaign','op-1','session-sup','trigger','category','INFO',
+          'summary','[]','{}','','0',NULL,'{}','__HASH__','__NOW__');
+INSERT INTO intervention_proposals(proposal_id,finding_id,campaign_id,operation_id,decision,
+  target_role,reason,expected_effect,risk,requires_owner,evidence_refs_json,proposal_json,
+  proposal_sha256,state,idempotency_key,expires_at,created_at,updated_at)
+  VALUES ('proposal-legacy','finding-legacy','legacy-campaign','op-1','CONTINUE','supervisor',
+          'reason','effect','R0',0,'[]','{}','__HASH__','PENDING','proposal-key',
+          '__NOW__','__NOW__','__NOW__');
+INSERT INTO quality_receipts(receipt_id,candidate_id,role,principal_id,reviewer_role,
+  action_spec_sha256,commit_sha,tree_sha,result,evidence,received_at)
+  VALUES ('receipt-legacy','candidate-legacy','reviewer','principal','reviewer_security',
+          '__HASH__','commit','tree','PASS','EXECUTED','__NOW__');
+INSERT INTO tool_gateway_calls(call_id,worker_id,attempt_id,generation,role,tool,args_sha256,
+  decision,response_bytes,duration_ms,created_at)
+  VALUES ('call-legacy','worker','attempt-legacy',1,'reviewer_security','read_file','__HASH__',
+          'ALLOW',0,0,'__NOW__');
+INSERT INTO campaign_review_requirements(campaign_id,reviewer_count,required_roles_json,
+  required_assignments_json,created_at)
+  VALUES ('legacy-campaign',2,'["reviewer_security","semantic_reviewer"]','[]','__NOW__');
+INSERT INTO environment_plan_reviews(id,request_id,action_id,plan_id,plan_sha256,plan_revision,
+  risk_class,reviewer_role,principal_id,recorded_by,decision,rationale,constraints_json,
+  evidence_json,model_call_json,decided_at,created_at)
+  VALUES ('env-review-legacy',NULL,'action-legacy','plan-1','__HASH__',1,'R0','LEAD',
+          'lead:operator','legacy','APPROVED','r','[]','[]','{}','__NOW__','__NOW__');
+INSERT INTO agent_tool_grants(grant_id,campaign_id,operation_id,role,session_id,attempt_id,
+  work_unit_id,tool_id,source_id,capability_class,scope_json,policy_revision,issued_by,issued_at,
+  expires_at,expires_at_ms,state,request_id,owner_request_id,grant_sha256)
+  VALUES ('grant-legacy','legacy-campaign','op-1','supervisor','','attempt-legacy',NULL,
+          'read_file','workspace','READ_REPOSITORY','{}',1,'CORE','__NOW__','__NOW__',999999,
+          'ACTIVE',NULL,NULL,'__HASH__');
+INSERT INTO agent_tool_requests(request_id,campaign_id,operation_id,role,session_id,attempt_id,
+  work_unit_id,tool_id,capability_class,requested_scope_json,request_key,reason,reason_code,
+  state,replan_count,policy_revision,grant_id,owner_request_id,created_at,updated_at)
+  VALUES ('request-legacy','legacy-campaign','op-1','semantic_reviewer','','attempt-legacy',NULL,
+          'read_file','READ_REPOSITORY','{}','req-key','reason','reason_code','REPLAN_REQUIRED',
+          0,1,NULL,NULL,'__NOW__','__NOW__');
+INSERT INTO agent_tool_catalog_entries(tool_id,source_id,capability_class,read_only,side_effects,
+  schema_json,schema_sha256,default_scope_json,roles_json,enabled,registered_by,registered_at)
+  VALUES ('legacy-tool','workspace','READ_REPOSITORY',1,0,'{}','__HASH__','{}',
+          '["supervisor","reviewer_security","reviewer_security"]',1,'legacy','__NOW__');
+INSERT INTO inference_envelopes(id,request_id,project_id,currency,state,authorized_micros,
+  authorization_revision,created_at_ms)
+  VALUES ('envelope-legacy','request-legacy','legacy-project','USD','ACTIVE',1000,1,1);
+INSERT INTO inference_reservations(id,envelope_id,operation_id,idempotency_key,request_sha256,
+  role,authorization_revision,scope_sha256,principal_id,provider,model,pricing_revision,
+  pricing_snapshot_json,upper_bound_micros,state,expires_at_ms,created_at_ms,updated_at_ms)
+  VALUES ('ledger-legacy','envelope-legacy','op-1','key-legacy','__HASH__','SEMANTIC_REVIEWER',1,
+          '__HASH2__','reviewer-legacy','opencode','deepseek-v4.1-flash','quote','{}',1000,
+          'RESERVED',999999,1,1);
+INSERT INTO model_call_reservations(reservation_id,role,principal_id,project_id,objective_id,
+  scope_id,provider,model,purpose,request_sha256,max_input_tokens,max_output_tokens,
+  max_total_tokens,max_cost_micros,input_tokens,output_tokens,total_tokens,cost_micros,
+  usage_known,response_text,state,expires_at_ms,created_at,updated_at,ledger_reservation_id)
+  VALUES ('model-legacy','SEMANTIC_REVIEWER','reviewer-legacy','legacy-project',
+          'candidate-legacy','candidate-legacy','opencode','deepseek-v4.1-flash','semantic_review',
+          '__HASH__',1000,1000,2000,1000,10,20,30,25,1,'r','SETTLED',999999,'__NOW__','__NOW__',
+          'ledger-legacy');
+INSERT INTO inference_ledger_events(id,envelope_id,reservation_id,kind,actor,evidence_ref,
+  payload_sha256,created_at_ms)
+  VALUES ('event-legacy','envelope-legacy','ledger-legacy','reserved','migration:test','evidence:1',
+          '__HASH3__',1);
+INSERT INTO execution_profiles(id,current_revision,content_hash,created_at,updated_at)
+  VALUES ('legacy-profile',1,'legacyhash','__NOW__','__NOW__');
+INSERT INTO execution_profile_revisions(revision_id,profile_id,revision,content_json,content_hash,
+  actor,created_at,schema_version)
+  VALUES ('legacy-revision','legacy-profile',1,'{"name":"Legacy Balanced","description":"legacy","category":"BALANCED","roles":{"lead":{"provider":"opencode-go","model":"deepseek-v4.1-flash"}},"semanticReviewer":{"provider":"codex","model":"gpt-6-luna"},"operations":{"modelRequestTimeoutSecs":300,"toolCallTimeoutSecs":600,"maxRequestBytes":2097152,"maxResponseBytes":2097152,"maxGenerationTokens":8192,"maxInFlightOperations":4},"progress":{"diagnoseAfterStagnantCheckpoints":2,"escalateAfterUnsuccessfulReplans":1,"observationTimeoutSecs":300},"autoStart":{"enabled":false,"riskClasses":[]}}','legacyhash','owner','__NOW__',2);
+"#;
+    let fixture_sql = fixture_sql
+        .replace("__NOW__", "2026-12-23T00:00:00Z")
+        .replace("__HASH3__", &"c".repeat(64))
+        .replace("__HASH2__", &"b".repeat(64))
+        .replace("__HASH__", &"a".repeat(64))
+        .replace("__BASE__", &"d".repeat(40));
+    sqlx::raw_sql::raw_sql(&fixture_sql)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let db = Database::open(&path).await.unwrap();
+    let roles = db.agent_role_views().await.unwrap();
+    assert_eq!(roles.len(), 10);
+    let reviewer_view = db.agent_role_view("reviewer").await.unwrap();
+    assert_eq!(reviewer_view.configured_route.provider, "opencode-go");
+    let manager_view = db.agent_role_view("operation_manager").await.unwrap();
+    assert_eq!(manager_view.configured_route.provider, "opencode-go");
+    let overrides = db.agent_reviewer_route_overrides().await.unwrap();
+    assert_eq!(
+        overrides[&crate::agent_roles::ReviewerSpecialization::Security].provider,
+        "codex"
+    );
+    let profile = db
+        .execution_profile_revision("legacy-profile", "legacy-revision")
+        .await
+        .unwrap();
+    assert_eq!(profile.schema_version, 3);
+    assert_eq!(profile.content.name, "Legacy Balanced");
+
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT role FROM agent_sessions WHERE session_id='session-sup'"
+        )
+        .await,
+        "operation_manager"
+    );
+    let (role, specialization, mode): (String, String, String) = sqlx::query_as::query_as(
+        "SELECT role,reviewer_specialization,reviewer_mode FROM agent_sessions
+         WHERE session_id='session-sec'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (role.as_str(), specialization.as_str(), mode.as_str()),
+        ("reviewer", "security", "INDEPENDENT")
+    );
+    let (role, mode): (String, String) = sqlx::query_as::query_as(
+        "SELECT role,reviewer_mode FROM agent_sessions WHERE session_id='session-sem'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!((role.as_str(), mode.as_str()), ("reviewer", "COMBINED"));
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT role FROM agent_leases WHERE lease_id='lease-legacy'"
+        )
+        .await,
+        "operation_manager"
+    );
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT role FROM role_verdicts WHERE verdict_id='verdict-legacy'"
+        )
+        .await,
+        "operation_manager"
+    );
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT role FROM role_usage WHERE usage_id='usage-legacy'"
+        )
+        .await,
+        "reviewer"
+    );
+    let (from_role, to_role): (String, String) = sqlx::query_as::query_as(
+        "SELECT from_role,to_role FROM agent_handoffs WHERE handoff_id='handoff-legacy'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (from_role.as_str(), to_role.as_str()),
+        ("operation_manager", "reviewer")
+    );
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT role FROM agent_tool_grants WHERE grant_id='grant-legacy'"
+        )
+        .await,
+        "operation_manager"
+    );
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT role FROM agent_tool_requests WHERE request_id='request-legacy'"
+        )
+        .await,
+        "reviewer"
+    );
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT role FROM agent_config_audit WHERE audit_id='audit-legacy'"
+        )
+        .await,
+        "operation_manager"
+    );
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT target_role FROM intervention_proposals WHERE proposal_id='proposal-legacy'"
+        )
+        .await,
+        "operation_manager"
+    );
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT reviewer_role FROM quality_receipts WHERE receipt_id='receipt-legacy'"
+        )
+        .await,
+        "SECURITY"
+    );
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT role FROM tool_gateway_calls WHERE call_id='call-legacy'"
+        )
+        .await,
+        "reviewer"
+    );
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT reviewer_role FROM environment_plan_reviews WHERE id='env-review-legacy'"
+        )
+        .await,
+        "LEAD"
+    );
+    let legacy_tool_roles: String = sqlx::query_scalar::query_scalar(
+        "SELECT roles_json FROM agent_tool_catalog_entries WHERE tool_id='legacy-tool'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let legacy_tool_roles: Vec<String> = serde_json::from_str(&legacy_tool_roles).unwrap();
+    assert_eq!(
+        legacy_tool_roles,
+        vec!["operation_manager".to_owned(), "reviewer".to_owned()]
+    );
+    let requirements: String = sqlx::query_scalar::query_scalar(
+        "SELECT required_roles_json FROM campaign_review_requirements
+         WHERE campaign_id='legacy-campaign'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let requirements: Vec<String> = serde_json::from_str(&requirements).unwrap();
+    assert_eq!(
+        requirements,
+        vec!["SECURITY".to_owned(), "FUNCTIONAL".to_owned()]
+    );
+    let model_role: (String, String) = sqlx::query_as::query_as(
+        "SELECT role,legacy_role FROM model_call_reservations WHERE reservation_id='model-legacy'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(model_role, ("AGENT".into(), "SEMANTIC_REVIEWER".into()));
+    assert_eq!(
+        scalar_string(
+            &db,
+            "SELECT role FROM inference_reservations WHERE id='ledger-legacy'"
+        )
+        .await,
+        "AUXILIARY"
+    );
+
+    // Every role-bearing column and role-list JSON is free of legacy names.
+    let legacy_values = "('supervisor','semantic_reviewer','reviewer_functional','reviewer_architecture','reviewer_code_quality','reviewer_security','reviewer_testing','reviewer_operability')";
+    for (table, column) in [
+        ("agent_role_definitions", "role"),
+        ("agent_role_route_revisions", "role"),
+        ("agent_role_route_heads", "role"),
+        ("agent_principals", "role"),
+        ("agent_sessions", "role"),
+        ("agent_leases", "role"),
+        ("role_verdicts", "role"),
+        ("role_usage", "role"),
+        ("agent_handoffs", "from_role"),
+        ("agent_handoffs", "to_role"),
+        ("agent_tool_grants", "role"),
+        ("agent_tool_requests", "role"),
+        ("agent_config_audit", "role"),
+        ("intervention_proposals", "target_role"),
+        ("quality_receipts", "reviewer_role"),
+        ("environment_plan_reviews", "reviewer_role"),
+        ("tool_gateway_calls", "role"),
+    ] {
+        let count: i64 = sqlx::query_scalar::query_scalar(&format!(
+            "SELECT COUNT(*) FROM {table} WHERE {column} IN {legacy_values}"
+        ))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "legacy role survived in {table}.{column}");
+    }
+    for (table, column) in [
+        ("agent_tool_catalog_entries", "roles_json"),
+        ("campaign_review_requirements", "required_roles_json"),
+    ] {
+        let values: Vec<(String,)> =
+            sqlx::query_as::query_as(&format!("SELECT {column} FROM {table}"))
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        for (value,) in values {
+            let roles: Vec<String> = serde_json::from_str(&value).unwrap();
+            for role in roles {
+                assert!(
+                    !matches!(
+                        role.as_str(),
+                        "supervisor"
+                            | "semantic_reviewer"
+                            | "reviewer_functional"
+                            | "reviewer_architecture"
+                            | "reviewer_code_quality"
+                            | "reviewer_security"
+                            | "reviewer_testing"
+                            | "reviewer_operability"
+                    ),
+                    "legacy role {role} survived in {table}.{column}"
+                );
+            }
+        }
+    }
+
+    // Columns/indexes added by 0125/0128 are present and the orphan is gone.
+    let override_columns: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('agent_reviewer_route_override_revisions')
+         WHERE name='thinking'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(override_columns, 1);
+    let new_columns: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM pragma_table_info('plan_reviews') WHERE name='sequence')
+              + (SELECT COUNT(*) FROM pragma_table_info('execution_profiles') WHERE name='archived')
+              + (SELECT COUNT(*) FROM pragma_table_info('model_call_reservations') WHERE name='legacy_role')",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(new_columns, 3);
+    for column in [
+        "max_attempts",
+        "max_sessions",
+        "max_turns",
+        "max_wall_clock_secs",
+    ] {
+        let notnull: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT \"notnull\" FROM pragma_table_info('issue_intake_policy_revisions') WHERE name=?1",
+        )
+        .bind(column)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            notnull, 0,
+            "issue_intake legacy column {column} must be nullable"
+        );
+    }
+    let guard_objects: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='index'
+                  AND name='gate_decision_role_verdicts_verdict_idx')
+              + (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'
+                  AND name='gate_decision_role_verdicts_reviewer_only_insert')
+              + (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='factory_settings')",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        guard_objects, 2,
+        "index+trigger present and factory_settings absent"
+    );
+
+    // Gate evidence links reject non-reviewer verdicts and accept reviewer ones.
+    sqlx::raw_sql::raw_sql(
+        "INSERT INTO gate_decisions(candidate_id,outcome,reasons_json,decided_at)
+           VALUES ('candidate-legacy','ACCEPTED','[]','2026-12-23T00:00:00Z');
+         INSERT INTO agent_handoffs(handoff_id,schema,campaign_id,operation_id,parent_handoff_id,
+           correlation_id,idempotency_key,request_digest,from_role,from_session_id,
+           from_principal_id,to_role,to_session_id,task,expected_schema,risk,assurance,lease_id,
+           lease_generation,state,envelope_json,revision,expires_at,created_at,updated_at)
+           VALUES ('handoff-review','factory.handoff.v1','legacy-campaign','op-1',NULL,'corr-r',
+             'key-r','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+             'operation_manager','session-sup','sup-principal','reviewer','session-sec','review',
+             'schema','R0','STANDARD',NULL,NULL,'CREATED','{}',1,'2026-12-23T00:00:00Z',
+             '2026-12-23T00:00:00Z','2026-12-23T00:00:00Z');
+         INSERT INTO role_verdicts(verdict_id,handoff_id,role,session_id,schema,output_json,
+           output_sha256,validation,detail,created_at)
+           VALUES ('verdict-review','handoff-review','reviewer','session-sec','schema','{}',
+             'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','VALID','',
+             '2026-12-23T00:00:00Z');",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        sqlx::query::query(
+            "INSERT INTO gate_decision_role_verdicts(candidate_id,verdict_id)
+             VALUES ('candidate-legacy','verdict-legacy')",
+        )
+        .execute(&db.pool)
+        .await
+        .is_err(),
+        "non-reviewer verdict must not link to a Gate decision"
+    );
+    sqlx::query::query(
+        "INSERT INTO gate_decision_role_verdicts(candidate_id,verdict_id)
+         VALUES ('candidate-legacy','verdict-review')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    // Immutability guards were recreated after the one-time remap.
+    for statement in [
+        "UPDATE quality_receipts SET reviewer_role='tampered' WHERE receipt_id='receipt-legacy'",
+        "DELETE FROM quality_receipts WHERE receipt_id='receipt-legacy'",
+        "UPDATE tool_gateway_calls SET role='tampered' WHERE call_id='call-legacy'",
+        "DELETE FROM agent_tool_catalog_entries WHERE tool_id='legacy-tool'",
+        "UPDATE agent_role_definitions SET display_name='tampered' WHERE role='reviewer'",
+        "UPDATE execution_profile_revisions SET content_json='{}' WHERE revision_id='legacy-revision'",
+        "UPDATE intervention_proposals SET target_role='planner' WHERE proposal_id='proposal-legacy'",
+    ] {
+        assert!(
+            sqlx::query::query(statement)
+                .execute(&db.pool)
+                .await
+                .is_err(),
+            "immutability guard missing for: {statement}"
+        );
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn migration_0123_runs_without_external_transaction_and_remaps_legacy_roles() {
+    let temp = TempDir::new("factory-migration-0123-notx");
+    let root = temp.path();
+    let migrations = copy_migrations_through_for_test(root, 114);
+    let path = root.join("factory.sqlite");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    sqlx::migrate::Migrator::new(migrations.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    let setup = r#"
+DROP TRIGGER IF EXISTS agent_role_route_revisions_immutable_update;
+UPDATE agent_role_route_revisions SET enabled=1,provider='opencode-go',model='deepseek-v4.1-flash'
+  WHERE role='supervisor' AND revision=1;
+UPDATE agent_role_route_revisions SET enabled=1,provider='opencode-go',model='deepseek-v4.1-flash'
+  WHERE role='semantic_reviewer' AND revision=1;
+UPDATE agent_role_route_revisions SET enabled=1,provider='codex',model='gpt-6-luna'
+  WHERE role='reviewer_security' AND revision=1;
+INSERT INTO agent_principals(identity_id,role,principal_id,created_by,created_at) VALUES
+  ('notx-sup','supervisor','notx-sup-principal','fixture','2026-12-23T00:00:00Z'),
+  ('notx-sem','semantic_reviewer','notx-sem-principal','fixture','2026-12-23T00:00:00Z');
+INSERT INTO agent_sessions(session_id,campaign_id,operation_id,role,identity_id,principal_id,
+  role_definition_revision,route_revision,tool_pack,state,provider,model,created_at,updated_at) VALUES
+  ('notx-session-sup','campaign','op','supervisor','notx-sup','notx-sup-principal',1,1,
+   'SUPERVISION','ACTIVE','opencode-go','deepseek-v4.1-flash','2026-12-23T00:00:00Z',
+   '2026-12-23T00:00:00Z'),
+  ('notx-session-sem','campaign','op','semantic_reviewer','notx-sem','notx-sem-principal',1,1,
+   'REVIEW','ACTIVE','opencode-go','deepseek-v4.1-flash','2026-12-23T00:00:00Z',
+   '2026-12-23T00:00:00Z');
+"#;
+    sqlx::raw_sql::raw_sql(setup).execute(&pool).await.unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+    let sql = std::fs::read_to_string(source.join("0123_agent_execution_topology.sql")).unwrap();
+    sqlx::raw_sql::raw_sql(&sql).execute(&pool).await.unwrap();
+    let roles: Vec<(String, String)> =
+        sqlx::query_as::query_as("SELECT session_id,role FROM agent_sessions ORDER BY session_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        roles,
+        vec![
+            ("notx-session-sem".into(), "reviewer".into()),
+            ("notx-session-sup".into(), "operation_manager".into()),
+        ]
+    );
+    let principals: Vec<(String, String)> = sqlx::query_as::query_as(
+        "SELECT principal_id,role FROM agent_principals ORDER BY principal_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        principals,
+        vec![
+            ("notx-sem-principal".into(), "reviewer".into()),
+            ("notx-sup-principal".into(), "operation_manager".into()),
+        ]
+    );
+    let supervisor: (i64,) = sqlx::query_as::query_as(
+        "SELECT COUNT(*) FROM agent_role_definitions WHERE role='operation_manager' AND is_supervisor=1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(supervisor.0, 1);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn migration_0128_makes_issue_intake_legacy_columns_nullable_for_v2() {
+    let temp = TempDir::new("factory-migration-0128-intake");
+    let root = temp.path();
+    let through_127 = copy_migrations_through_for_test(root, 127);
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+    let path = root.join("factory.sqlite");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    sqlx::migrate::Migrator::new(through_127.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    let setup = r#"
+INSERT INTO projects(id,repository,base_commit,created_at,identity)
+  VALUES ('project','/fixture','__BASE__','__NOW__','fixture');
+INSERT INTO execution_profiles(id,current_revision,content_hash,created_at,updated_at)
+  VALUES ('profile',1,'__HASH__','__NOW__','__NOW__');
+INSERT INTO execution_profile_revisions
+  (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+  VALUES ('revision','profile',1,'{}','__HASH__','owner','__NOW__',3);
+INSERT INTO issue_intake_policy_revisions
+  (id,project_id,revision,enabled,repository_full_name,repository_github_id,connection_revision,
+   required_labels_json,excluded_labels_json,author_ids_json,author_associations_json,
+   profile_id,profile_revision_id,profile_revision,profile_hash,project_config_hash,
+   allowed_paths_json,capabilities_json,max_risk_class,max_issues,max_concurrent,
+   max_cost_micros_per_issue,max_total_cost_micros,max_attempts,max_sessions,max_turns,
+   max_wall_clock_secs,expires_at,acknowledged,principal_id,principal_label,reason,
+   idempotency_key,content_hash,created_at,schema_version)
+  VALUES ('v2-policy','project',1,1,'acme/widgets',42,1,'[]','[]','[]','[]','profile',
+          'revision',1,'__HASH__','__HASH__','[]','[]','R0',5,1,100,500,1,1,1,1,
+          '2099-01-01T00:00:00Z',1,'operator',NULL,'why','v2-key','__HASH__','__NOW__',2);
+INSERT INTO issue_intake_policy_revisions
+  (id,project_id,revision,enabled,repository_full_name,repository_github_id,connection_revision,
+   required_labels_json,excluded_labels_json,author_ids_json,author_associations_json,
+   profile_id,profile_revision_id,profile_revision,profile_hash,project_config_hash,
+   allowed_paths_json,capabilities_json,max_risk_class,max_issues,max_concurrent,
+   max_cost_micros_per_issue,max_total_cost_micros,max_attempts,max_sessions,max_turns,
+   max_wall_clock_secs,expires_at,acknowledged,principal_id,principal_label,reason,
+   idempotency_key,content_hash,created_at,schema_version)
+  VALUES ('v1-policy','project',2,1,'acme/widgets',42,1,'[]','[]','[]','[]','profile',
+          'revision',1,'__HASH__','__HASH__','[]','[]','R0',5,1,100,500,2,3,4,900,
+          '2099-01-01T00:00:00Z',1,'operator',NULL,'why','v1-key','__HASH__','__NOW__',1);
+"#
+    .replace("__NOW__", "2026-12-23T00:00:00Z")
+    .replace("__BASE__", &"d".repeat(40))
+    .replace("__HASH__", &"b".repeat(64));
+    sqlx::raw_sql::raw_sql(&setup).execute(&pool).await.unwrap();
+    std::fs::copy(
+        source.join("0128_db_planning_integrity.sql"),
+        through_127.join("0128_db_planning_integrity.sql"),
+    )
+    .unwrap();
+    sqlx::migrate::Migrator::new(through_127.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    let v2: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as::query_as(
+        "SELECT max_attempts,max_sessions,max_turns,max_wall_clock_secs
+         FROM issue_intake_policy_revisions WHERE id='v2-policy'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(v2, (None, None, None, None));
+    let v1: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as::query_as(
+        "SELECT max_attempts,max_sessions,max_turns,max_wall_clock_secs
+         FROM issue_intake_policy_revisions WHERE id='v1-policy'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(v1, (Some(2), Some(3), Some(4), Some(900)));
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -6563,6 +7248,22 @@ async fn migration_0126_removes_toggle_and_remaps_historical_ledger_roles() {
     .await
     .unwrap();
     sqlx::query::query(
+        "INSERT INTO model_call_reservations
+         (reservation_id,role,principal_id,project_id,objective_id,scope_id,provider,model,
+          purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
+          max_cost_micros,input_tokens,output_tokens,total_tokens,cost_micros,usage_known,
+          response_text,state,expires_at_ms,created_at,updated_at)
+         VALUES ('reservation-agent-existing','AGENT','agent-legacy','project-legacy',
+                 'candidate-legacy','candidate-legacy','opencode','deepseek-v4.1-flash',
+                 'agent:planner',?1,1000,1000,2000,1000,1,2,3,4,1,'response','SETTLED',
+                 999999,?2,?2)",
+    )
+    .bind("d".repeat(64))
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
         "INSERT INTO inference_ledger_events
          (id,envelope_id,reservation_id,kind,actor,evidence_ref,payload_sha256,created_at_ms)
          VALUES ('event-legacy','envelope-legacy','ledger-legacy','reserved','migration:test',
@@ -6588,19 +7289,13 @@ async fn migration_0126_removes_toggle_and_remaps_historical_ledger_roles() {
     }
 
     let db = Database::open(&path).await.unwrap();
-    let columns: Vec<(String,)> = sqlx::query_as::query_as(
-        "SELECT name FROM pragma_table_info('factory_settings') ORDER BY cid",
+    let settings_tables: (i64,) = sqlx::query_as::query_as(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='factory_settings'",
     )
-    .fetch_all(&db.pool)
+    .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert_eq!(
-        columns
-            .iter()
-            .map(|(name,)| name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["id", "updated_at"]
-    );
+    assert_eq!(settings_tables.0, 0);
     let ledger_role: (String,) = sqlx::query_as::query_as(
         "SELECT role FROM inference_reservations WHERE id='ledger-legacy'",
     )
@@ -6608,14 +7303,31 @@ async fn migration_0126_removes_toggle_and_remaps_historical_ledger_roles() {
     .await
     .unwrap();
     assert_eq!(ledger_role.0, "AUXILIARY");
-    let model_role: (String, i64, i64, String) = sqlx::query_as::query_as(
-        "SELECT role,input_tokens,output_tokens,ledger_reservation_id
+    let model_role: (String, String, i64, i64, String) = sqlx::query_as::query_as(
+        "SELECT role,legacy_role,input_tokens,output_tokens,ledger_reservation_id
          FROM model_call_reservations WHERE reservation_id='reservation-legacy'",
     )
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert_eq!(model_role, ("AGENT".into(), 10, 20, "ledger-legacy".into()));
+    assert_eq!(
+        model_role,
+        (
+            "AGENT".into(),
+            legacy_role.into(),
+            10,
+            20,
+            "ledger-legacy".into()
+        )
+    );
+    let existing_agent: (String, String) = sqlx::query_as::query_as(
+        "SELECT role,legacy_role FROM model_call_reservations
+         WHERE reservation_id='reservation-agent-existing'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(existing_agent, ("AGENT".into(), String::new()));
     let ledger_event: (String, String) = sqlx::query_as::query_as(
         "SELECT reservation_id,kind FROM inference_ledger_events WHERE id='event-legacy'",
     )

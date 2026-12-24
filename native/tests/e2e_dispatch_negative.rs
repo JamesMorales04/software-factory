@@ -19,6 +19,35 @@ use std::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
+/// Retry a bounded SQLite `Busy` while a running Core owns the write lock.
+/// This is test-fixture seeding, not production retry policy.
+macro_rules! retry_busy {
+    ($label:expr, $operation:expr) => {{
+        let mut result = None;
+        let mut delay = Duration::from_millis(100);
+        for attempt in 0..10 {
+            match ($operation).await {
+                Ok(value) => {
+                    result = Some(value);
+                    break;
+                }
+                Err(factory_native::db::Error::Busy) if attempt < 9 => {
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(1));
+                }
+                Err(error) => panic!("{}: {error:?}", $label),
+            }
+        }
+        match result {
+            Some(value) => value,
+            None => panic!("{} remained Busy", $label),
+        }
+    }};
+}
+
+const FIXTURE_ROLE_PROVIDER: &str = "opencode";
+const FIXTURE_ROLE_MODEL: &str = "deepseek-v4.1-flash";
+
 const OPERATOR_TOKEN: &str = "operator-token-e2e-negative";
 const BOOTSTRAP_TOKEN: &str = "bootstrap-token-123456789012345678901234";
 const VERIFIER_TOKEN: &str = "verifier-token-1234567890123456789012";
@@ -26,6 +55,7 @@ const REVIEWER_TOKEN: &str = "reviewer-token-1234567890123456789012";
 const ATTEMPT_GRANT_KEY: &str = "attempt-grant-key-0123456789abcdef";
 const SUPERVISOR_CAPABILITY_KEY: &str = "capability-key-0123456789abcdef0";
 const SUPERVISOR_TOKEN: &str = "supervisor-token-negative-1234567890123456";
+const SUPERVISOR_WORKER_TOKEN: &str = "supervisor-worker-token-negative-123456789012";
 const FIXTURE_IMAGE: &str = "test/image:1";
 
 struct TestRoot {
@@ -107,6 +137,7 @@ impl SupervisorProcess {
         let file = File::create(&log).expect("supervisor log");
         let child = Command::new(env!("CARGO_BIN_EXE_factory-supervisor"))
             .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+            .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
             .env("FACTORY_CORE_URL", core_url)
             .env("FACTORY_ATTEMPT_GRANT_KEY", ATTEMPT_GRANT_KEY)
             .env(
@@ -193,6 +224,39 @@ async fn wait_healthy(client: &reqwest::Client, base: &str, core: &mut CoreProce
     }
 }
 
+async fn open_seed_database(database: &Path) -> factory_native::db::Database {
+    let mut delay = Duration::from_millis(100);
+    for attempt in 0..10 {
+        match factory_native::db::Database::open(database).await {
+            Ok(db) => return db,
+            Err(factory_native::db::Error::Busy) if attempt < 9 => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(1));
+            }
+            Err(error) => panic!("open database to seed fixture role routes: {error:?}"),
+        }
+    }
+    panic!("open database to seed fixture role routes remained Busy");
+}
+
+async fn seed_role_routes(database: &Path) {
+    let db = open_seed_database(database).await;
+    let views = retry_busy!("read fixture role routes", db.agent_role_views());
+    for role in factory_native::agent_roles::SEEDED_ROLES {
+        let executable = views
+            .iter()
+            .any(|view| view.role == role && view.executable && view.blockers.is_empty());
+        if executable {
+            continue;
+        }
+        retry_busy!(
+            "seed fixture role route",
+            db.seed_agent_role_route_fixture(role, FIXTURE_ROLE_PROVIDER, FIXTURE_ROLE_MODEL)
+        );
+    }
+    db.close().await;
+}
+
 async fn start_core(root: &Path) -> (CoreProcess, reqwest::Client, String) {
     let port = free_port();
     let base_url = format!("http://127.0.0.1:{port}");
@@ -203,6 +267,7 @@ async fn start_core(root: &Path) -> (CoreProcess, reqwest::Client, String) {
         .build()
         .unwrap();
     wait_healthy(&client, &base_url, &mut core).await;
+    seed_role_routes(&database).await;
     (core, client, base_url)
 }
 
@@ -350,7 +415,9 @@ async fn authorize_campaign(
         })),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
 async fn create_run(client: &reqwest::Client, base_url: &str, campaign_id: &str) -> String {
@@ -432,7 +499,7 @@ fn run_worker_once(
             format!("registration-{worker_id}"),
         )
         .env("FACTORY_SUPERVISOR_URL", supervisor_url)
-        .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_WORKER_ONCE", "1")
         .env("FACTORY_FIXTURE_FILE", fixture_file)

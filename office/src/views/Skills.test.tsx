@@ -186,7 +186,8 @@ function pack(
     license: "MIT",
     licenseReviewed: true,
     sourceCheckedAt: "2026-11-09T00:00:00Z",
-    reason: "the latest persisted revision is past review_after; enqueue a superseding revision",
+    reason:
+      "the latest persisted revision is past review_after; enqueue a superseding revision",
     supersedesRevisionId: "revision-0",
     ...overrides,
   };
@@ -202,9 +203,7 @@ function renderSkills() {
 
 describe("Skills", () => {
   beforeEach(() => {
-    mocks.listAgenticSkills
-      .mockReset()
-      .mockResolvedValue(registry());
+    mocks.listAgenticSkills.mockReset().mockResolvedValue(registry());
     mocks.getSkillRefreshStatus.mockReset().mockResolvedValue(refreshStatus());
     mocks.runSkillRefresh.mockReset().mockResolvedValue({
       report: {
@@ -376,27 +375,29 @@ describe("Skills", () => {
     );
   });
 
-  it("shows supersession and keeps revision refresh disabled until an endpoint exists", async () => {
+  it("shows supersession without a decorative revision refresh action", async () => {
     mocks.listAgenticSkills.mockResolvedValue(
       registry([
-        entry({
-          revisionId: "revision-2",
-          supersedesRevisionId: "revision-1",
-          reviewAfter: "2026-11-01T00:00:00Z",
-        }, { stale: true }),
+        entry(
+          {
+            revisionId: "revision-2",
+            supersedesRevisionId: "revision-1",
+            reviewAfter: "2026-11-01T00:00:00Z",
+          },
+          { stale: true },
+        ),
       ]),
     );
     renderSkills();
     await screen.findByText("context7-chrono");
     expect(screen.getByText("revision-1")).toBeDefined();
     expect(screen.getByText("Weekly review due")).toBeDefined();
-    const refresh = screen.getByRole("button", {
-      name: "Refresh revision",
-    }) as HTMLButtonElement;
-    expect(refresh.disabled).toBe(true);
     expect(
-      screen.getByText(/Creating a superseding revision is not exposed/),
-    ).toBeDefined();
+      screen.queryByRole("button", { name: "Refresh revision" }),
+    ).toBeNull();
+    expect(
+      screen.queryByText(/Creating a superseding revision is not exposed/),
+    ).toBeNull();
   });
 
   it("shows due and blocked technology packs and runs a refresh pass", async () => {

@@ -694,3 +694,157 @@ fn turn_binder_accepts_the_container_control_network_alias() {
     );
     assert!(host_only.is_err());
 }
+
+#[tokio::test]
+async fn broker_enforces_config_max_requests_before_forwarding() {
+    let seen = Arc::new(Mutex::new(0usize));
+    let app = Router::new()
+        .route(
+            "/v1/responses",
+            post(
+                |axum::extract::State(seen): axum::extract::State<Arc<Mutex<usize>>>| async move {
+                    *seen.lock().unwrap() += 1;
+                    axum::Json(serde_json::json!({"id":"resp","output":[]}))
+                },
+            ),
+        )
+        .with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let token = "egress-token-0123456789abcdef0123456789abcdef";
+    let socket = std::env::temp_dir().join(format!("ml-{}", uuid::Uuid::new_v4().simple()));
+    let config = EgressConfig::new(
+        &format!("http://{upstream}"),
+        "real-upstream-credential-0123456789".into(),
+        token.into(),
+        true,
+    )
+    .unwrap()
+    .with_model("mock-model".into())
+    .with_max_requests(2);
+    let broker = EgressBroker::start(config, &socket).await.unwrap();
+    let (address, bridge) = start_loopback_bridge(&socket).await.unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("http://{address}/v1/responses");
+    let body = serde_json::json!({"model":"mock-model","input":"hello"});
+    for _ in 0..2 {
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        2,
+        "over-limit request reached upstream"
+    );
+    bridge.abort();
+    broker.stop();
+    server.abort();
+    let _ = std::fs::remove_file(socket);
+}
+
+#[tokio::test]
+async fn broker_enforces_turn_max_requests_before_forwarding() {
+    let seen = Arc::new(Mutex::new(0usize));
+    let app = Router::new()
+        .route(
+            "/v1/responses",
+            post(
+                |axum::extract::State(seen): axum::extract::State<Arc<Mutex<usize>>>| async move {
+                    *seen.lock().unwrap() += 1;
+                    axum::Json(serde_json::json!({"id":"resp","output":[]}))
+                },
+            ),
+        )
+        .with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let token = "egress-token-0123456789abcdef0123456789abcdef";
+    let body = serde_json::json!({"model":"mock-model","input":"hello"});
+    let policy: SharedTurnPolicy = Arc::new(Mutex::new(Some(TurnPolicy {
+        reservation_id: "reservation-limit".into(),
+        max_input_tokens: 1000,
+        max_output_tokens: 100,
+        max_total_tokens: 1100,
+        max_cost_micros: 1000,
+        model: "mock-model".into(),
+        request_sha256: request_digest(&body).unwrap(),
+        expires_at_ms: chrono::Utc::now().timestamp_millis() + 60_000,
+        requests: 0,
+        max_requests: 2,
+        strict_request_digest: true,
+        last_upstream_status: None,
+        last_upstream_error: String::new(),
+    })));
+    let socket = std::env::temp_dir().join(format!("tm-{}", uuid::Uuid::new_v4().simple()));
+    let config = EgressConfig::new(
+        &format!("http://{upstream}"),
+        "real-upstream-credential-0123456789".into(),
+        token.into(),
+        true,
+    )
+    .unwrap()
+    .with_turn_policy(policy);
+    let broker = EgressBroker::start(config, &socket).await.unwrap();
+    let (address, bridge) = start_loopback_bridge(&socket).await.unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("http://{address}/v1/responses");
+    for _ in 0..2 {
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        2,
+        "turn over-limit request reached upstream"
+    );
+    bridge.abort();
+    broker.stop();
+    server.abort();
+    let _ = std::fs::remove_file(socket);
+}

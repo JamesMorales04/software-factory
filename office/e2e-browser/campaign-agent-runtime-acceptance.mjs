@@ -1,9 +1,9 @@
 // Fixture-core Chromium acceptance for the Campaign agent-runtime surface.
 //
-// Starts the real Office Vite app, drives real Chromium and intercepts every
-// /core-api request with a stateful deterministic fixture. No Core, provider,
-// model, credential or paid inference is contacted. The manifest records this
-// as IMPLEMENTER_SELF_TEST, not independent acceptance.
+// Starts the real Office Vite app, drives real Chromium and intercepts only the
+// explicitly listed agent-runtime endpoints with a stateful deterministic
+// fixture. No Core, provider, model, credential or paid inference is contacted.
+// The manifest records this as IMPLEMENTER_SELF_TEST, not independent acceptance.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -655,7 +655,12 @@ async function waitForServer() {
 
 async function viewport(page, width, label) {
   await page.setViewportSize({ width, height: 1000 });
-  await page.waitForTimeout(80);
+  await page.evaluate(
+    () =>
+      new Promise((resolvePromise) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolvePromise));
+      }),
+  );
   const dimensions = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
@@ -695,7 +700,20 @@ try {
     localStorage.setItem("factory-office-theme", "light");
     localStorage.setItem("factory-office-density", "comfortable");
   });
-  await context.route("**/core-api/**", mockCore);
+  // Fixture scope: only this Campaign agent-runtime surface's read/write
+  // endpoints are intercepted. Unlisted Core requests are not masked.
+  const fixturePatterns = [
+    /^\/core-api\/(setup\/status|auth\/session|health|agent-roles|actions|projects|lead\/requests|provider\/sessions)$/,
+    /^\/core-api\/campaigns\/c1$/,
+    /^\/core-api\/campaigns\/c1\/telemetry$/,
+    /^\/core-api\/campaigns\/c1\/agent-runtime(?:\/prepare)?$/,
+    /^\/core-api\/campaigns\/c1\/agent-handoffs(?:\/[^/]+(?:\/(?:replay|cancel))?)?$/,
+    /^\/core-api\/campaigns\/c1\/agent-supervision(?:\/[^/]+\/decision)?$/,
+  ];
+  await context.route(
+    (url) => fixturePatterns.some((pattern) => pattern.test(url.pathname)),
+    mockCore,
+  );
   page = await context.newPage();
   page.on("console", (message) => {
     if (

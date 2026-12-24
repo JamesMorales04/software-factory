@@ -77,7 +77,7 @@ function ReviewerOverrideRow({
     expectedRevision: number,
   ) => Promise<void>;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const inheritedProvider = baseRoute.provider;
   const inheritedModel = baseRoute.model;
   const inheritedThinking = baseRoute.thinking;
@@ -207,7 +207,7 @@ function ReviewerOverrideRow({
                 {t("agentRoles.editor.revision", {
                   revision: override.revision,
                 })}{" "}
-                · {formatTimestamp(override.updatedAt)}
+                · {formatTimestamp(override.updatedAt, locale)}
               </span>
             </>
           )}

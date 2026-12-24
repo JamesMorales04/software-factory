@@ -1,6 +1,7 @@
 import QRCode from "qrcode";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../components/ui/Button";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import {
   EmptyState,
   ErrorState,
@@ -17,6 +18,7 @@ import {
   logoutCurrentDevice,
   type SecurityAuditEntry,
 } from "../coreApi";
+import { useCorePolling } from "../hooks/useCorePolling";
 import { type MessageKey, type Translate, useI18n } from "../i18n";
 
 const AUDIT_LABEL_KEYS: Record<string, MessageKey> = {
@@ -94,6 +96,7 @@ function DeviceRow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmedCode, setConfirmedCode] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   async function mutate(operation: () => Promise<unknown>) {
     setBusy(true);
@@ -211,24 +214,7 @@ function DeviceRow({
             size="sm"
             variant="danger"
             disabled={busy}
-            onClick={() => {
-              if (device.current) {
-                if (window.confirm(t("access.device.signOutConfirm"))) {
-                  void mutate(async () => {
-                    await logoutCurrentDevice();
-                    window.location.reload();
-                  });
-                }
-                return;
-              }
-              if (
-                window.confirm(
-                  t("access.device.revokeConfirm", { name: device.name }),
-                )
-              ) {
-                void mutate(() => coreApi.revokeDevice(device.id));
-              }
-            }}
+            onClick={() => setConfirmOpen(true)}
           >
             {device.current
               ? t("access.device.signOut")
@@ -236,6 +222,38 @@ function DeviceRow({
           </Button>
         )}
       </div>
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={
+          device.current
+            ? t("access.device.signOut")
+            : t("access.device.revoke")
+        }
+        description={
+          device.current
+            ? t("access.device.signOutConfirm")
+            : t("access.device.revokeConfirm", { name: device.name })
+        }
+        confirmLabel={
+          device.current
+            ? t("access.device.signOut")
+            : t("access.device.revoke")
+        }
+        cancelLabel={t("common.cancel")}
+        busy={busy}
+        onConfirm={() => {
+          setConfirmOpen(false);
+          if (device.current) {
+            void mutate(async () => {
+              await logoutCurrentDevice();
+              window.location.reload();
+            });
+          } else {
+            void mutate(() => coreApi.revokeDevice(device.id));
+          }
+        }}
+      />
     </li>
   );
 }
@@ -250,32 +268,35 @@ export function AccessDevices() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [revokeAllOpen, setRevokeAllOpen] = useState(false);
 
-  const refresh = useCallback(async () => {
-    try {
-      const [nextAccess, nextDevices, nextAudit] = await Promise.all([
-        coreApi.getAccessOverview(),
-        coreApi.listDeviceSessions(),
-        coreApi.getSecurityAudit(),
-      ]);
-      setAccess(nextAccess);
-      setDevices(nextDevices.devices);
-      setAudit(nextAudit.entries);
-      setError(null);
-      setLoading(false);
-    } catch (cause) {
-      setError(
-        cause instanceof CoreApiError ? cause.message : t("access.error.load"),
-      );
-      setLoading(false);
-    }
-  }, [t]);
+  const refresh = useCallback(
+    async (poll = false) => {
+      try {
+        const [nextAccess, nextDevices, nextAudit] = await Promise.all([
+          coreApi.getAccessOverview(),
+          coreApi.listDeviceSessions(),
+          coreApi.getSecurityAudit(),
+        ]);
+        setAccess(nextAccess);
+        setDevices(nextDevices.devices);
+        setAudit(nextAudit.entries);
+        setError(null);
+        setLoading(false);
+      } catch (cause) {
+        setError(
+          cause instanceof CoreApiError
+            ? cause.message
+            : t("access.error.load"),
+        );
+        setLoading(false);
+        if (poll) throw cause;
+      }
+    },
+    [t],
+  );
 
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+  useCorePolling(() => refresh(true), { intervalMs: 5000 });
 
   const qrValue = useMemo(
     () => (access && challenge ? challengeUrl(access, challenge) : null),
@@ -332,7 +353,7 @@ export function AccessDevices() {
   }
 
   async function revokeAll() {
-    if (!window.confirm(t("access.devices.revokeAllConfirm"))) return;
+    setRevokeAllOpen(false);
     setBusy(true);
     setError(null);
     try {
@@ -462,7 +483,7 @@ export function AccessDevices() {
             <Button
               variant="danger"
               disabled={busy}
-              onClick={() => void revokeAll()}
+              onClick={() => setRevokeAllOpen(true)}
             >
               {t("access.devices.revokeAll")}
             </Button>
@@ -544,6 +565,16 @@ export function AccessDevices() {
         )}
       </Panel>
       <p className="muted access-refresh">{t("access.devices.refreshNote")}</p>
+      <ConfirmDialog
+        open={revokeAllOpen}
+        onOpenChange={setRevokeAllOpen}
+        title={t("access.devices.revokeAll")}
+        description={t("access.devices.revokeAllConfirm")}
+        confirmLabel={t("access.devices.revokeAll")}
+        cancelLabel={t("common.cancel")}
+        busy={busy}
+        onConfirm={() => void revokeAll()}
+      />
     </div>
   );
 }

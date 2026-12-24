@@ -9,6 +9,7 @@ use factory_native::agentic::{
     compile_spec, validate_work_graph,
 };
 use factory_native::openspec::{OpenSpecChange, OpenSpecRequirement, OpenSpecTask, render};
+use factory_native::output_contracts::{SkillCompatibility, SkillContentSections};
 use factory_native::planning::findings::{open_disposition, route_for_category};
 use factory_native::planning::route::{
     PlanningArtifactKind, PlanningRouteInput, UserPlanningConstraints, required_artifacts,
@@ -18,6 +19,55 @@ use factory_native::planning::{
     FindingStatus, PlanningLane, PlanningSignals, ReviewerRole, SCHEMA_VERSION,
 };
 use factory_native::review::{FindingCategory, FindingSeverity, ReviewFinding};
+use factory_native::skill_registry::{SkillRevision, SkillRevisionSource, SkillScope, SkillStatus};
+use sha2::{Digest, Sha256};
+
+fn fresh_skill_revision(technology: &str) -> SkillRevision {
+    let content = format!("canonical {technology} guidance");
+    let content_sha256 = Sha256::digest(content.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    SkillRevision {
+        revision_id: format!("rev-{technology}"),
+        skill_id: technology.into(),
+        name: format!("{technology} guidance"),
+        description: "advisory domain guidance".into(),
+        status: SkillStatus::Active,
+        scope: SkillScope::Global,
+        project_id: None,
+        request_id: None,
+        capability: technology.into(),
+        content,
+        content_sha256,
+        sections: SkillContentSections {
+            purpose: "Use advisory guidance only.".into(),
+            best_practices: vec!["Verify against official documentation.".into()],
+            anti_patterns: Vec::new(),
+            security_notes: Vec::new(),
+            deprecations: Vec::new(),
+            verification: Vec::new(),
+        },
+        source_refs: Vec::new(),
+        provenance: "OFFICIAL_DOCUMENTATION".into(),
+        license: "MIT".into(),
+        compatibility: SkillCompatibility {
+            languages: Vec::new(),
+            frameworks: Vec::new(),
+            versions: Vec::new(),
+        },
+        review_after: "2027-01-01T00:00:00Z".into(),
+        created_at: "2026-11-01T00:00:00Z".into(),
+        supersedes_revision_id: None,
+        owner_approved_by: Some("owner".into()),
+        license_reviewed_at: Some("2026-11-01T01:00:00Z".into()),
+        license_reviewed_by: Some("owner".into()),
+        last_reviewed_at: Some("2026-11-01T01:00:00Z".into()),
+        expires_at: None,
+        source_kind: SkillRevisionSource::Proposal,
+        legacy_id: None,
+    }
+}
 
 #[test]
 fn formal_planning_pipeline_is_deterministic_and_traceable() {
@@ -110,9 +160,24 @@ fn formal_planning_pipeline_is_deterministic_and_traceable() {
     let docs =
         factory_native::planning::docs::build_documentation_plan(&root, PlanningLane::FormalSpec);
     docs.validate().unwrap();
-    let skill_plan =
-        factory_native::planning::skills::build_skill_plan(&stack, &[], "2026-11-09T00:00:00Z")
-            .unwrap();
+    let canonical_skills = [
+        "rust",
+        "typescript",
+        "axum",
+        "react",
+        "cargo",
+        "npm",
+        "vite",
+    ]
+    .iter()
+    .map(|technology| fresh_skill_revision(technology))
+    .collect::<Vec<_>>();
+    let skill_plan = factory_native::planning::skills::build_skill_plan(
+        &stack,
+        &canonical_skills,
+        "2026-11-09T00:00:00Z",
+    )
+    .unwrap();
     skill_plan.validate().unwrap();
     let architecture = factory_native::planning::architecture::build_architecture_plan(
         &signals.objective,
@@ -120,12 +185,49 @@ fn formal_planning_pipeline_is_deterministic_and_traceable() {
         &stack,
     );
     architecture.validate().unwrap();
-    let dod = factory_native::planning::dod::build_definition_of_done(
+    let commands = std::collections::BTreeMap::from([
+        (
+            "test".to_string(),
+            factory_native::planning::environment::CommandRequirement {
+                argv: vec!["cargo".into(), "test".into()],
+                cwd: ".".into(),
+                timeout_secs: 300,
+                expect_exit: 0,
+            },
+        ),
+        (
+            "functional".to_string(),
+            factory_native::planning::environment::CommandRequirement {
+                argv: vec!["cargo".into(), "run".into()],
+                cwd: ".".into(),
+                timeout_secs: 300,
+                expect_exit: 0,
+            },
+        ),
+        (
+            "negative".to_string(),
+            factory_native::planning::environment::CommandRequirement {
+                argv: vec![
+                    "cargo".into(),
+                    "test".into(),
+                    "--test".into(),
+                    "negative".into(),
+                ],
+                cwd: ".".into(),
+                timeout_secs: 300,
+                expect_exit: 0,
+            },
+        ),
+    ]);
+    let dod = factory_native::planning::dod::build_definition_of_done_with_commands(
         lane,
         &stack,
         docs,
         reviewers.clone(),
-    );
+        &commands,
+        &[],
+    )
+    .unwrap();
     dod.validate().unwrap();
     assert!(dod.all_findings_block);
 

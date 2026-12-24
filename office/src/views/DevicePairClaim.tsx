@@ -58,7 +58,11 @@ export function DevicePairClaim({
               }
               await new Promise((resolve) => setTimeout(resolve, 100));
             }
-            window.location.reload();
+            if (active) {
+              redirectingRef.current = false;
+              setRedirecting(false);
+              setError(t("pair.sessionPending"));
+            }
             return;
           }
           if (result.status === "REJECTED") {

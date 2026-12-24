@@ -1063,11 +1063,10 @@ mod tests {
         );
         let contract = crate::output_contracts::contract("lead", "route").unwrap();
         assert_eq!(
-            structured_response_format(&contract, StructuredResponseMode::JsonObject),
+            structured_response_format(contract, StructuredResponseMode::JsonObject),
             json!({"type": "json_object"})
         );
-        let native =
-            structured_response_format(&contract, StructuredResponseMode::NativeJsonSchema);
+        let native = structured_response_format(contract, StructuredResponseMode::NativeJsonSchema);
         assert_eq!(native["type"], "json_schema");
         assert_eq!(native["json_schema"]["name"], "factory_routing_decision_v1");
         assert_eq!(native["json_schema"]["strict"], true);

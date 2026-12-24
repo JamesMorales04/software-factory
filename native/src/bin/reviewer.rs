@@ -1,13 +1,16 @@
-//! Independent deterministic final-diff reviewer process.
+//! Legacy independent deterministic final-diff reviewer process.
 //!
-//! The single `reviewer` role is executed by Core sessions/handoffs with frozen
-//! code-owned prompt bundles. This process never authors a system/user prompt,
-//! never calls `/model/calls`, never selects a provider/model and never edits
-//! the candidate or executes candidate code. It fetches the exact candidate
-//! inspection from Core under a dedicated reviewer credential, re-verifies Git
-//! identity and scope deterministically and submits a candidate-bound receipt.
-//! Model-backed review is fail-closed here until it is driven by a Core-issued
-//! frozen session bundle.
+//! This binary is the pre-cutover legacy mode only: Core's canonical reviewer
+//! path executes `reviewer` role sessions/handoffs with frozen code-owned
+//! prompt bundles and persists canonical `role_verdicts`. This process never
+//! authors a system/user prompt, never calls `/model/calls`, never selects a
+//! provider/model and never edits the candidate or executes candidate code. It
+//! fetches the exact candidate inspection from Core under a dedicated reviewer
+//! credential, re-verifies Git identity and scope deterministically and submits
+//! a candidate-bound deterministic receipt to the legacy `quality_receipts`
+//! endpoint. `/quality/pending` excludes Campaigns with canonical reviewer
+//! evidence, and the canonical Gate ignores legacy receipts when canonical
+//! role verdicts exist.
 
 use std::{env, path::Path, time::Duration};
 
@@ -68,7 +71,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn watch(config: &ReviewerConfig) -> Result<(), Box<dyn std::error::Error>> {
-    log_line!("reviewer watch mode: polling Core for candidate-bound review work");
+    log_line!(
+        "reviewer watch mode (legacy deterministic): polling Core for pre-cutover review work"
+    );
     loop {
         let response = config
             .client
@@ -180,6 +185,8 @@ async fn run_candidate(
     // no `/model/calls`; any model-backed review requires a Core-issued frozen
     // reviewer session/handoff bundle, which this process does not synthesize.
     let outcome = deterministic_outcome(inspection).await?;
+    // Legacy deterministic receipt ingestion; canonical reviewer sessions use
+    // Core-owned `role_verdicts` instead of this endpoint.
     let receipt = config
         .client
         .post(config.core.join("quality/deterministic-receipts")?)

@@ -34,11 +34,12 @@ const CORE_SECRETS: &[&str] = &[
 const WORKER_SECRETS: &[&str] = &[
     "worker-bootstrap.token",
     "worker-registration.key",
-    "supervisor.token",
+    "supervisor-worker.token",
     "runtime-broker-provider.token",
 ];
 const SUPERVISOR_SECRETS: &[&str] = &[
     "supervisor.token",
+    "supervisor-worker.token",
     "attempt-grant.key",
     "supervisor-capability.key",
     "runtime-broker-supervisor.token",
@@ -109,8 +110,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for placement in &placements {
         prepare_directory(&placement.directory, uid)?;
         let _ = fs::remove_file(placement.directory.join(".ready"));
-        // Remove the retired shared credential; callers now use owner tokens.
-        let _ = fs::remove_file(placement.directory.join("runtime-broker.token"));
+        // Remove retired credentials and non-shared secret copies; callers
+        // receive only the secrets assigned to their own placement.
+        for retired in ["runtime-broker.token", "supervisor.token"] {
+            if retired == "supervisor.token" && placement.secrets.contains(&retired) {
+                continue;
+            }
+            let _ = fs::remove_file(placement.directory.join(retired));
+        }
     }
     for directory in [&data, &projects, &provider_sessions, &office_socket] {
         prepare_directory(directory, uid)?;
@@ -268,4 +275,17 @@ fn random_hex(bytes: usize) -> Result<String, Box<dyn std::error::Error>> {
         .fill(&mut buffer)
         .map_err(|_| "system randomness unavailable")?;
     Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SUPERVISOR_SECRETS, WORKER_SECRETS};
+
+    #[test]
+    fn supervisor_admin_token_is_not_shared_with_the_worker() {
+        assert!(WORKER_SECRETS.contains(&"supervisor-worker.token"));
+        assert!(!WORKER_SECRETS.contains(&"supervisor.token"));
+        assert!(SUPERVISOR_SECRETS.contains(&"supervisor.token"));
+        assert!(SUPERVISOR_SECRETS.contains(&"supervisor-worker.token"));
+    }
 }

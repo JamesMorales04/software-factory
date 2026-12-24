@@ -4,6 +4,13 @@
 credentials and the Codex review integration. No real inference has been
 performed for this document.
 
+**Cutover correction (2026-12-24):** the Compose Codex
+`factory-codex-home`/`codex-auth`/`codex-status` flow and
+`FACTORY_ENABLE_CODEX_REVIEW` activation described below are
+**NOT_IMPLEMENTED / protocol-only** in the agent-execution cutover; see
+[codex-review-auth](../operations/codex-review-auth.md) and ADR-0032. The
+historical implementation notes remain provenance only.
+
 This document supersedes the provider-issued no-overage requirements in the
 older real-provider runbook. [ADR-0031](../architecture/decisions/ADR-0031-owner-confirmed-subscription-admission.md)
 is the decision authority.
@@ -24,9 +31,12 @@ implementation because Core cannot verify the credential class; the Codex
 pair is reserved for the independent review transport. Plain `opencode` and
 every OpenAI pay-as-you-go route are rejected.
 
-Native Codex review is implemented behind `FACTORY_ENABLE_CODEX_REVIEW=1`.
+Native Codex review was historically described as implemented behind
+`FACTORY_ENABLE_CODEX_REVIEW=1`; in the current cutover that Compose activation
+and the `codex-auth`/`codex-status` flow are **NOT_IMPLEMENTED / protocol-only**
+(see the cutover correction above).
 See [Codex ChatGPT authentication and native review](../operations/codex-review-auth.md)
-for credential placement, login, status and review evidence.
+for the historical credential placement, login, status and review evidence.
 
 ## Admission flow
 

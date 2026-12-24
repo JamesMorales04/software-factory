@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -817,24 +824,24 @@ describe("AgentRoles", () => {
       "codex",
     );
     await user.selectOptions(within(editor).getByLabelText("Thinking"), "high");
-    await user.clear(within(editor).getByLabelText("Base URL"));
-    await user.type(
-      within(editor).getByLabelText("Base URL"),
-      "https://gateway.example.com/v1",
-    );
-    await user.clear(within(editor).getByLabelText("Max input tokens"));
-    await user.type(within(editor).getByLabelText("Max input tokens"), "80000");
-    await user.clear(within(editor).getByLabelText("Max output tokens"));
-    await user.type(
-      within(editor).getByLabelText("Max output tokens"),
-      "16000",
-    );
-    await user.clear(within(editor).getByLabelText("Timeout (seconds)"));
-    await user.type(within(editor).getByLabelText("Timeout (seconds)"), "240");
-    await user.clear(within(editor).getByLabelText("Max retries"));
-    await user.type(within(editor).getByLabelText("Max retries"), "4");
-    await user.clear(within(editor).getByLabelText("Max concurrency"));
-    await user.type(within(editor).getByLabelText("Max concurrency"), "3");
+    fireEvent.change(within(editor).getByLabelText("Base URL"), {
+      target: { value: "https://gateway.example.com/v1" },
+    });
+    fireEvent.change(within(editor).getByLabelText("Max input tokens"), {
+      target: { value: "80000" },
+    });
+    fireEvent.change(within(editor).getByLabelText("Max output tokens"), {
+      target: { value: "16000" },
+    });
+    fireEvent.change(within(editor).getByLabelText("Timeout (seconds)"), {
+      target: { value: "240" },
+    });
+    fireEvent.change(within(editor).getByLabelText("Max retries"), {
+      target: { value: "4" },
+    });
+    fireEvent.change(within(editor).getByLabelText("Max concurrency"), {
+      target: { value: "3" },
+    });
     await user.selectOptions(
       within(editor).getByLabelText("Fallback policy"),
       "DECLARED_ROUTE",

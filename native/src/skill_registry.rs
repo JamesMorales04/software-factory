@@ -603,6 +603,7 @@ impl SkillValidationFacts {
         project_id: Option<&str>,
         request_id: Option<&str>,
         stack: &crate::agentic::StackProfile,
+        inventory: &RepositoryInventory,
         environment_languages: &[String],
         environment_frameworks: &[String],
         catalog_capabilities: &[String],
@@ -629,7 +630,7 @@ impl SkillValidationFacts {
             frameworks: normalize_list(frameworks),
             versions: normalize_list(versions),
             catalog_capabilities: normalize_list(catalog_capabilities.to_vec()),
-            pinned_libraries: normalize_list(stack.evidence_refs.clone()),
+            pinned_libraries: inventory.pinned_libraries(),
         }
     }
 
@@ -697,7 +698,9 @@ fn compatibility_matches(
     {
         return false;
     }
-    if !facts.catalog_capabilities.is_empty() && !facts.has_capability(capability) {
+    // Fail closed: an empty or missing capability catalog never authorizes a
+    // skill. There is no unaudited compatibility bypass.
+    if !facts.has_capability(capability) {
         return false;
     }
     true
@@ -714,7 +717,7 @@ pub enum SkillRegistryError {
     #[error("{0}")]
     Stale(String),
     #[error("skill gap: {}", .0.reason.as_str())]
-    SkillGap(SkillGap),
+    SkillGap(Box<SkillGap>),
 }
 
 impl SkillRegistryError {
@@ -1083,15 +1086,16 @@ fn scope_matches(revision: &SkillRevision, requirement: &SkillRequirement) -> bo
             if revision.project_id.as_deref() != Some(requirement.project_id.as_str()) {
                 return false;
             }
+            // A RUN revision without a request_id fails closed: it cannot be
+            // matched to "any" request.
             match (
                 revision.request_id.as_deref(),
                 requirement.request_id.as_deref(),
             ) {
                 (Some(revision_request), Some(requirement_request)) => {
-                    revision_request == requirement_request
+                    !revision_request.trim().is_empty() && revision_request == requirement_request
                 }
-                (Some(_), None) => false,
-                (None, _) => true,
+                _ => false,
             }
         }
     }
@@ -1161,10 +1165,11 @@ fn revision_primary_gap(
 }
 
 fn scope_priority(scope: SkillScope) -> u8 {
+    // Most specific scope wins: RUN (0) < PROJECT (1) < GLOBAL (2).
     match scope {
-        SkillScope::Project => 0,
-        SkillScope::Global => 1,
-        SkillScope::Run => 2,
+        SkillScope::Run => 0,
+        SkillScope::Project => 1,
+        SkillScope::Global => 2,
     }
 }
 
@@ -1313,22 +1318,22 @@ pub enum SkillGapResolutionPlan {
     },
     AuthorFromKnowledgePack {
         #[serde(rename = "skillGap")]
-        skill_gap: SkillGap,
-        task: LibrarianTaskPlan,
+        skill_gap: Box<SkillGap>,
+        task: Box<LibrarianTaskPlan>,
     },
     ResearchThenAuthor {
         #[serde(rename = "skillGap")]
-        skill_gap: SkillGap,
+        skill_gap: Box<SkillGap>,
         #[serde(rename = "knowledgeGap")]
-        knowledge_gap: KnowledgeGap,
-        research: LibrarianTaskPlan,
-        author: LibrarianTaskPlan,
+        knowledge_gap: Box<KnowledgeGap>,
+        research: Box<LibrarianTaskPlan>,
+        author: Box<LibrarianTaskPlan>,
     },
     Unresolved {
         #[serde(rename = "skillGap")]
-        skill_gap: SkillGap,
+        skill_gap: Box<SkillGap>,
         #[serde(rename = "knowledgeGap")]
-        knowledge_gap: Option<KnowledgeGap>,
+        knowledge_gap: Option<Box<KnowledgeGap>>,
     },
 }
 
@@ -1356,6 +1361,7 @@ fn latest_matching_revision_id(
 ///
 /// A lockfile-pinned library is not a KnowledgeGap, but it still does not remove
 /// the SkillGap: no research is planned unless the KnowledgeGap gate admits it.
+#[allow(clippy::too_many_arguments)]
 pub fn plan_skill_gap_resolution(
     requirement: &SkillRequirement,
     revisions: &[SkillRevision],
@@ -1377,7 +1383,7 @@ pub fn plan_skill_gap_resolution(
     }
     let Some(skill_gap) = resolution.gap else {
         return SkillGapResolutionPlan::Unresolved {
-            skill_gap: SkillGap {
+            skill_gap: Box::new(SkillGap {
                 project_id: requirement.project_id.clone(),
                 request_id: requirement.request_id.clone(),
                 work_unit_id: requirement.work_unit_id.clone(),
@@ -1387,7 +1393,7 @@ pub fn plan_skill_gap_resolution(
                 reason: SkillGapReason::NoActiveRevision,
                 candidate_revision_ids: Vec::new(),
                 pinned_libraries: facts.pinned_libraries.clone(),
-            },
+            }),
             knowledge_gap: None,
         };
     };
@@ -1424,18 +1430,21 @@ pub fn plan_skill_gap_resolution(
             knowledge_pack_sha256: Some(pack.pack_sha256.clone()),
             depends_on: None,
         };
-        return SkillGapResolutionPlan::AuthorFromKnowledgePack { skill_gap, task };
+        return SkillGapResolutionPlan::AuthorFromKnowledgePack {
+            skill_gap: Box::new(skill_gap),
+            task: Box::new(task),
+        };
     }
 
     let Some(context) = knowledge_context else {
         return SkillGapResolutionPlan::Unresolved {
-            skill_gap,
+            skill_gap: Box::new(skill_gap),
             knowledge_gap: None,
         };
     };
     let Some(library) = target_library else {
         return SkillGapResolutionPlan::Unresolved {
-            skill_gap,
+            skill_gap: Box::new(skill_gap),
             knowledge_gap: None,
         };
     };
@@ -1449,7 +1458,7 @@ pub fn plan_skill_gap_resolution(
         Ok(gap) => gap,
         Err(_) => {
             return SkillGapResolutionPlan::Unresolved {
-                skill_gap,
+                skill_gap: Box::new(skill_gap),
                 knowledge_gap: None,
             };
         }
@@ -1483,10 +1492,10 @@ pub fn plan_skill_gap_resolution(
         depends_on: Some(format!("librarian:research:{}", requirement.capability)),
     };
     SkillGapResolutionPlan::ResearchThenAuthor {
-        skill_gap,
-        knowledge_gap,
-        research,
-        author,
+        skill_gap: Box::new(skill_gap),
+        knowledge_gap: Box::new(knowledge_gap),
+        research: Box::new(research),
+        author: Box::new(author),
     }
 }
 
@@ -1560,7 +1569,7 @@ pub fn render_skill_projection(revision: &SkillRevision) -> Result<String, Skill
         for entry in entries {
             out.push_str(&format!("- {}\n", entry.trim()));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
     out.push_str("<!-- end read-only projection -->\n");
     Ok(out)
@@ -1836,7 +1845,7 @@ mod tests {
         };
         let resolution = resolve_skill(
             &requirement,
-            &[revision.clone()],
+            std::slice::from_ref(&revision),
             &facts(),
             &license_policy(),
             "2026-12-23T02:00:00Z",
@@ -2147,6 +2156,181 @@ mod tests {
             other => panic!("pinned library must stay a SkillGap, got {other:?}"),
         }
     }
+    #[test]
+    fn empty_catalog_fails_closed_for_compatibility_and_validation() {
+        let pack = pack();
+        let mut facts = facts();
+        facts.catalog_capabilities.clear();
+        let revision = active_revision();
+        assert!(!revision.is_compatible(&facts));
+        let error = validate_skill_proposal(
+            &proposal(&pack),
+            &policy(),
+            &[persisted(&pack)],
+            &license_policy(),
+            &facts,
+            NOW,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), SKILL_PROPOSAL_INVALID);
+        let requirement = SkillRequirement {
+            project_id: "project-1".into(),
+            request_id: Some("request-1".into()),
+            work_unit_id: None,
+            role: "implementer".into(),
+            capability: "rust-testing".into(),
+            library: None,
+        };
+        let resolution = resolve_skill(
+            &requirement,
+            &[revision],
+            &facts,
+            &license_policy(),
+            "2026-12-23T02:00:00Z",
+        );
+        assert!(resolution.revision.is_none());
+        assert_eq!(
+            resolution.gap.expect("gap").reason,
+            SkillGapReason::Incompatible
+        );
+    }
+
+    #[test]
+    fn from_stack_derives_pinned_libraries_from_inventory_not_evidence_refs() {
+        let stack = crate::agentic::StackProfile {
+            languages: vec!["rust".into()],
+            evidence_refs: vec!["Cargo.toml".into(), "README.md".into()],
+            ..crate::agentic::StackProfile::default()
+        };
+        let inventory = RepositoryInventory {
+            manifests: vec!["Cargo.toml".into()],
+            libraries: vec![
+                crate::knowledge::ManifestLibrary {
+                    name: "chrono".into(),
+                    version: Some("0.4.42".into()),
+                    manifest: "Cargo.toml".into(),
+                },
+                crate::knowledge::ManifestLibrary {
+                    name: "unpinned".into(),
+                    version: None,
+                    manifest: "Cargo.toml".into(),
+                },
+                crate::knowledge::ManifestLibrary {
+                    name: "wildcard".into(),
+                    version: Some("*".into()),
+                    manifest: "Cargo.toml".into(),
+                },
+                crate::knowledge::ManifestLibrary {
+                    name: "workspace-crate".into(),
+                    version: Some("workspace:1".into()),
+                    manifest: "Cargo.toml".into(),
+                },
+            ],
+            evidence_refs: vec!["Cargo.toml".into(), "README.md".into()],
+        };
+        let facts = SkillValidationFacts::from_stack(
+            Some("project-1"),
+            Some("request-1"),
+            &stack,
+            &inventory,
+            &[],
+            &[],
+            &["rust-testing".to_string()],
+        );
+        assert_eq!(facts.pinned_libraries, vec!["chrono".to_string()]);
+        assert!(
+            !facts
+                .pinned_libraries
+                .iter()
+                .any(|library| library == "Cargo.toml" || library == "README.md"),
+            "evidence paths must never become pinned libraries"
+        );
+    }
+
+    #[test]
+    fn scope_precedence_prefers_run_then_project_then_global_and_run_requires_request() {
+        let base = active_revision();
+        let mut run = base.clone();
+        run.revision_id = "rev-run".into();
+        run.scope = SkillScope::Run;
+        run.project_id = Some("project-1".into());
+        run.request_id = Some("request-1".into());
+        run.created_at = "2026-12-23T01:00:00Z".into();
+        let mut project = base.clone();
+        project.revision_id = "rev-project".into();
+        project.scope = SkillScope::Project;
+        project.project_id = Some("project-1".into());
+        project.request_id = None;
+        project.created_at = "2026-12-23T03:00:00Z".into();
+        let mut global = base.clone();
+        global.revision_id = "rev-global".into();
+        global.scope = SkillScope::Global;
+        global.project_id = None;
+        global.request_id = None;
+        global.created_at = "2026-12-23T04:00:00Z".into();
+        let requirement = SkillRequirement {
+            project_id: "project-1".into(),
+            request_id: Some("request-1".into()),
+            work_unit_id: None,
+            role: "implementer".into(),
+            capability: "rust-testing".into(),
+            library: None,
+        };
+        let selected = resolve_skill(
+            &requirement,
+            &[global.clone(), project.clone(), run.clone()],
+            &facts(),
+            &license_policy(),
+            "2026-12-23T05:00:00Z",
+        )
+        .revision
+        .expect("run revision selected");
+        assert_eq!(selected.revision_id, "rev-run");
+
+        let mut unbound_run = run.clone();
+        unbound_run.revision_id = "rev-run-unbound".into();
+        unbound_run.request_id = None;
+        let selected = resolve_skill(
+            &requirement,
+            &[global.clone(), project.clone(), unbound_run.clone()],
+            &facts(),
+            &license_policy(),
+            "2026-12-23T05:00:00Z",
+        )
+        .revision
+        .expect("unbound run must not match any request");
+        assert_eq!(selected.revision_id, "rev-project");
+
+        let only_unbound = resolve_skill(
+            &requirement,
+            &[unbound_run],
+            &facts(),
+            &license_policy(),
+            "2026-12-23T05:00:00Z",
+        );
+        assert!(only_unbound.revision.is_none());
+        assert_eq!(
+            only_unbound.gap.expect("gap").reason,
+            SkillGapReason::ScopeMismatch
+        );
+
+        let no_request_requirement = SkillRequirement {
+            request_id: None,
+            ..requirement
+        };
+        let no_request = resolve_skill(
+            &no_request_requirement,
+            &[run],
+            &facts(),
+            &license_policy(),
+            "2026-12-23T05:00:00Z",
+        );
+        assert!(
+            no_request.revision.is_none(),
+            "RUN revision requires a matching request id on both sides"
+        );
+    }
+
     #[test]
     fn projection_is_read_only_copy_and_commands_need_frozen_check_match() {
         let revision = active_revision();
