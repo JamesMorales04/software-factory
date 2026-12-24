@@ -15,16 +15,18 @@ cargo xtask sqlx-check                       # committed .sqlx metadata vs migra
 
 The SQLx offline metadata gate runs only in the pinned development image; see [SQLx offline metadata](../docs/engineering/sqlx-offline.md).
 
-Local Office access is direct on loopback or the private Tailscale endpoint and has no Factory operator token, login, session cookie or device pairing. Core requires distinct `FACTORY_WORKER_BOOTSTRAP_TOKEN` and `FACTORY_VERIFIER_TOKEN` internal service tokens; role tokens are at least 32 bytes. Reviewer identities come from `FACTORY_REVIEWER_IDENTITIES_JSON` or `FACTORY_REVIEWER_IDENTITIES_FILE` as `{principalId, role, tokenFile}` entries, each with its own token and principal. A legacy `FACTORY_REVIEWER_TOKEN` plus `FACTORY_REVIEWER_PRINCIPAL` is accepted only as a single Functional identity and cannot staff a multi-role plan. Core and the Supervisor additionally share `FACTORY_ATTEMPT_GRANT_KEY`; the Supervisor requires `FACTORY_SUPERVISOR_CAPABILITY_KEY`. These two keys are never given to the Worker. Core optionally accepts `FACTORY_DATABASE` and a loopback bind, and permits `0.0.0.0` only with explicit `FACTORY_CONTAINER_MODE=1`. Optional OTLP/HTTP log export is enabled only when `FACTORY_OTLP_ENDPOINT` names an absolute http(s) collector URL (a bare origin gains `/v1/logs`); export is bounded, sanitized and never gates Core writes. The Worker requires the bootstrap token, stable identity, registration key and `FACTORY_SUPERVISOR_URL`/`FACTORY_SUPERVISOR_TOKEN`; it does not access project paths or run project code. `TRUSTED_LOCAL_PROVIDER` assignments require `FACTORY_PROVIDER_SANDBOX=bwrap` and `FACTORY_PROVIDER_BINARY` (an absolute provider executable that listens on `FACTORY_PROVIDER_SOCKET`). The long-lived provider credential stays in the trusted Worker and is never sent to the Supervisor or sandbox. Optional model egress uses `FACTORY_PROVIDER_UPSTREAM_URL` (fixed upstream origin), `FACTORY_PROVIDER_UPSTREAM_TOKEN` (injected only by the host broker), `FACTORY_PROVIDER_EGRESS_BRIDGE` (absolute bridge binary) and an optional per-run `FACTORY_PROVIDER_EGRESS_TOKEN`; the sandbox receives only the bridge address and per-run token. `FACTORY_ALLOW_TEST_UPSTREAM=1` permits a loopback fake upstream only for tests. `FACTORY_PROVIDER_SANDBOX=unconfined` is a clearly labeled non-isolated fallback and requires explicit `FACTORY_ALLOW_UNCONFINED_PROVIDER=1` plus loopback `FACTORY_PROVIDER_BASE_URL`/`FACTORY_PROVIDER_PASSWORD`; it never activates implicitly. The Supervisor requires a private workspace/state root, explicit project roots, an exact image allowlist and a loopback bind. Keep all values out of Git and logs.
+Local Office access is direct on loopback or the private Tailscale endpoint and has no Factory operator token, login, session cookie or device pairing. Core requires distinct `FACTORY_WORKER_BOOTSTRAP_TOKEN` and `FACTORY_VERIFIER_TOKEN` internal service tokens; role tokens are at least 32 bytes. Reviewer identities come from `FACTORY_REVIEWER_IDENTITIES_JSON` or `FACTORY_REVIEWER_IDENTITIES_FILE` as `{principalId, role, tokenFile}` entries for the single `reviewer` role (base or specialization), each with its own token and principal. A legacy `FACTORY_REVIEWER_TOKEN` plus `FACTORY_REVIEWER_PRINCIPAL` is accepted only as a single base reviewer identity. Core and the Supervisor additionally share `FACTORY_ATTEMPT_GRANT_KEY`; the Supervisor requires `FACTORY_SUPERVISOR_CAPABILITY_KEY`. These two keys are never given to the Worker. Core optionally accepts `FACTORY_DATABASE` and a loopback bind, and permits `0.0.0.0` only with explicit `FACTORY_CONTAINER_MODE=1`. Optional OTLP/HTTP log export is enabled only when `FACTORY_OTLP_ENDPOINT` names an absolute http(s) collector URL (a bare origin gains `/v1/logs`); export is bounded, sanitized and never gates Core writes. The Worker requires the bootstrap token, stable identity, registration key and `FACTORY_SUPERVISOR_URL`/`FACTORY_SUPERVISOR_WORKER_TOKEN` (`supervisor-worker.token`); it never receives the admin/operator `FACTORY_SUPERVISOR_TOKEN` and does not access project paths or run project code. `TRUSTED_LOCAL_PROVIDER` assignments require `FACTORY_PROVIDER_SANDBOX=bwrap` and `FACTORY_PROVIDER_BINARY` (an absolute provider executable that listens on `FACTORY_PROVIDER_SOCKET`). The long-lived provider credential stays in the trusted Worker and is never sent to the Supervisor or sandbox. Optional model egress uses `FACTORY_PROVIDER_UPSTREAM_URL` (fixed upstream origin), `FACTORY_PROVIDER_UPSTREAM_TOKEN` (injected only by the host broker), `FACTORY_PROVIDER_EGRESS_BRIDGE` (absolute bridge binary) and an optional per-run `FACTORY_PROVIDER_EGRESS_TOKEN`; the sandbox receives only the bridge address and per-run token. `FACTORY_ALLOW_TEST_UPSTREAM=1` permits a loopback fake upstream only for tests. `FACTORY_PROVIDER_SANDBOX=unconfined` is a clearly labeled non-isolated fallback and requires explicit `FACTORY_ALLOW_UNCONFINED_PROVIDER=1` plus loopback `FACTORY_PROVIDER_BASE_URL`/`FACTORY_PROVIDER_PASSWORD`; it never activates implicitly. The Supervisor requires both `FACTORY_SUPERVISOR_TOKEN` (admin/operator reconcile) and `FACTORY_SUPERVISOR_WORKER_TOKEN` (Worker authentication), each backed by a distinct file in its own config volume, plus a private workspace/state root, explicit project roots, an exact image allowlist and a loopback bind. Keep all values out of Git and logs.
 
-Core APIs: `GET /health`; local-direct `GET /access/status`, `GET/POST /projects`, `GET/POST /actions`, `GET/POST /campaigns`, `POST /campaigns/{id}/cancel`, `GET /runs`, `GET /attempts`, `GET /events` (optional bounded `?after=<sequence>&limit=<n>`), `GET /observability`, `GET/POST /model/calls`, `GET /model/calls/unresolved`, `POST /model/calls/{id}/resolve`, and quality reads under `GET /quality/candidates/{id}` (plus `/receipts`, `/gate` and `/inspection`); bootstrap-authenticated `POST /worker/register`; worker-session-authenticated `POST /worker/claim`, `/worker/heartbeat`, `/worker/report`, and `/worker/candidate`; verifier/reviewer-authenticated `POST /quality/receipts`; and worker-session-authenticated `POST /worker/provider_intent` and `/worker/provider_terminal` for durable provider-session accounting; session-authenticated `POST /worker/provider_turn_authorize`, `/worker/provider_turn_bind`, `/worker/provider_turn_settle` and `/worker/provider_turn_release` for exact per-turn request binding and accounting; local-direct `GET /provider/turn_reservations`, `GET /provider/turn_reservations/budget` and `POST /provider/turn_reservations/{id}/resolve` for bound-but-ambiguous turns. Create requests need an `idempotency_key`. Actions remain `HUMAN_REQUIRED` with `UNASSESSED` risk. Their versioned ActionSpecs are frozen execution inputs, not execution authorization. The Worker claim route returns a leased assignment only for an explicitly authorized Campaign within the frozen risk envelope; provider mode requires `TRUSTED_LOCAL_PROVIDER` and ISOLATED remains disabled. The Worker sends the assignment to the Supervisor, which snapshots the worktree into a Podman named volume, executes, validates the exported tree and commits the candidate. No host workspace path is passed to Podman. Candidate scope is checked against the frozen ActionSpec and the Campaign authorization. Candidate and quality receipt rows are immutable; the deterministic gate is written once when independent verifier and reviewer receipts exist. The `factory-verifier` executes frozen checks in an independent named-volume sandbox; `factory-reviewer` independently re-verifies candidate identity, scope and bounded diff facts and submits the reviewer receipt. Provider mode supports a bounded tool-free patch and an authorized multi-turn tool loop. The provider may request only `write_file` or a frozen-check `run_command`; the Worker records each request/decision/result in Core, validates paths and commands, and the Supervisor applies writes or runs the exact check in the Attempt sandbox. The deterministic provider process runs under bubblewrap with no host HOME, repository, runtime socket or external network; the long-lived credential is not in that process.
+Core APIs: `GET /health`; local-direct `GET /access/status`, `GET/POST /projects`, `GET/POST /actions`, `GET/POST /campaigns`, `POST /campaigns/{id}/cancel`, `GET /runs`, `GET /attempts`, `GET /events` (optional bounded `?after=<sequence>&limit=<n>`), `GET /observability`, `GET/POST /model/calls`, `GET /model/calls/unresolved`, `POST /model/calls/{id}/resolve`, and quality reads under `GET /quality/candidates/{id}` (plus `/receipts`, `/gate` and `/inspection`); bootstrap-authenticated `POST /worker/register`; worker-session-authenticated `POST /worker/claim`, `/worker/heartbeat`, `/worker/report`, and `/worker/candidate`; verifier/reviewer-authenticated `POST /quality/deterministic-receipts`; and worker-session-authenticated `POST /worker/provider_intent` and `/worker/provider_terminal` for durable provider-session accounting; session-authenticated `POST /worker/provider_turn_authorize`, `/worker/provider_turn_bind`, `/worker/provider_turn_settle` and `/worker/provider_turn_release` for exact per-turn request binding and accounting; local-direct `GET /provider/turn_reservations`, `GET /provider/turn_reservations/budget` and `POST /provider/turn_reservations/{id}/resolve` for bound-but-ambiguous turns. Create requests need an `idempotency_key`. Actions remain `HUMAN_REQUIRED` with `UNASSESSED` risk. Their versioned ActionSpecs are frozen execution inputs, not execution authorization. The Worker claim route returns a leased assignment only for an explicitly authorized Campaign within the frozen risk envelope; provider mode requires `TRUSTED_LOCAL_PROVIDER` and ISOLATED remains disabled. The Worker sends the assignment to the Supervisor, which snapshots the worktree into a Podman named volume, executes, validates the exported tree and commits the candidate. No host workspace path is passed to Podman. Candidate scope is checked against the frozen ActionSpec and the Campaign authorization. Candidate and quality receipt rows are immutable; the deterministic gate is written once when independent verifier and reviewer receipts exist. The `factory-verifier` executes frozen checks in an independent named-volume sandbox; `factory-reviewer` independently re-verifies candidate identity, scope and bounded diff facts and submits the reviewer receipt. Provider mode supports a bounded tool-free patch and an authorized multi-turn tool loop. The provider may request only `write_file` or a frozen-check `run_command`; the Worker records each request/decision/result in Core, validates paths and commands, and the Supervisor applies writes or runs the exact check in the Attempt sandbox. The deterministic provider process runs under bubblewrap with no host HOME, repository, runtime socket or external network; the long-lived credential is not in that process.
+
 
 Container runtime: the Core accepts `FACTORY_CONTAINER_MODE=1` with an explicit `0.0.0.0` bind for container publication; the host CLI publishes only `127.0.0.1`. When `FACTORY_OFFICE_DIR` is set, Core also serves the built React Office and exposes the same API under `/core-api` for the browser client. The `factory-supervisor` binary owns durable per-Attempt worktrees, named-volume execution and restart reconciliation. It is not isolation-certified. The verifier executes frozen checks in an independent named-volume sandbox.
 
 ## Core-owned model calls
 
-Lead assessment, semantic review and CAP-014 evaluation share one Core-owned
-authorization path. Core reserves a bounded token/cost envelope before any
+Role sessions (including Lead routing and the single Reviewer role), structured
+output contracts and CAP-014 evaluation share one Core-owned authorization
+path. Core reserves a bounded token/cost envelope before any
 upstream request, records measured usage, and refuses automatic retries after an
 ambiguous or unknown outcome. The provider credential stays in Core; a Worker,
 reviewer or evaluator never receives it.
@@ -43,28 +45,29 @@ export FACTORY_MODEL_GLOBAL_MAX_COST_MICROS=10000000
 
 `FACTORY_ALLOW_TEST_UPSTREAM=1` permits plain loopback HTTP for deterministic
 tests only. The legacy `FACTORY_LEAD_MODEL_URL` name is retired and Core refuses
-to start with it. `POST /model/calls` accepts `semantic_reviewer` under the
-reviewer credential and `evaluation` under the local owner boundary; `lead` is
-internal-only and cannot be called over HTTP. An `AMBIGUOUS` or `UNKNOWN`
+to start with it. `POST /model/calls` accepts only internal `evaluation`
+calls under the local owner boundary; production roles execute through
+Core-issued sessions and frozen bundles, never through free-form prompts.
+An `AMBIGUOUS` or `UNKNOWN`
+
 reservation blocks the same request identity until an operator resolves it via
 `POST /model/calls/{id}/resolve`.
 
-`factory-reviewer` remains deterministic by default. Set
-`FACTORY_REVIEW_MECHANISM=MODEL` to request a strict, schema-validated semantic
-review; malformed or uncertain output can never become `ACCEPTED`.
+`factory-reviewer` remains deterministic: it inspects the exact frozen
+candidate and submits a candidate-bound deterministic receipt. The model-backed
+`reviewer` role is driven by Core through frozen role sessions and output
+contracts (`COMBINED`/`INDEPENDENT` modes and reviewer specializations); it is
+not selected by a generic flag in the Compose reviewer process.
 
-Set `FACTORY_REVIEW_MECHANISM=CODEX_APP_SERVER` (and Core
-`FACTORY_ENABLE_CODEX_REVIEW=1`) for native independent review through the
-official Codex App Server. The reviewer requires a dedicated
-`FACTORY_CODEX_HOME` volume, calls `account/read`, `model/list` and
-`review/start` targeting the exact candidate commit, uses the official
-`factory-review` permissions profile to deny tool reads of the Codex home,
-`/config` and `/projects`, and submits a `CODEX_APP_SERVER` receipt only with
-exact `codex/gpt-6-luna` provenance.
-Logged-out, API-key, wrong-model, interrupted and unknown-usage reviews are
-`NOT_TESTED`. See `docs/operations/codex-review-auth.md`. The reviewer binary
-also supports `codex-login`, `codex-status` and no network inference in those
-commands until the operator completes the official login.
+Codex ChatGPT authentication/native review is **protocol-only and
+NOT_IMPLEMENTED in the Compose stack** in this cutover: no
+`factory-codex-home` volume or `codex-auth`/`codex-status` Compose service
+exists, `compose.real-provider-uat.yaml` does not set
+`FACTORY_ENABLE_CODEX_REVIEW`, and `factory-reviewer` does not implement
+`codex-login`/`codex-status` subcommands. The host Rust modules `codex_auth`
+and `codex_review` and their fail-closed tests remain protocol-level coverage
+using a restricted temporary `FACTORY_CODEX_HOME`; they are not a supported
+operator flow. See `docs/operations/codex-review-auth.md`.
 
 CAP-014 raw model-output collection is explicit and budgeted:
 
@@ -121,8 +124,8 @@ allowlists and redacted status output.
 The Worker rejects an empty `final` response, corrects invalid model actions,
 and preserves already-applied writes for independent verification if a live
 turn ends with an error or the four-turn budget is exhausted. Applied writes
-still require the independent verifier, semantic Reviewer and deterministic
-Quality Gate; the model's final message is not authority. The Worker heartbeat
+still require the independent verifier, the single Reviewer role and the
+deterministic Quality Gate; the model's final message is not authority. The Worker heartbeat
 extends the lease by 60 seconds every 15 seconds, and a failed provider
 check-command leaves the worktree available for a later write or finalize.
 

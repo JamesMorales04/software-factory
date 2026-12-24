@@ -1,5 +1,11 @@
 # Codex review isolation probe — 2026-11-05
 
+> **Historical probe (pre-cutover):** the Compose `codex-auth`/`codex-status`
+> profiles and `factory-codex-home` volume referenced below are
+> **NOT_IMPLEMENTED** in the current cutover. The `codex-status` command is
+> retired and not executable; protocol-level host tests remain only. See
+> [codex-review-auth](../operations/codex-review-auth.md).
+
 **Candidate:** `d55707ef21379ee37830f2049a22ab8fa44fecc4` (plus the local
 uncommitted no-shell follow-up at the time of the probe).
 **Provider binary:** official Codex App Server `codex-cli 0.165.0`.
@@ -62,17 +68,13 @@ never enters the developer/system policy channel. Adversarial tests embed
 only in the user-content target, not in developer instructions, and that the
 parser returns `NOT_TESTED` for malicious review prose.
 
-## Status surface
+## Status surface (historical probe)
 
-The final Compose reviewer image, run with the dedicated volume:
-
-```sh
-podman compose --profile codex-auth run --rm codex-status
-```
-
-printed `configurationReady:false` / `modelAccess:"NOT_VERIFIED"` for a logged
-out account and exited nonzero. `model/list` listed `gpt-6-luna`, but this is a
-catalog check, not entitlement evidence.
+The earlier probe's final Compose reviewer image, run with the retired dedicated
+volume, printed `configurationReady:false` / `modelAccess:"NOT_VERIFIED"` for a
+logged out account and exited nonzero. `model/list` listed `gpt-6-luna`, but
+this is a catalog check, not entitlement evidence. The Compose profile command
+is retired and NOT_IMPLEMENTED in the current cutover.
 
 ## Residual
 

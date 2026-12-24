@@ -1,11 +1,10 @@
 import { zipSync } from "fflate";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { EmptyState, PageHeader, Panel } from "../components/ui/Surface";
 import {
-  CoreApiError,
   coreApi,
   type GitHubRepository,
   newIdempotencyKey,
@@ -13,7 +12,9 @@ import {
   type ProjectImportOptions,
 } from "../coreApi";
 import { shortId } from "../format";
+import { useCorePolling } from "../hooks/useCorePolling";
 import { useI18n } from "../i18n";
+import { errorText } from "../lib/errors";
 
 type ImportTab = "github" | "local" | "url";
 
@@ -45,10 +46,6 @@ function repositoryPermissionLabel(repository: GitHubRepository): string {
   return "permissions not reported";
 }
 
-function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
-}
-
 export function Projects() {
   const { t, formatDate } = useI18n();
   const navigate = useNavigate();
@@ -75,6 +72,9 @@ export function Projects() {
   const [urlName, setUrlName] = useState("");
 
   const attemptKey = useRef(newIdempotencyKey());
+  const loadRepositoriesRef = useRef<
+    (event?: React.FormEvent) => Promise<void>
+  >(async () => undefined);
 
   async function refresh() {
     const next = await coreApi.listProjects();
@@ -82,47 +82,39 @@ export function Projects() {
     return next;
   }
 
-  useEffect(() => {
-    let mounted = true;
-    async function load() {
-      try {
-        const [next, nextOptions] = await Promise.all([
-          coreApi.listProjects(),
-          coreApi.getProjectImportOptions(),
-        ]);
-        if (mounted) {
-          setProjects(next);
-          setOptions(nextOptions);
-        }
-      } catch (cause) {
-        if (mounted) {
-          setError(
-            cause instanceof CoreApiError
-              ? cause.message
-              : t("projects.error.load"),
-          );
-        }
-      }
+  const loadProjectsPage = useCallback(async () => {
+    try {
+      const [next, nextOptions] = await Promise.all([
+        coreApi.listProjects(),
+        coreApi.getProjectImportOptions(),
+      ]);
+      setProjects(next);
+      setOptions(nextOptions);
+      setError(null);
+    } catch (cause) {
+      setError(errorText(cause, t("projects.error.load")));
+      throw cause;
     }
-    void load();
-    const timer = setInterval(() => {
-      void coreApi
-        .listProjects()
-        .then((next) => {
-          if (mounted) setProjects(next);
-        })
-        .catch(() => undefined);
-    }, 5000);
-    return () => {
-      mounted = false;
-      clearInterval(timer);
-    };
   }, [t]);
+
+  useEffect(() => {
+    void loadProjectsPage().catch(() => undefined);
+  }, [loadProjectsPage]);
+
+  useCorePolling(
+    async () => {
+      const next = await coreApi.listProjects();
+      setProjects(next);
+    },
+    { intervalMs: 5000 },
+  );
 
   // Load the connected account's repositories once when the GitHub tab is
   // first opened. The previous effect invalidated its own request when
   // `repositoryBusy` changed, leaving the UI on "loading" forever.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the ref makes this a one-shot bootstrap.
+  // Explicit ref update for the one-shot bootstrap effect below.
+  loadRepositoriesRef.current = loadRepositories;
+
   useEffect(() => {
     if (
       tab !== "github" ||
@@ -132,10 +124,7 @@ export function Projects() {
       return;
     }
     repositoryRequested.current = true;
-    void loadRepositories();
-    // One-shot bootstrap guarded by repositoryRequested; loadRepositories is
-    // intentionally excluded so a new function identity cannot refetch.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    void loadRepositoriesRef.current();
   }, [tab, options?.github.connected]);
 
   async function loadRepositories(event?: React.FormEvent) {
@@ -156,9 +145,7 @@ export function Projects() {
           : listing.detail,
       );
     } catch (cause) {
-      setRepositoryError(
-        errorMessage(cause, t("projects.import.github.error")),
-      );
+      setRepositoryError(errorText(cause, t("projects.import.github.error")));
     } finally {
       setRepositoryBusy(false);
     }
@@ -186,7 +173,7 @@ export function Projects() {
       );
       void navigate(`/projects/${encodeURIComponent(result.project.id)}`);
     } catch (cause) {
-      setError(errorMessage(cause, t("projects.import.github.errorConnect")));
+      setError(errorText(cause, t("projects.import.github.errorConnect")));
     } finally {
       setImporting(null);
     }
@@ -266,7 +253,7 @@ export function Projects() {
       void navigate(`/projects/${encodeURIComponent(project.id)}`);
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === "AbortError") return;
-      setError(errorMessage(cause, t("projects.computer.error")));
+      setError(errorText(cause, t("projects.computer.error")));
     } finally {
       setBusy(false);
     }
@@ -295,7 +282,7 @@ export function Projects() {
       );
       void navigate(`/projects/${encodeURIComponent(project.id)}`);
     } catch (cause) {
-      setError(errorMessage(cause, t("projects.error.register")));
+      setError(errorText(cause, t("projects.error.register")));
     } finally {
       setBusy(false);
     }
@@ -735,10 +722,7 @@ export function Projects() {
                             })
                             .catch((cause) =>
                               setError(
-                                errorMessage(
-                                  cause,
-                                  t("projects.configure.error"),
-                                ),
+                                errorText(cause, t("projects.configure.error")),
                               ),
                             )
                             .finally(() => setBusy(false));

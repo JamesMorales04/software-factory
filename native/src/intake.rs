@@ -301,12 +301,7 @@ pub fn validate_execution_scope(
     if !execution_risk_permitted(profile, grant, proposal.risk_class) {
         return Err(IntakeScopeError::RiskNotPermitted);
     }
-    let implementer = &profile.roles.implementer;
-    if implementer.provider != grant.route.provider
-        || implementer.model != grant.route.model
-        || grant.route.mode != "build"
-        || proposal.route != grant.route
-    {
+    if grant.route.mode != "build" || proposal.route != grant.route {
         return Err(IntakeScopeError::RouteMismatch);
     }
     let max_parallel = profile
@@ -365,10 +360,7 @@ impl IntakeScopeError {
 mod tests {
     use super::*;
     use crate::execution_policy::ProgressPolicy;
-    use crate::execution_profile::{
-        AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileRoles, ExecutionRoleRoute,
-        ReasoningEffort,
-    };
+    use crate::execution_profile::{AutoStartPolicy, ExecutionProfileCategory, ReviewPolicy};
     use crate::lead::{
         ObjectiveClass, ProviderRoute, QualityPolicy, SpecBudget, SpecCheck, WorkUnitKind,
     };
@@ -377,14 +369,6 @@ mod tests {
 
     const PROVIDER: &str = "opencode";
     const MODEL: &str = "deepseek-v4.1-flash";
-
-    fn route() -> ExecutionRoleRoute {
-        ExecutionRoleRoute {
-            provider: PROVIDER.into(),
-            model: MODEL.into(),
-            reasoning: Some(ReasoningEffort::Medium),
-        }
-    }
 
     fn operations() -> OperationLimits {
         OperationLimits {
@@ -412,17 +396,13 @@ mod tests {
             name: "Balanced".into(),
             description: "test".into(),
             category: ExecutionProfileCategory::Balanced,
-            roles: ExecutionProfileRoles {
-                lead: route(),
-                implementer: route(),
-                semantic_reviewer: route(),
-            },
             operations: operations(),
             progress: progress(),
             auto_start: AutoStartPolicy {
                 enabled: true,
                 risk_classes: vec![RiskClass::R0, RiskClass::R1],
             },
+            review_policy: ReviewPolicy::default(),
         }
     }
 
@@ -542,18 +522,12 @@ mod tests {
         assert_eq!(terms.risk_classes, vec![RiskClass::R0, RiskClass::R1]);
         assert!(grant_matches_profile_autonomy(&profile, &grant));
 
-        let mut custom_provider = profile.clone();
-        custom_provider.roles.lead.provider = "custom-lead".into();
-        custom_provider.roles.implementer.provider = "custom-implementer".into();
         let mut custom_grant = grant.clone();
         custom_grant.route.provider = "custom-implementer".into();
         custom_grant.content_hash = custom_grant.compute_content_hash();
-        assert!(grant_matches_profile_autonomy(
-            &custom_provider,
-            &custom_grant
-        ));
+        assert!(grant_matches_profile_autonomy(&profile, &custom_grant));
         assert!(execution_risk_permitted(
-            &custom_provider,
+            &profile,
             &custom_grant,
             RiskClass::R1
         ));
@@ -648,10 +622,10 @@ mod tests {
 
     #[test]
     fn route_mismatch_and_parallel_capacity_fail_closed() {
-        let mut mismatched = profile();
-        mismatched.roles.implementer.model = "other-model".into();
+        let mut mismatched = proposal();
+        mismatched.route.model = "other-model".into();
         assert_eq!(
-            validate_execution_scope(&mismatched, &proposal(), &grant(), &IntakeMode::Autonomous),
+            validate_execution_scope(&profile(), &mismatched, &grant(), &IntakeMode::Autonomous),
             Err(IntakeScopeError::RouteMismatch)
         );
 

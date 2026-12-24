@@ -13,6 +13,9 @@ import type {
   AgentRoleConfigView,
   AgentRoleRouteInput,
   AgentThinking,
+  ReviewerRouteOverride,
+  ReviewerRouteOverrideInput,
+  ReviewerSpecialization,
 } from "../../coreApi";
 import { formatTimestamp } from "../../format";
 import { useI18n } from "../../i18n";
@@ -34,6 +37,7 @@ import {
   CapabilityProbePanel,
   type ProbeErrorView,
 } from "./CapabilityProbePanel";
+import { ReviewerOverrides } from "./ReviewerOverrides";
 
 function unique(values: string[]): string[] {
   return [...new Set(values.filter((value) => value !== ""))];
@@ -54,6 +58,8 @@ export function AgentRoleEditor({
   onProbe,
   onRetryAudit,
   onDirtyChange,
+  onSaveReviewerOverride,
+  onClearReviewerOverride,
   disabled,
 }: {
   role: AgentRoleConfigView;
@@ -78,9 +84,17 @@ export function AgentRoleEditor({
   onProbe: () => void;
   onRetryAudit: () => void;
   onDirtyChange: (dirty: boolean) => void;
+  onSaveReviewerOverride: (
+    specialization: ReviewerSpecialization,
+    input: ReviewerRouteOverrideInput,
+  ) => Promise<ReviewerRouteOverride>;
+  onClearReviewerOverride: (
+    specialization: ReviewerSpecialization,
+    expectedRevision: number,
+  ) => Promise<void>;
   disabled: boolean;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, locale } = useI18n();
   const initialDraft = useMemo(
     () => roleDraftFromRoute(role.configuredRoute),
     [role.configuredRoute],
@@ -228,12 +242,13 @@ export function AgentRoleEditor({
       <dl className="agent-role-meta">
         <div>
           <dt>{t("agentRoles.editor.currentUpdated")}</dt>
-          <dd>{formatTimestamp(role.currentUpdatedAt)}</dd>
+          <dd>{formatTimestamp(role.currentUpdatedAt, locale)}</dd>
         </div>
         <div>
           <dt>{t("agentRoles.editor.defaultRevision")}</dt>
           <dd>
-            {role.defaultRevision} · {formatTimestamp(role.defaultUpdatedAt)}
+            {role.defaultRevision} ·{" "}
+            {formatTimestamp(role.defaultUpdatedAt, locale)}
           </dd>
         </div>
         <div>
@@ -246,6 +261,16 @@ export function AgentRoleEditor({
       </dl>
 
       <RoleBlockerList blockers={role.blockers} />
+
+      {role.role === "reviewer" && (
+        <ReviewerOverrides
+          role={role}
+          capabilities={capabilities}
+          disabled={disabled || busy}
+          onSaveOverride={onSaveReviewerOverride}
+          onClearOverride={onClearReviewerOverride}
+        />
+      )}
 
       {staleRevision && (
         <div className="ui-callout ui-callout--attention" role="alert">

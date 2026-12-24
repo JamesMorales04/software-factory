@@ -27,7 +27,10 @@ import {
   type ResolvedExecutionProfile,
 } from "../coreApi";
 import { formatTimestamp } from "../format";
+import { useCorePolling } from "../hooks/useCorePolling";
 import { type MessageKey, useI18n } from "../i18n";
+import { errorText } from "../lib/errors";
+import { safeStorageGetItem, safeStorageSetItem } from "../lib/storage";
 import { projectDisplayName } from "../workspace";
 import "./issues.css";
 
@@ -41,6 +44,12 @@ const COLUMNS = [
 ] as const;
 
 type ColumnId = (typeof COLUMNS)[number]["id"];
+
+function defaultPolicyExpiry(): string {
+  return new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 16);
+}
 
 interface BoardProject {
   project: Project;
@@ -60,10 +69,6 @@ interface CardData {
   queue: IssueIntakeQueueItem | null;
   intakeRequestId: string | null;
   reason: string | null;
-}
-
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
 }
 
 function deliveryFailureDetail(cause: unknown): string | null {
@@ -227,7 +232,7 @@ function toneFor(state: ColumnId): BadgeTone {
 }
 
 export function Issues() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const projectId = searchParams.get("project") ?? "";
@@ -240,7 +245,7 @@ export function Issues() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoStart, setAutoStart] = useState(
-    () => localStorage.getItem("factory-issues-auto-start") === "1",
+    () => safeStorageGetItem("factory-issues-auto-start") === "1",
   );
   const autoStarting = useRef(false);
   const autoAttempted = useRef(new Set<string>());
@@ -256,9 +261,7 @@ export function Issues() {
   const [policyProject, setPolicyProject] = useState<BoardProject | null>(null);
   const [policyLabels, setPolicyLabels] = useState("factory:r0");
   const [policyMaxIssues, setPolicyMaxIssues] = useState("3");
-  const [policyExpiry, setPolicyExpiry] = useState(
-    new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 16),
-  );
+  const [policyExpiry, setPolicyExpiry] = useState(defaultPolicyExpiry);
   const [policyReason, setPolicyReason] = useState("");
   const [policyAcknowledged, setPolicyAcknowledged] = useState(false);
   const [policyConfig, setPolicyConfig] = useState<ProjectConfig | null>(null);
@@ -266,88 +269,94 @@ export function Issues() {
     useState<ResolvedExecutionProfile | null>(null);
   const autoSync = useRef(new Set<string>());
   const autoSyncBusy = useRef(false);
+  const startIssueRef = useRef<
+    (card: CardData, navigateToRequest?: boolean) => Promise<void>
+  >(async () => undefined);
 
-  const load = useCallback(async () => {
-    try {
-      const [nextProjects, nextConnection, nextRequests] = await Promise.all([
-        coreApi.listProjects(),
-        coreApi.getGitHubConnection(),
-        coreApi.listIntakeRequests({ limit: 100 }),
-      ]);
-      const targets = projectId
-        ? nextProjects.filter((project) => project.id === projectId)
-        : nextProjects;
-      const nextBoards = await Promise.all(
-        targets.map(async (project) => {
-          try {
-            const [issueList, intake, github] = await Promise.all([
-              coreApi.listProjectIssues(project.id, {
-                state: "all",
-                limit: 100,
-              }),
-              coreApi.getIssueIntake(project.id).catch(() => null),
-              coreApi.getProjectGitHub(project.id).catch(() => null),
-            ]);
-            return {
-              project,
-              binding: issueList.binding ?? github?.binding ?? null,
-              sync: github?.sync_state ?? null,
-              issues: issueList.items,
-              intake,
-              total: issueList.total,
-              truncated: issueList.truncated,
-              error: null,
-            } satisfies BoardProject;
-          } catch (cause) {
-            return {
-              project,
-              binding: null,
-              sync: null,
-              issues: [],
-              intake: null,
-              total: 0,
-              truncated: false,
-              error: errorText(cause, t("issues.error.loadState")),
-            } satisfies BoardProject;
-          }
-        }),
-      );
-      const linkedRequestIds = new Set(
-        nextBoards.flatMap((board) =>
-          (board.intake?.batches ?? []).flatMap((batch) =>
-            batch.items
-              .map((item) => item.item.intake_request_id)
-              .filter((id): id is string => id !== null),
-          ),
-        ),
-      );
-      const known = new Set(nextRequests.map((request) => request.id));
-      const missing = [...linkedRequestIds]
-        .filter((id) => !known.has(id))
-        .slice(0, 50);
-      if (missing.length > 0) {
-        const extra = await Promise.all(
-          missing.map((id) => coreApi.getIntakeRequest(id).catch(() => null)),
+  const load = useCallback(
+    async (poll = false) => {
+      try {
+        const [nextProjects, nextConnection, nextRequests] = await Promise.all([
+          coreApi.listProjects(),
+          coreApi.getGitHubConnection(),
+          coreApi.listIntakeRequests({ limit: 100 }),
+        ]);
+        const targets = projectId
+          ? nextProjects.filter((project) => project.id === projectId)
+          : nextProjects;
+        const nextBoards = await Promise.all(
+          targets.map(async (project) => {
+            try {
+              const [issueList, intake, github] = await Promise.all([
+                coreApi.listProjectIssues(project.id, {
+                  state: "all",
+                  limit: 100,
+                }),
+                coreApi.getIssueIntake(project.id).catch(() => null),
+                coreApi.getProjectGitHub(project.id).catch(() => null),
+              ]);
+              return {
+                project,
+                binding: issueList.binding ?? github?.binding ?? null,
+                sync: github?.sync_state ?? null,
+                issues: issueList.items,
+                intake,
+                total: issueList.total,
+                truncated: issueList.truncated,
+                error: null,
+              } satisfies BoardProject;
+            } catch (cause) {
+              return {
+                project,
+                binding: null,
+                sync: null,
+                issues: [],
+                intake: null,
+                total: 0,
+                truncated: false,
+                error: errorText(cause, t("issues.error.loadState")),
+              } satisfies BoardProject;
+            }
+          }),
         );
-        for (const request of extra) {
-          if (request) nextRequests.push(request);
+        const linkedRequestIds = new Set(
+          nextBoards.flatMap((board) =>
+            (board.intake?.batches ?? []).flatMap((batch) =>
+              batch.items
+                .map((item) => item.item.intake_request_id)
+                .filter((id): id is string => id !== null),
+            ),
+          ),
+        );
+        const known = new Set(nextRequests.map((request) => request.id));
+        const missing = [...linkedRequestIds]
+          .filter((id) => !known.has(id))
+          .slice(0, 50);
+        if (missing.length > 0) {
+          const extra = await Promise.all(
+            missing.map((id) => coreApi.getIntakeRequest(id).catch(() => null)),
+          );
+          for (const request of extra) {
+            if (request) nextRequests.push(request);
+          }
         }
+        setProjects(nextProjects);
+        setConnection(nextConnection);
+        setRequests(nextRequests);
+        setBoards(nextBoards);
+        setError(null);
+      } catch (cause) {
+        setError(errorText(cause, t("issues.error.loadState")));
+        if (poll) throw cause;
       }
-      setProjects(nextProjects);
-      setConnection(nextConnection);
-      setRequests(nextRequests);
-      setBoards(nextBoards);
-      setError(null);
-    } catch (cause) {
-      setError(errorText(cause, t("issues.error.loadState")));
-    }
-  }, [projectId, t]);
+    },
+    [projectId, t],
+  );
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 10_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  useCorePolling(() => load(true), {
+    intervalMs: 10_000,
+    resetKey: projectId,
+  });
 
   useEffect(() => {
     if (!connection?.connection.configured || !boards || autoSyncBusy.current) {
@@ -409,9 +418,12 @@ export function Issues() {
     [boards, requestById, t],
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: auto-start uses the latest rendered handler and card projection.
+  // Keep the latest handler for the deferred auto-start timer without making
+  // the timer effect depend on a new function identity each render.
+  startIssueRef.current = startIssue;
+
   useEffect(() => {
-    localStorage.setItem("factory-issues-auto-start", autoStart ? "1" : "0");
+    safeStorageSetItem("factory-issues-auto-start", autoStart ? "1" : "0");
     if (!autoStart || autoStarting.current || busy !== null) return;
     const ready = cards.find(
       (card) =>
@@ -423,14 +435,11 @@ export function Issues() {
     autoStarting.current = true;
     autoAttempted.current.add(`${ready.project.id}:${ready.issue.number}`);
     const timer = window.setTimeout(() => {
-      void startIssue(ready, false).finally(() => {
+      void startIssueRef.current(ready, false).finally(() => {
         autoStarting.current = false;
       });
     }, 1200);
     return () => window.clearTimeout(timer);
-    // startIssue closes over mutable board state; this effect is intentionally
-    // keyed by the one-shot auto-start inputs, not by a new function identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoStart, busy, cards]);
 
   function setProject(value: string) {
@@ -968,7 +977,9 @@ export function Issues() {
                           {label.name}
                         </span>
                       ))}
-                      <span>{formatTimestamp(card.issue.updated_at)}</span>
+                      <span>
+                        {formatTimestamp(card.issue.updated_at, locale)}
+                      </span>
                     </span>
                     {card.reason && (
                       <span className="issue-card-reason">{card.reason}</span>
@@ -1047,7 +1058,7 @@ export function Issues() {
                 </code>
               )}
               <span>{selected.issue.author ?? t("common.unknown")}</span>
-              <span>{formatTimestamp(selected.issue.updated_at)}</span>
+              <span>{formatTimestamp(selected.issue.updated_at, locale)}</span>
               <a
                 href={selected.issue.html_url}
                 target="_blank"

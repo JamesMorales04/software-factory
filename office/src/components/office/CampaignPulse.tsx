@@ -93,7 +93,7 @@ export function CampaignPulse({
   sessions: ProviderSession[];
   lead: LeadRequestProjection | null;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, locale } = useI18n();
   const campaign: Campaign = detail.campaign;
   const verifier = latestReceipt(detail, receipts, "verifier");
   const reviewer = latestReceipt(detail, receipts, "reviewer");
@@ -218,7 +218,7 @@ export function CampaignPulse({
             <StatusBadge status={gate.outcome} />
             <span className="muted">
               {t("campaignPulse.decided", {
-                date: formatTimestamp(gate.decided_at),
+                date: formatTimestamp(gate.decided_at, locale),
               })}
             </span>
           </div>
@@ -246,7 +246,7 @@ export function CampaignPulse({
                   <strong>{event.kind}</strong>
                   <span>
                     {shortId(event.subject_id)} ·{" "}
-                    {formatTimestamp(event.recorded_at)}
+                    {formatTimestamp(event.recorded_at, locale)}
                   </span>
                   <p>{event.detail}</p>
                 </div>

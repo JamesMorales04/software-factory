@@ -11,9 +11,7 @@ use sqlx::Row;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FactorySettings {
-    pub semantic_review_enabled: bool,
     pub office_port: u16,
-    pub default_execution_profile: String,
     pub storage: StoragePolicy,
     pub progress: ProgressPolicy,
     pub environment_builder: EnvironmentBuilderSettings,
@@ -112,11 +110,7 @@ impl super::Database {
         let (updated_at,) = row.ok_or(Error::NotFound)?;
         let runtime = self.runtime_config().await?;
         Ok(FactorySettings {
-            // Semantic review is always enabled. The legacy column is retained
-            // only for migration compatibility.
-            semantic_review_enabled: true,
             office_port: runtime.office_port,
-            default_execution_profile: runtime.default_execution_profile,
             storage: runtime.storage,
             progress: runtime.progress,
             environment_builder: runtime.environment_builder,
@@ -124,28 +118,17 @@ impl super::Database {
         })
     }
 
-    pub async fn update_factory_settings(
-        &self,
-        semantic_review_enabled: bool,
-        actor: &str,
-    ) -> Result<FactorySettings, Error> {
-        self.update_factory_settings_with_config(semantic_review_enabled, None, actor)
-            .await
+    pub async fn update_factory_settings(&self, actor: &str) -> Result<FactorySettings, Error> {
+        self.update_factory_settings_with_config(None, actor).await
     }
 
     pub async fn update_factory_settings_with_config(
         &self,
-        semantic_review_enabled: bool,
         update: Option<RuntimeConfigUpdate>,
         actor: &str,
     ) -> Result<FactorySettings, Error> {
         if actor.trim().is_empty() || actor.len() > 128 {
             return Err(Error::Invalid("runtime settings"));
-        }
-        if !semantic_review_enabled {
-            return Err(Error::Conflict(
-                "semantic review is always enabled and cannot be disabled",
-            ));
         }
         let mut runtime = self.stored_runtime_config().await?;
         if let Some(update) = update {
@@ -157,23 +140,32 @@ impl super::Database {
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
         let now = Utc::now().to_rfc3339();
-        sqlx::query::query(
+        let updated = sqlx::query::query(
             "UPDATE factory_settings
-             SET semantic_review_enabled=1, runtime_config_json=?1, updated_at=?2
+             SET runtime_config_json=?1, updated_at=?2
              WHERE id=1",
         )
         .bind(&runtime_json)
         .bind(&now)
         .execute(&mut *transaction)
-        .await?;
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            sqlx::query::query(
+                "INSERT INTO factory_settings
+                 (id,updated_at,runtime_config_json,access_config_json)
+                 VALUES (1,?1,?2,'{}')",
+            )
+            .bind(&now)
+            .bind(&runtime_json)
+            .execute(&mut *transaction)
+            .await?;
+        }
         super::record_event(
             &mut transaction,
             "factory-settings",
             "settings.runtime_updated",
-            &format!(
-                "semantic_review_enabled=true (always on); runtime_config={}",
-                bound_text_payload(&runtime_json, 512)
-            ),
+            &format!("runtime_config={}", bound_text_payload(&runtime_json, 512)),
         )
         .await?;
         transaction.commit().await?;
@@ -260,7 +252,6 @@ mod tests {
         };
         let updated = db
             .update_factory_settings_with_config(
-                true,
                 Some(RuntimeConfigUpdate {
                     storage: Some(storage.clone()),
                     progress: Some(progress),
@@ -280,7 +271,6 @@ mod tests {
 
         let invalid = db
             .update_factory_settings_with_config(
-                true,
                 Some(RuntimeConfigUpdate {
                     storage: Some(StoragePolicy {
                         event_page_size: 0,
@@ -301,7 +291,6 @@ mod tests {
         let (db, path) = temp_db("events-retention").await;
         let _ = db
             .update_factory_settings_with_config(
-                true,
                 Some(RuntimeConfigUpdate {
                     storage: Some(StoragePolicy {
                         event_page_size: 2,

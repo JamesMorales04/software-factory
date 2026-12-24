@@ -1,5 +1,5 @@
-# Containerized independent verifier and reviewer roles. They share an image
-# and executable set but run with distinct credentials and workspaces.
+# Containerized independent verifier role. The single reviewer service is
+# built from deploy/Containerfile target reviewer with its own credential.
 
 ARG RUST_VERSION=1.90.0
 FROM rust:${RUST_VERSION}-bookworm AS builder
@@ -18,8 +18,7 @@ COPY migrations migrations
 COPY .sqlx .sqlx
 ENV SQLX_OFFLINE=true
 RUN cargo build --locked --release -p factory-native \
-      --bin factory-verifier \
-      --bin factory-reviewer
+      --bin factory-verifier
 
 FROM debian:bookworm-slim
 
@@ -29,10 +28,9 @@ RUN apt-get update \
     && groupadd --gid 10001 factory \
     && useradd --uid 10001 --gid factory --no-create-home \
         --home-dir /nonexistent --shell /usr/sbin/nologin factory \
-    && install -d -o factory -g factory -m 0700 /state /verifier /reviewer
+    && install -d -o factory -g factory -m 0700 /state /verifier
 
 COPY --from=builder /build/target/release/factory-verifier /usr/local/bin/factory-verifier
-COPY --from=builder /build/target/release/factory-reviewer /usr/local/bin/factory-reviewer
 
 USER 10001:10001
 STOPSIGNAL SIGTERM

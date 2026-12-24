@@ -1,6 +1,7 @@
 # Native Rust migration closure ledger
 
-**Status:** current migration status authority. Updated 2026-11-25.
+**Status:** current migration status authority. Updated 2026-12-24 (agent
+execution cutover 0123–0128; `rework/agent-execution-cutover`).
 This ledger separates implemented behavior from verified evidence. It does not
 replace candidate-bound test output, independent review or protected approval.
 
@@ -415,26 +416,40 @@ is an operator API key at `https://api.openai.com/v1`; live Codex inference is
 not tested. Evidence:
 [Codex managed configuration](../evidence/codex-managed-config-2026-10-26.md).
 
-### Codex native authentication and review addendum (2026-11-05)
+### Codex native authentication and review addendum (2026-11-05, amended 2026-12-24)
 
-The reviewer now uses the official Codex App Server instead of the Worker broker
-for ChatGPT authentication and independent review. A dedicated
-`factory-codex-home` volume is mounted only into the reviewer and one-shot
-`codex-auth`/`codex-status` services. Official `account/login/start` device-code
-or browser login is supported; `account/read` must return a ChatGPT account and
-`model/list` must contain exactly one visible `gpt-6-luna`. API-key and ambiguous
-states fail closed.
+> **Cutover correction (2026-12-24):** the Compose `codex-auth`/`codex-status`
+> services and profiles, the `factory-codex-home` volume and
+> `FACTORY_ENABLE_CODEX_REVIEW` activation described below are
+> **NOT_IMPLEMENTED / protocol-only** in the current agent-execution cutover.
+> `compose.yaml` mounts no Codex home on `reviewer` and declares no Codex
+> service; `compose.real-provider-uat.yaml` no longer sets
+> `FACTORY_ENABLE_CODEX_REVIEW`; `factory-reviewer` is the deterministic
+> final-diff reviewer process and does not implement `codex-login` or
+> `codex-status` subcommands. The host Rust `codex_auth`/`codex_review` modules
+> and deterministic protocol tests remain, but no Compose operator command or
+> native review activation exists. See
+> [codex-review-auth](../operations/codex-review-auth.md) and the ADR-0032
+> amendment. The text below records the earlier target/probe state.
 
-Native review creates a fresh disposable candidate snapshot, starts a read-only
-App Server thread, calls `review/start` targeting the exact commit, requires
-terminal identity and unchanged candidate HEAD/tree, and converts the review to
-a candidate-bound `CODEX_APP_SERVER` receipt. Missing usage remains `UNKNOWN`
-and cannot produce `PASS`. Activation is opt-in through
-`FACTORY_ENABLE_CODEX_REVIEW=1`; the default Compose stack keeps it off. See
+The historical design used the official Codex App Server for ChatGPT
+authentication and independent review. A dedicated `factory-codex-home` volume
+was intended for the reviewer and one-shot `codex-auth`/`codex-status`
+services; those services were never completed in Compose. Protocol-level
+`account/login/start` device-code/browser parsing and `account/read`/`model/list`
+checks remain fail-closed in `codex_auth.rs` and host tests.
+
+The protocol target creates a fresh disposable candidate snapshot, starts a
+read-only App Server thread, calls `review/start` targeting the exact commit,
+requires terminal identity and unchanged candidate HEAD/tree, and converts the
+review to a candidate-bound `CODEX_APP_SERVER` receipt. Missing usage remains
+`UNKNOWN` and cannot produce `PASS`. The former `FACTORY_ENABLE_CODEX_REVIEW=1`
+activation is not wired in Compose. See
 [Codex ChatGPT authentication and native review](../operations/codex-review-auth.md)
 and [ADR-0032](../architecture/decisions/ADR-0032-codex-chatgpt-auth-native-review.md).
 No real Factory ChatGPT login, live Luna review or paid inference was performed
-in this addendum; those remain `NOT_TESTED`.
+in this addendum; those remain `NOT_TESTED`. Compose login/status/native review
+remains `NOT_IMPLEMENTED`.
 
 ## Container-native Compose iteration (2026-10-26)
 

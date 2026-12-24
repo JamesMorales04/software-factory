@@ -1,12 +1,9 @@
 import { useState } from "react";
-import { type CheapOpsReport, CoreApiError, coreApi } from "../../coreApi";
+import { type CheapOpsReport, coreApi } from "../../coreApi";
 import { useI18n } from "../../i18n";
+import { errorText } from "../../lib/errors";
 import { Button } from "../ui/Button";
 import { Panel } from "../ui/Surface";
-
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
-}
 
 export function CheapOpsPanel({ candidateId }: { candidateId: string }) {
   const { t } = useI18n();

@@ -254,9 +254,9 @@ async fn fixture_codex_review_is_exact_and_fail_closed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reviewer_cli_rejects_logged_out_status_and_completes_device_login() {
+async fn codex_library_rejects_logged_out_status_and_completes_device_login() {
     let _guard = ENV_LOCK.lock().await;
-    let state = temp("cli");
+    let state = temp("library");
     let codex_home = state.join("codex-home");
     std::fs::create_dir_all(&codex_home).unwrap();
     #[cfg(unix)]
@@ -272,24 +272,12 @@ async fn reviewer_cli_rejects_logged_out_status_and_completes_device_login() {
     set_env("FACTORY_CODEX_TEST_MODE", "1");
     set_env("FACTORY_FIXTURE_CODEX_PROVIDER", "openai");
     set_env("FACTORY_FIXTURE_CODEX_ACCOUNT", "loggedOut");
+    let home = factory_native::codex_auth::CodexHome::from_env().unwrap();
 
-    let status = Command::new(env!("CARGO_BIN_EXE_factory-reviewer"))
-        .arg("codex-status")
-        .output()
-        .unwrap();
-    assert!(!status.status.success());
-    assert!(String::from_utf8_lossy(&status.stdout).contains("\"configurationReady\":false"));
-
-    let login = Command::new(env!("CARGO_BIN_EXE_factory-reviewer"))
-        .arg("codex-login")
-        .output()
-        .unwrap();
-    assert!(
-        login.status.success(),
-        "{}",
-        String::from_utf8_lossy(&login.stderr)
-    );
-    assert!(String::from_utf8_lossy(&login.stdout).contains("\"authenticated\":true"));
+    let status = status(&home).await.expect("logged-out status projection");
+    assert_eq!(status["configurationReady"], false);
+    let login = login(&home, true).await.expect("fixture device login");
+    assert_eq!(login["authenticated"], true);
 
     clear_env("FACTORY_FIXTURE_CODEX_ACCOUNT");
     clear_env("FACTORY_FIXTURE_CODEX_PROVIDER");

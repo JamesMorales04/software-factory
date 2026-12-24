@@ -24,7 +24,7 @@ function ProgressHoldForm({
   hold,
   onResolved,
 }: ProgressHoldFormProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [resolution, setResolution] =
     useState<ProgressHoldResolution>("OPERATOR");
   const [reason, setReason] = useState("");
@@ -72,7 +72,7 @@ function ProgressHoldForm({
       <p>{hold.reason}</p>
       <p className="muted">
         {t("campaignProgress.hold.created", {
-          date: formatTimestamp(hold.createdAt),
+          date: formatTimestamp(hold.createdAt, locale),
         })}
         {hold.checkpointId
           ? ` · ${t("campaignProgress.hold.checkpoint", {

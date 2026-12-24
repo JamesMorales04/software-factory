@@ -24,7 +24,6 @@ pub mod identity_facts;
 pub mod lead_classification;
 pub mod license_decision;
 pub mod license_policy;
-pub mod prompts;
 pub mod route;
 pub mod skill_refresh;
 pub mod skills;
@@ -1454,6 +1453,178 @@ impl Default for ReviewerPlan {
     }
 }
 
+impl From<ReviewerRole> for crate::agent_roles::ReviewerSpecialization {
+    fn from(role: ReviewerRole) -> Self {
+        match role {
+            ReviewerRole::Functional => Self::Functional,
+            ReviewerRole::Architecture => Self::Architecture,
+            ReviewerRole::CodeQuality => Self::CodeQuality,
+            ReviewerRole::Security => Self::Security,
+            ReviewerRole::Testing => Self::Testing,
+            ReviewerRole::Operability => Self::Operability,
+        }
+    }
+}
+
+impl From<crate::agent_roles::ReviewerSpecialization> for ReviewerRole {
+    fn from(specialization: crate::agent_roles::ReviewerSpecialization) -> Self {
+        match specialization {
+            crate::agent_roles::ReviewerSpecialization::Functional => Self::Functional,
+            crate::agent_roles::ReviewerSpecialization::Architecture => Self::Architecture,
+            crate::agent_roles::ReviewerSpecialization::CodeQuality => Self::CodeQuality,
+            crate::agent_roles::ReviewerSpecialization::Security => Self::Security,
+            crate::agent_roles::ReviewerSpecialization::Testing => Self::Testing,
+            crate::agent_roles::ReviewerSpecialization::Operability => Self::Operability,
+        }
+    }
+}
+
+pub const MAX_REVIEW_PLAN_RATIONALE_CHARS: usize = 2_000;
+pub const MAX_REVIEW_PLAN_EVIDENCE_REFS: usize = 16;
+
+/// One required reviewer specialization declared by the Planner with its
+/// rationale and evidence. It is advisory input; Core computes the mandatory
+/// floor and rejects any plan below it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReviewPlanSpecialization {
+    pub specialization: crate::agent_roles::ReviewerSpecialization,
+    pub rationale: String,
+    pub evidence_refs: Vec<String>,
+}
+
+/// Planner `reviewPlan` contract. The plan declares the required
+/// specializations with rationale/evidence and a requested mode. Core computes
+/// the deterministic floor from lane, assurance, risk, project policy,
+/// check/quality-profile tags and code-owned security/schema/public-contract
+/// rules; Owner policy may harden the floor only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReviewPlan {
+    pub required_specializations: Vec<ReviewPlanSpecialization>,
+    pub requested_mode: crate::execution_profile::ReviewMode,
+}
+
+impl ReviewPlan {
+    pub fn validate_structure(&self) -> Result<(), ReviewPlanError> {
+        if self.required_specializations.is_empty() {
+            return Err(ReviewPlanError::Incomplete(
+                "reviewPlan requires at least one required specialization".into(),
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for entry in &self.required_specializations {
+            if !seen.insert(entry.specialization) {
+                return Err(ReviewPlanError::Incomplete(format!(
+                    "reviewPlan repeats specialization {}",
+                    entry.specialization.as_str()
+                )));
+            }
+            if entry.rationale.trim().is_empty()
+                || entry.rationale.chars().count() > MAX_REVIEW_PLAN_RATIONALE_CHARS
+                || entry
+                    .rationale
+                    .chars()
+                    .any(|character| character.is_control())
+            {
+                return Err(ReviewPlanError::Incomplete(format!(
+                    "specialization {} requires a bounded rationale",
+                    entry.specialization.as_str()
+                )));
+            }
+            if entry.evidence_refs.is_empty()
+                || entry.evidence_refs.len() > MAX_REVIEW_PLAN_EVIDENCE_REFS
+            {
+                return Err(ReviewPlanError::Incomplete(format!(
+                    "specialization {} requires bounded evidence references",
+                    entry.specialization.as_str()
+                )));
+            }
+            for reference in &entry.evidence_refs {
+                if reference.trim().is_empty()
+                    || reference.chars().count() > 512
+                    || reference.chars().any(|character| character.is_control())
+                {
+                    return Err(ReviewPlanError::Incomplete(
+                        "reviewPlan evidence reference is invalid".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn specializations(&self) -> BTreeSet<crate::agent_roles::ReviewerSpecialization> {
+        self.required_specializations
+            .iter()
+            .map(|entry| entry.specialization)
+            .collect()
+    }
+
+    pub fn requested_mode(&self) -> crate::execution_profile::ReviewMode {
+        self.requested_mode
+    }
+
+    /// Convert the advisory plan into the legacy-shaped role plan used by
+    /// receipt coverage checks. The plan already covers the deterministic
+    /// floor, so the conversion is exact.
+    pub fn to_reviewer_plan(&self) -> ReviewerPlan {
+        let required: Vec<ReviewerRole> = self
+            .required_specializations
+            .iter()
+            .map(|entry| ReviewerRole::from(entry.specialization))
+            .collect();
+        ReviewerPlan {
+            roles: required.clone(),
+            required,
+            independent_principals: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReviewPlanError {
+    #[error("REVIEW_PLAN_INCOMPLETE: {0}")]
+    Incomplete(String),
+    #[error("REVIEW_MODE_INSUFFICIENT: {0}")]
+    ModeInsufficient(String),
+}
+
+impl ReviewPlanError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Incomplete(_) => "REVIEW_PLAN_INCOMPLETE",
+            Self::ModeInsufficient(_) => "REVIEW_MODE_INSUFFICIENT",
+        }
+    }
+}
+
+/// Validate a Planner reviewPlan against the Core-owned mandatory floor. Core
+/// never silently adds a missing specialization or raises the requested mode.
+pub fn validate_review_plan_against_floor(
+    plan: &ReviewPlan,
+    floor: &crate::execution_profile::ReviewPolicy,
+) -> Result<(), ReviewPlanError> {
+    plan.validate_structure()?;
+    let present = plan.specializations();
+    for specialization in &floor.required_specializations {
+        if !present.contains(specialization) {
+            return Err(ReviewPlanError::Incomplete(format!(
+                "the reviewPlan omits mandatory specialization {}",
+                specialization.as_str()
+            )));
+        }
+    }
+    if plan.requested_mode < floor.minimum_mode {
+        return Err(ReviewPlanError::ModeInsufficient(format!(
+            "requested mode {} is below the deterministic floor {}",
+            plan.requested_mode.as_str(),
+            floor.minimum_mode.as_str()
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct OpenSpecProjection {
@@ -1653,7 +1824,7 @@ mod tests {
             route: FindingRoute::Repairer,
             status: FindingStatus::Resolved,
             candidate_id: "candidate-2".into(),
-            reviewer_principal: "reviewer-code-quality".into(),
+            reviewer_principal: "reviewer-specialty-code-quality".into(),
             resolved_by: "candidate-2".into(),
             evidence_refs: vec!["receipt-1".into()],
             owner_principal: None,

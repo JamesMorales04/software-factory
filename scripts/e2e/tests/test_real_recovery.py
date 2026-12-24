@@ -411,13 +411,17 @@ def profile_fixture(**overrides):
         "schemaVersion": 2,
         "contentHash": "8" * 64,
         "executable": True,
-        **canonical,
+        "name": canonical["name"],
+        "description": canonical["description"],
+        "category": canonical["category"],
+        "reviewPolicy": canonical["review_policy"],
+        "operations": canonical["operations"],
+        "progress": canonical["progress"],
         "autoStart": {
             "enabled": True,
             "riskClasses": canonical["auto_start"]["risk_classes"],
         },
     }
-    profile.pop("auto_start", None)
     profile.update(overrides)
     return profile
 
@@ -752,9 +756,14 @@ class RealSchemaFailureTests(unittest.TestCase):
         self.db_dir.mkdir()
         self.db_path = self.db_dir / "factory.sqlite"
         connection = sqlite3.connect(self.db_path)
+        connection.execute("PRAGMA foreign_keys=ON")
         for migration in sorted((self.root / "migrations").glob("*.sql")):
-            connection.executescript(migration.read_text(encoding="utf-8"))
-        connection.commit()
+            # Core applies each migration inside a transaction so
+            # `PRAGMA defer_foreign_keys=ON` in 0123 can defer the controlled
+            # legacy-role remap. Mirror that boundary in this schema test.
+            connection.executescript(
+                "BEGIN;\n" + migration.read_text(encoding="utf-8") + "\nCOMMIT;"
+            )
         connection.close()
         self.args = argparse.Namespace(
             root=str(self.root),
@@ -1554,7 +1563,8 @@ class OrchestratorConsumerTests(unittest.TestCase):
     def test_prepare_requires_the_bound_canonical_profile(self):
         variants = [
             profile_fixture(executable=False),
-            profile_fixture(roles={**profile_fixture()["roles"], "lead": {"provider": "other", "model": "x", "reasoning": "medium"}}),
+            profile_fixture(reviewPolicy={"minimumMode": "INDEPENDENT", "requiredSpecializations": ["security"]}),
+            profile_fixture(roles={"lead": {"provider": "other", "model": "x"}}),
             profile_fixture(autoStart={"enabled": False, "risk_classes": []}),
             profile_fixture(progress={**profile_fixture()["progress"], "identicalFailureThreshold": 5}),
         ]

@@ -8,6 +8,21 @@ partial_supersession: ADR-0037
 ---
 # ADR-0049: Per-role agents and read-only operation supervision
 
+**Cutover amendment — 2026-12-23:** [ADR-0052](ADR-0052-agent-execution-cutover.md)
+and the [agent execution cutover contract](../../contracts/agent-execution-cutover.md)
+supersede the remaining migration-era role names and topology assumptions here:
+the canonical model roles include `operation_manager` (not `supervisor`),
+`lead` and `operation_manager` are mandatory, supervision is always active and
+`supervisorPolicy.enabled` does not exist, `semantic_reviewer`/`semanticReviewer`
+is removed, and review is one `reviewer` role with `COMBINED`/`INDEPENDENT`
+modes and specialization skills. Routes come only from `agents.routes`, with
+optional per-specialization reviewer overrides; execution profiles are
+policy-only. The Planner declares capabilities/skill needs and `reviewPlan`, and
+the Librarian defines/proposes skills through the immutable Skill Registry. The
+historical decision below is preserved as provenance; where it names
+`supervisor`, `SemanticReviewer` or `reviewer_role` wire roles, read the
+canonical cutover names.
+
 **Status:** Proposed — 2026-11-25. This ADR requires Product Owner
 ratification before it becomes binding. It does not claim that the topology is
 implemented.

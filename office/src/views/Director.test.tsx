@@ -144,13 +144,13 @@ const detail: AgenticRequestDetail = {
     reviewerAssignments: [
       {
         role: "FUNCTIONAL",
-        principalId: "reviewer-functional-process",
+        principalId: "reviewer-specialty-functional-process",
         provider: "opencode",
         model: "deepseek-v4.1-flash",
       },
       {
         role: "CODE_QUALITY",
-        principalId: "reviewer-code-quality-process",
+        principalId: "reviewer-specialty-code-quality-process",
         provider: "opencode",
         model: "deepseek-v4.1-flash",
       },
@@ -162,13 +162,13 @@ const detail: AgenticRequestDetail = {
     assignedPrincipals: [
       {
         role: "FUNCTIONAL",
-        principalId: "reviewer-functional-process",
+        principalId: "reviewer-specialty-functional-process",
         provider: "opencode",
         model: "deepseek-v4.1-flash",
       },
       {
         role: "CODE_QUALITY",
-        principalId: "reviewer-code-quality-process",
+        principalId: "reviewer-specialty-code-quality-process",
         provider: "opencode",
         model: "deepseek-v4.1-flash",
       },
@@ -177,14 +177,14 @@ const detail: AgenticRequestDetail = {
     receipts: [
       {
         receiptId: "receipt-functional",
-        principalId: "reviewer-functional-process",
+        principalId: "reviewer-specialty-functional-process",
         role: "FUNCTIONAL",
         result: "PASS",
         evidence: "EXECUTED",
       },
       {
         receiptId: "receipt-code-quality",
-        principalId: "reviewer-code-quality-process",
+        principalId: "reviewer-specialty-code-quality-process",
         role: "CODE_QUALITY",
         result: "PASS",
         evidence: "EXECUTED",
@@ -437,8 +437,8 @@ describe("Director", () => {
     mocks.freezeAgenticSpec.mockReset();
     mocks.getAgenticKnowledge.mockReset().mockResolvedValue({
       pack: null,
-      skills: [],
-      adoptions: [],
+      revisions: [],
+      gaps: null,
       inventory: null,
     });
     mocks.setAgenticPriority.mockReset().mockResolvedValue({
@@ -569,7 +569,7 @@ describe("Director", () => {
     expect(screen.getByText("Functional")).toBeDefined();
     expect(screen.getByText("Code quality")).toBeDefined();
     expect(
-      screen.getAllByText("reviewer-functional-process").length,
+      screen.getAllByText("reviewer-specialty-functional-process").length,
     ).toBeGreaterThan(0);
     expect(screen.getAllByText("PASS · EXECUTED").length).toBe(2);
     expect(

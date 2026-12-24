@@ -133,14 +133,14 @@ function coreEnvironment(database, port) {
     FACTORY_SUPERVISOR_CAPABILITY_KEY: token(),
   };
 }
-const reviewerTokenFile = join(temp, "reviewer-functional.token");
+const reviewerTokenFile = join(temp, "reviewer-stage.token");
 const reviewerTokenValue = token();
 writeFileSync(reviewerTokenFile, reviewerTokenValue, { mode: 0o600 });
 writeFileSync(
   join(temp, "reviewer-identities.json"),
   JSON.stringify([
     {
-      principalId: "reviewer-functional-restore",
+      principalId: "reviewer-restore-e2e",
       role: "FUNCTIONAL",
       tokenFile: reviewerTokenFile,
     },
@@ -314,7 +314,6 @@ try {
   await coreApi(sourceUrl, "/settings/runtime", {
     method: "PUT",
     body: JSON.stringify({
-      semanticReviewEnabled: true,
       progress: {
         enabled: true,
         identicalFailureThreshold: 2,
@@ -323,18 +322,16 @@ try {
       },
     }),
   });
-  const role = {
-    provider: fixtureProvider,
-    model: fixtureModel,
-    reasoning: "medium",
-  };
   const profile = await coreApi(sourceUrl, "/execution-profiles", {
     method: "POST",
     body: JSON.stringify({
       name: "Restored Balanced",
       description: "Portable configuration restore profile",
       category: "BALANCED",
-      roles: { lead: role, implementer: role, semanticReviewer: role },
+      review_policy: {
+        minimumMode: "COMBINED",
+        requiredSpecializations: [],
+      },
       operations: {
         modelRequestTimeoutSecs: 60,
         toolCallTimeoutSecs: 60,
@@ -578,7 +575,7 @@ try {
     "API never returns secret",
   );
   const runtime = await coreApi(freshUrl, "/settings/runtime");
-  assert.equal(runtime.semanticReviewEnabled, true);
+  assert.equal(typeof runtime.officePort, "number");
   assert.equal(runtime.progress.identicalFailureThreshold, 2);
   assert.equal(runtime.progress.noDeltaThreshold, 3);
   const profiles = await coreApi(freshUrl, "/execution-profiles");

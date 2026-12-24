@@ -96,6 +96,16 @@ cd office
 node e2e-browser/campaign-agent-runtime-acceptance.mjs
 ```
 
+## Fixture-only visual/component contracts
+
+`office-home-fixture.mjs`, `campaign-agent-runtime-acceptance.mjs` and
+`agent-roles-acceptance.mjs` are deterministic fixture captures for visual and
+component contracts. They never contact Core, a provider or a model, and their
+route interceptors allow only the explicitly listed read/write endpoints (no
+blanket `/core-api/**` mock). Any unlisted request must reach a real server and
+fail visibly. Their manifests are `IMPLEMENTER_SELF_TEST` / fixture-only
+evidence, not independent acceptance, live inference or Quality Gate proof.
+
 ## Accessibility scan
 
 `npm run test:a11y` runs `axe-check.mjs` against a running Office URL and writes

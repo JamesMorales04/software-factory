@@ -33,7 +33,9 @@ Changes in the cutover delivery:
   fixtures are frozen golden files. The host-script tests `test_paths.py`,
   `test_wrapper.py` and `test_disk.py` remain.
 - `scripts/environment-builder-real-*-smoke.sh` now invoke the Rust binary
-  instead of the deleted Python entrypoint. The
+  instead of the deleted Python entrypoint and run rootless without
+  `--privileged`/`label=disable` (historical privileged probe results are not
+  rootless evidence; a host that needs privilege flags is `BLOCKED`). The
   `scripts/environment-check-reproduce.sh` harness is retained as
   `ACTIVE-MANUAL`: it exercises the legacy Python functions when a
   `FACTORY_ENVIRONMENT_BUILDER_PYTHON_REF` is supplied and otherwise reproduces

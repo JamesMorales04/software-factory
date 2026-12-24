@@ -29,5 +29,5 @@ Stop and report when the automation would need paid provider access, privileged 
 - [Automation standards](../../../docs/engineering/automation-standards.md)
 - [Rust standards](../../../docs/engineering/rust-standards.md)
 - [Service placement policy](../../../docs/architecture/service-placement-policy.md)
-- [E2E migration matrix](../../../docs/implementation/e2e-migration-matrix.md)
+- [E2E migration matrix](../../../docs/evidence/history/implementation/e2e-migration-matrix.md)
 - [Container-first development](../../../docs/engineering/container-first-development.md)

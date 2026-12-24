@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { CancelCampaign } from "../CancelCampaign";
 import { Badge } from "../components/ui/Badge";
@@ -13,6 +13,7 @@ import {
 } from "../components/ui/Surface";
 import { type Campaign, CoreApiError, coreApi, type Project } from "../coreApi";
 import { formatTimestamp } from "../format";
+import { useCorePolling } from "../hooks/useCorePolling";
 import { useI18n } from "../i18n";
 import { projectDisplayName } from "../workspace";
 import "./campaigns.css";
@@ -48,7 +49,7 @@ function stateLabelKey(status: string) {
 }
 
 export function Campaigns() {
-  const { t, formatDate } = useI18n();
+  const { t, formatDate, locale } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const projectId = searchParams.get("project") ?? "";
   const [campaigns, setCampaigns] = useState<Campaign[] | null>(null);
@@ -56,30 +57,33 @@ export function Campaigns() {
   const [error, setError] = useState<string | null>(null);
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const [nextCampaigns, nextProjects] = await Promise.all([
-        coreApi.listCampaigns(),
-        coreApi.listProjects(),
-      ]);
-      setCampaigns(nextCampaigns);
-      setProjects(nextProjects);
-      setError(null);
-      setLastLoadedAt(new Date().toISOString());
-    } catch (cause) {
-      setError(
-        cause instanceof CoreApiError
-          ? cause.message
-          : t("campaigns.error.load"),
-      );
-    }
-  }, [t]);
+  const load = useCallback(
+    async (poll = false) => {
+      try {
+        const [nextCampaigns, nextProjects] = await Promise.all([
+          coreApi.listCampaigns(),
+          coreApi.listProjects(),
+        ]);
+        setCampaigns(nextCampaigns);
+        setProjects(nextProjects);
+        setError(null);
+        setLastLoadedAt(new Date().toISOString());
+      } catch (cause) {
+        setError(
+          cause instanceof CoreApiError
+            ? cause.message
+            : t("campaigns.error.load"),
+        );
+        if (poll) throw cause;
+      }
+    },
+    [t],
+  );
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 6000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  useCorePolling(() => load(true), {
+    intervalMs: 6000,
+    resetKey: projectId,
+  });
 
   const projectById = useMemo(
     () => new Map(projects.map((project) => [project.id, project])),
@@ -126,7 +130,9 @@ export function Campaigns() {
         meta={
           lastLoadedAt && (
             <span>
-              {t("campaigns.updated", { date: formatTimestamp(lastLoadedAt) })}
+              {t("campaigns.updated", {
+                date: formatTimestamp(lastLoadedAt, locale),
+              })}
             </span>
           )
         }

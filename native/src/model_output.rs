@@ -6,13 +6,12 @@
 
 use schemars::schema_for;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::lead::{AssessmentInput, Intent, LeadAssessment, bound_suggested_next_action};
+use crate::output_contracts::{self, OutputContract, OutputContractError};
 use crate::planning::environment::EnvironmentLeadReviewModel;
 use crate::planning::license_decision::LicenseDecisionReview;
 use crate::planning::stack::StackSelectionModel;
-use crate::semantic_review::{SemanticReview, SemanticReviewError, SemanticReviewInput};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelOutputError {
@@ -26,32 +25,81 @@ pub enum ModelOutputError {
     UnsupportedSchema(String),
 }
 
+/// SHA-256 of the exact serialized schema bytes. Shared with
+/// `output_contracts` so ad-hoc legacy schemas (LeadAssessment, SemanticReview)
+/// use the same digest definition.
+pub fn schema_sha256(schema: &Value) -> String {
+    output_contracts::schema_sha256(schema)
+}
+
+fn registered_contract(role: &str, action: &str) -> &'static OutputContract {
+    output_contracts::contract(role, action).expect("registered output contract exists")
+}
+
+fn registered_schema(role: &str, action: &str) -> Value {
+    registered_contract(role, action).schema.clone()
+}
+
+fn registered_schema_sha256(role: &str, action: &str) -> String {
+    registered_contract(role, action).schema_sha256.clone()
+}
+
+/// Contract metadata for session/verdict/role-usage/inference-ledger rows.
+/// Persistence is owned by the ledger/migration packages; this helper is the
+/// single source for the metadata values.
+pub fn output_contract_metadata(
+    role: &str,
+    action: &str,
+) -> Option<output_contracts::OutputContractMetadata> {
+    output_contracts::contract(role, action).map(OutputContract::metadata)
+}
+
+pub fn output_contract_metadata_by_schema_id(
+    schema_id: &str,
+) -> Option<output_contracts::OutputContractMetadata> {
+    output_contracts::contract_by_schema_id(schema_id).map(OutputContract::metadata)
+}
+
+pub fn output_contract_schema_sha256(role: &str, action: &str) -> Option<String> {
+    output_contracts::contract(role, action).map(|contract| contract.schema_sha256.clone())
+}
+
+/// Decode any registered canonical output through the central registry while
+/// preserving the legacy `ModelOutputError` boundary used by existing callers.
+pub fn decode_registered_output(
+    role: &str,
+    action: &str,
+    raw: &[u8],
+) -> Result<Value, ModelOutputError> {
+    output_contracts::decode_output(role, action, raw).map_err(map_contract_error)
+}
+
+fn map_contract_error(error: OutputContractError) -> ModelOutputError {
+    match error {
+        OutputContractError::Json { detail } => {
+            ModelOutputError::Schema(format!("invalid JSON: {detail}"))
+        }
+        OutputContractError::Schema { detail, .. } => ModelOutputError::Schema(detail),
+        OutputContractError::Domain { detail, .. } => ModelOutputError::Domain(detail),
+        other => ModelOutputError::Schema(other.to_string()),
+    }
+}
+
 pub fn lead_assessment_schema() -> Value {
     serde_json::to_value(schema_for!(LeadAssessment))
         .expect("generated assessment schema is serializable")
 }
 
 pub fn lead_assessment_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&lead_assessment_schema())
-        .expect("generated assessment schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    schema_sha256(&lead_assessment_schema())
 }
 
 pub fn environment_lead_review_schema() -> Value {
-    serde_json::to_value(schema_for!(EnvironmentLeadReviewModel))
-        .expect("generated environment Lead review schema is serializable")
+    registered_schema("planner", "environment-review")
 }
 
 pub fn environment_lead_review_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&environment_lead_review_schema())
-        .expect("generated environment Lead review schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    registered_schema_sha256("planner", "environment-review")
 }
 
 pub fn decode_environment_lead_review(
@@ -68,17 +116,11 @@ pub fn decode_environment_lead_review(
 }
 
 pub fn license_evidence_review_schema() -> Value {
-    serde_json::to_value(schema_for!(LicenseDecisionReview))
-        .expect("generated licence evidence review schema is serializable")
+    registered_schema("librarian", "source-license-review")
 }
 
 pub fn license_evidence_review_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&license_evidence_review_schema())
-        .expect("generated licence evidence review schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    registered_schema_sha256("librarian", "source-license-review")
 }
 
 pub fn decode_license_evidence_review(
@@ -93,56 +135,16 @@ pub fn decode_license_evidence_review(
         .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
     let review: LicenseDecisionReview =
         serde_json::from_value(value).map_err(ModelOutputError::Json)?;
-    if !matches!(
-        review.decision.as_str(),
-        "ACCEPT" | "NEEDS_EVIDENCE" | "DENY"
-    ) || review.pin.trim().is_empty()
-        || review.name.trim().is_empty()
-        || review.version.trim().is_empty()
-        || review.output_drv_path.trim().is_empty()
-        || review.output_store_path.trim().is_empty()
-        || review.output_nar_hash.trim().is_empty()
-        || review.source_drv_path.trim().is_empty()
-        || review.source_store_path.trim().is_empty()
-        || review.source_output_hash.trim().is_empty()
-        || review.license_expression.trim().is_empty()
-        || review.selected_branch.trim().is_empty()
-        || review.use_context.trim().is_empty()
-        || !review.request_sha256.is_empty()
-        || !review.response_sha256.is_empty()
-    {
-        return Err(ModelOutputError::Domain(
-            "licence evidence review has invalid or Core-owned fields".into(),
-        ));
-    }
-    let mut docs = std::collections::BTreeSet::new();
-    for document in &review.documentation {
-        if document.path.trim().is_empty()
-            || document.license.trim().is_empty()
-            || document.output_sha256.trim().is_empty()
-            || document.license_text_path.trim().is_empty()
-            || !docs.insert((document.path.as_str(), document.license.as_str()))
-        {
-            return Err(ModelOutputError::Domain(
-                "licence evidence documentation is incomplete or duplicated".into(),
-            ));
-        }
-    }
+    output_contracts::validate_license_review_domain(&review).map_err(ModelOutputError::Domain)?;
     Ok(review)
 }
 
 pub fn agentic_triage_schema() -> Value {
-    serde_json::to_value(schema_for!(crate::agentic::AgenticTriageModel))
-        .expect("generated agentic triage schema is serializable")
+    registered_schema("triage", "assess")
 }
 
 pub fn agentic_triage_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&agentic_triage_schema())
-        .expect("generated agentic triage schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    registered_schema_sha256("triage", "assess")
 }
 
 pub fn decode_agentic_triage(
@@ -159,17 +161,11 @@ pub fn decode_agentic_triage(
 }
 
 pub fn stack_selection_schema() -> Value {
-    serde_json::to_value(schema_for!(StackSelectionModel))
-        .expect("generated stack selection schema is serializable")
+    registered_schema("planner", "stack-architecture")
 }
 
 pub fn stack_selection_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&stack_selection_schema())
-        .expect("generated stack selection schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    registered_schema_sha256("planner", "stack-architecture")
 }
 
 /// Schema-validate the bounded stack-selection model output. Core still
@@ -187,80 +183,51 @@ pub fn decode_stack_selection(raw: &[u8]) -> Result<StackSelectionModel, ModelOu
 }
 
 pub fn plan_consistency_schema() -> Value {
-    serde_json::to_value(schema_for!(
-        crate::planning::consistency::PlanConsistencyModel
-    ))
-    .expect("generated plan consistency review schema is serializable")
+    registered_schema("planner", "plan-consistency")
 }
 
 pub fn plan_consistency_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&plan_consistency_schema())
-        .expect("generated plan consistency review schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    registered_schema_sha256("planner", "plan-consistency")
 }
 
-/// Validate against the closed Planner consistency schema, then deserialize
-/// and apply the domain invariants (no blocking finding in a consistent
-/// verdict, bounded unique findings, no authority fields). Malformed output
-/// is rejected; it is never converted into a consistent review.
+/// Validate and decode the closed Planner consistency output through the
+/// central output-contract registry. Malformed output is rejected; it is never
+/// converted into a consistent review.
 pub fn decode_plan_consistency(
     raw: &[u8],
 ) -> Result<crate::planning::consistency::PlanConsistencyModel, ModelOutputError> {
-    let value: Value = serde_json::from_slice(raw)?;
-    let schema = plan_consistency_schema();
-    let validator = jsonschema::validator_for(&schema)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
-    validator
-        .validate(&value)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
-    let model: crate::planning::consistency::PlanConsistencyModel =
-        serde_json::from_value(value).map_err(ModelOutputError::Json)?;
-    model.validate().map_err(ModelOutputError::Domain)?;
-    Ok(model)
+    output_contracts::decode_typed::<crate::planning::consistency::PlanConsistencyModel>(
+        "planner",
+        "plan-consistency",
+        raw,
+    )
+    .map_err(map_contract_error)
 }
 
 pub fn work_graph_schema() -> Value {
-    serde_json::to_value(schema_for!(crate::agentic::WorkGraphModel))
-        .expect("generated work graph schema is serializable")
+    registered_schema("planner", "work-graph")
 }
 
 pub fn work_graph_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&work_graph_schema())
-        .expect("generated work graph schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    registered_schema_sha256("planner", "work-graph")
 }
 
-/// Schema-validate a Planner proposal. Core validates graph semantics
-/// separately with `agentic::validate_work_graph`.
-pub fn decode_work_graph(raw: &[u8]) -> Result<crate::agentic::WorkGraphModel, ModelOutputError> {
-    let value: Value = serde_json::from_slice(raw)?;
-    let schema = work_graph_schema();
-    let validator = jsonschema::validator_for(&schema)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
-    validator
-        .validate(&value)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
+/// Schema-validate and decode a Planner proposal, including the mandatory
+/// `reviewPlan`. Core validates the deterministic floor separately with the
+/// frozen handoff facts.
+pub fn decode_work_graph(
+    raw: &[u8],
+) -> Result<crate::agentic::PlannerWorkGraphModel, ModelOutputError> {
+    let value = decode_registered_output("planner", "work-graph", raw)?;
     serde_json::from_value(value).map_err(ModelOutputError::Json)
 }
 
 pub fn spec_draft_schema() -> Value {
-    serde_json::to_value(schema_for!(crate::agentic::SpecDraftModel))
-        .expect("generated spec draft schema is serializable")
+    registered_schema("spec_manager", "specify")
 }
 
 pub fn spec_draft_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&spec_draft_schema())
-        .expect("generated spec draft schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    registered_schema_sha256("spec_manager", "specify")
 }
 
 /// Schema-validate a Spec Manager draft. Deterministic compilation and
@@ -274,42 +241,6 @@ pub fn decode_spec_draft(raw: &[u8]) -> Result<crate::agentic::SpecDraftModel, M
         .validate(&value)
         .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
     serde_json::from_value(value).map_err(ModelOutputError::Json)
-}
-
-pub fn semantic_review_schema() -> Value {
-    serde_json::to_value(schema_for!(SemanticReview))
-        .expect("generated semantic review schema is serializable")
-}
-
-pub fn semantic_review_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&semantic_review_schema())
-        .expect("generated semantic review schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-/// Schema-validate then apply the strict semantic-review domain invariants.
-/// Malformed, off-identity or internally inconsistent output is rejected; it is
-/// never converted into an approval.
-pub fn decode_semantic_review(
-    raw: &[u8],
-    input: &SemanticReviewInput,
-) -> Result<SemanticReview, ModelOutputError> {
-    validate_semantic_review_schema(raw)?;
-    SemanticReview::from_json(raw, input)
-        .map_err(|error: SemanticReviewError| ModelOutputError::Domain(error.to_string()))
-}
-
-pub fn validate_semantic_review_schema(raw: &[u8]) -> Result<(), ModelOutputError> {
-    let value: Value = serde_json::from_slice(raw)?;
-    let schema = semantic_review_schema();
-    let validator = jsonschema::validator_for(&schema)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))?;
-    validator
-        .validate(&value)
-        .map_err(|error| ModelOutputError::Schema(error.to_string()))
 }
 
 /// Validate the raw value against the generated schema, then deserialize and
@@ -362,79 +293,8 @@ pub fn validate_lead_assessment_schema(raw: &[u8]) -> Result<(), ModelOutputErro
 /// App Server and OpenCode. This does not replace provider version testing; it
 /// fails closed on a schema keyword we have not deliberately classified.
 pub fn validate_provider_schema(schema: &Value) -> Result<(), ModelOutputError> {
-    const ALLOWED: &[&str] = &[
-        "$schema",
-        "$defs",
-        "$ref",
-        "title",
-        "description",
-        "default",
-        "examples",
-        "deprecated",
-        "readOnly",
-        "writeOnly",
-        "type",
-        "properties",
-        "required",
-        "additionalProperties",
-        "items",
-        "prefixItems",
-        "anyOf",
-        "oneOf",
-        "allOf",
-        "enum",
-        "const",
-        "minimum",
-        "maximum",
-        "exclusiveMinimum",
-        "exclusiveMaximum",
-        "minLength",
-        "maxLength",
-        "pattern",
-        "minItems",
-        "maxItems",
-        "uniqueItems",
-        "format",
-    ];
-    visit_schema(schema, ALLOWED)
-}
-
-fn visit_schema(schema: &Value, allowed: &[&str]) -> Result<(), ModelOutputError> {
-    let Some(object) = schema.as_object() else {
-        return Ok(());
-    };
-    for (key, value) in object {
-        if !allowed.contains(&key.as_str()) {
-            return Err(ModelOutputError::UnsupportedSchema(format!(
-                "keyword {key:?}"
-            )));
-        }
-        match key.as_str() {
-            "properties" | "$defs" => {
-                let Some(map) = value.as_object() else {
-                    return Err(ModelOutputError::UnsupportedSchema(format!(
-                        "{key} must be an object"
-                    )));
-                };
-                for nested in map.values() {
-                    visit_schema(nested, allowed)?;
-                }
-            }
-            "items" | "additionalProperties" | "not" => visit_schema(value, allowed)?,
-            "prefixItems" | "anyOf" | "oneOf" | "allOf" => {
-                let Some(items) = value.as_array() else {
-                    return Err(ModelOutputError::UnsupportedSchema(format!(
-                        "{key} must be an array"
-                    )));
-                };
-                for nested in items {
-                    visit_schema(nested, allowed)?;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    output_contracts::validate_schema_for_provider(schema)
+        .map_err(ModelOutputError::UnsupportedSchema)
 }
 
 #[cfg(test)]
@@ -729,82 +589,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_semantic_schema_is_closed_and_provider_compatible() {
-        let schema = semantic_review_schema();
-        assert_eq!(schema["type"], "object");
-        assert_eq!(schema["additionalProperties"], false);
-        validate_provider_schema(&schema).unwrap();
-        assert_eq!(semantic_review_schema_sha256().len(), 64);
-        let required = schema["required"].as_array().unwrap();
-        for field in [
-            "schemaRevision",
-            "candidateCommitSha",
-            "candidateTreeSha",
-            "actionSpecSha256",
-            "verdict",
-            "summary",
-            "confidence",
-            "findings",
-        ] {
-            assert!(required.iter().any(|value| value == field), "{field}");
-        }
-    }
-
-    #[test]
-    fn semantic_decode_rejects_unknown_fields_wrong_candidate_and_blocking_approval() {
-        use crate::review::{FindingCategory, FindingSeverity, ReviewFinding};
-        use crate::semantic_review::{SemanticReview, SemanticReviewInput, SemanticVerdict};
-
-        let input = SemanticReviewInput {
-            candidate_commit_sha: "a".repeat(40),
-            candidate_tree_sha: "b".repeat(40),
-            action_spec_sha256: "c".repeat(64),
-        };
-        let review = SemanticReview {
-            schema_revision: 1,
-            candidate_commit_sha: "a".repeat(40),
-            candidate_tree_sha: "b".repeat(40),
-            action_spec_sha256: "c".repeat(64),
-            verdict: SemanticVerdict::Approve,
-            summary: "plausible".into(),
-            confidence: 90,
-            findings: Vec::new(),
-        };
-        let raw = serde_json::to_vec(&review).unwrap();
-        decode_semantic_review(&raw, &input).unwrap();
-
-        let mut medical: Value = serde_json::from_slice(&raw).unwrap();
-        medical["unexpected"] = serde_json::json!(true);
-        assert!(matches!(
-            decode_semantic_review(&serde_json::to_vec(&medical).unwrap(), &input),
-            Err(ModelOutputError::Schema(_))
-        ));
-
-        let mut wrong: Value = serde_json::from_slice(&raw).unwrap();
-        wrong["candidateCommitSha"] = serde_json::json!("d".repeat(40));
-        assert!(matches!(
-            decode_semantic_review(&serde_json::to_vec(&wrong).unwrap(), &input),
-            Err(ModelOutputError::Domain(_))
-        ));
-
-        let mut blocking: Value = serde_json::from_slice(&raw).unwrap();
-        blocking["findings"] = serde_json::to_value(vec![ReviewFinding {
-            id: "f1".into(),
-            severity: FindingSeverity::Blocking,
-            category: FindingCategory::Security,
-            message: "credential path".into(),
-            points: 5,
-            rationale: "The diff touches a credential path.".into(),
-            evidence_refs: vec!["src/credential.rs".into()],
-        }])
-        .unwrap();
-        assert!(matches!(
-            decode_semantic_review(&serde_json::to_vec(&blocking).unwrap(), &input),
-            Err(ModelOutputError::Domain(_))
-        ));
-    }
-
-    #[test]
     fn unsupported_provider_keyword_fails_closed() {
         let schema = serde_json::json!({"type":"object","dependentSchemas":{}});
         assert!(matches!(
@@ -857,8 +641,11 @@ mod tests {
     fn fixture_planner_payload_passes_schema_and_domain() {
         let raw = include_bytes!("../fixtures/model-phases/planner.json");
         let model = decode_work_graph(raw).unwrap();
-        crate::agentic::validate_work_graph(&model, &["src".to_string()]).unwrap();
-        assert!(crate::agentic::validate_work_graph(&model, &["other".to_string()]).is_err());
+        assert!(!model.review_plan.required_specializations.is_empty());
+        crate::agentic::validate_work_graph(&model.graph(), &["src".to_string()]).unwrap();
+        assert!(
+            crate::agentic::validate_work_graph(&model.graph(), &["other".to_string()]).is_err()
+        );
     }
 
     #[test]
@@ -883,17 +670,47 @@ mod tests {
     }
 
     #[test]
-    fn fixture_semantic_review_payload_passes_schema_and_domain() {
-        let raw = include_bytes!("../fixtures/model-phases/semantic.json");
-        let input = SemanticReviewInput {
-            candidate_commit_sha: "d".repeat(40),
-            candidate_tree_sha: "e".repeat(40),
-            action_spec_sha256: "f".repeat(64),
-        };
-        decode_semantic_review(raw, &input).unwrap();
-        let mut wrong: serde_json::Value = serde_json::from_slice(raw).unwrap();
-        wrong["candidateCommitSha"] = serde_json::json!("0".repeat(40));
-        assert!(decode_semantic_review(&serde_json::to_vec(&wrong).unwrap(), &input).is_err());
+    fn registered_contract_helpers_expose_stable_metadata_and_hashes() {
+        let work_graph = crate::output_contracts::contract("planner", "work-graph").unwrap();
+        assert_eq!(work_graph_schema(), work_graph.schema);
+        assert_eq!(work_graph_schema_sha256(), work_graph.schema_sha256);
+        let environment =
+            crate::output_contracts::contract("planner", "environment-review").unwrap();
+        assert_eq!(environment_lead_review_schema(), environment.schema);
+        assert_eq!(
+            environment_lead_review_schema_sha256(),
+            environment.schema_sha256
+        );
+        let licence =
+            crate::output_contracts::contract("librarian", "source-license-review").unwrap();
+        assert_eq!(license_evidence_review_schema(), licence.schema);
+        assert_eq!(
+            license_evidence_review_schema_sha256(),
+            licence.schema_sha256
+        );
+        let triage = crate::output_contracts::contract("triage", "assess").unwrap();
+        assert_eq!(agentic_triage_schema(), triage.schema);
+        assert_eq!(agentic_triage_schema_sha256(), triage.schema_sha256);
+        let spec = crate::output_contracts::contract("spec_manager", "specify").unwrap();
+        assert_eq!(spec_draft_schema(), spec.schema);
+        assert_eq!(spec_draft_schema_sha256(), spec.schema_sha256);
+        let stack = crate::output_contracts::contract("planner", "stack-architecture").unwrap();
+        assert_eq!(stack_selection_schema(), stack.schema);
+        assert_eq!(stack_selection_schema_sha256(), stack.schema_sha256);
+
+        let metadata = output_contract_metadata("triage", "assess").unwrap();
+        assert_eq!(metadata.schema_id, "factory.triage_decision.v1");
+        assert_eq!(metadata.schema_sha256, triage.schema_sha256);
+        assert_eq!(
+            output_contract_metadata_by_schema_id("factory.spec_draft.v1")
+                .unwrap()
+                .action,
+            "specify"
+        );
+        assert_eq!(output_contract_schema_sha256("agent", "unknown"), None);
+        let raw = include_bytes!("../fixtures/model-phases/planner.json");
+        decode_registered_output("planner", "work-graph", raw).unwrap();
+        assert!(decode_registered_output("planner", "unknown", raw).is_err());
     }
 }
 

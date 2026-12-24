@@ -2,7 +2,6 @@
   "schemaVersion": 1,
   "runtime": {
     "officePort": 8893,
-    "defaultExecutionProfile": "default",
     "environmentBuilder": {
       "image": "localhost/software-factory-environment-builder:example",
       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
@@ -70,38 +69,125 @@
       "maxInputTokens": 60000,
       "maxOutputTokens": 32768,
       "maxCostMicros": 500000
+    },
+    {
+      "id": "codex",
+      "adapter": "codex-app-server",
+      "displayName": "Codex reviewer endpoint",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKey": "REPLACE_WITH_CODEX_TOKEN",
+      "authMode": "api_key",
+      "defaultModel": "gpt-6-luna",
+      "models": [
+        "gpt-6-luna"
+      ],
+      "enabled": true,
+      "isDefault": false,
+      "pricing": {
+        "inputMicrosPerMillion": 0,
+        "outputMicrosPerMillion": 0
+      },
+      "funding": {
+        "billable": false,
+        "subscription": true,
+        "extraUsage": "OWNER_CONTROLLED",
+        "subscriptionRoute": "codex",
+        "canonicalBaseUrl": null
+      },
+      "catalog": {
+        "kind": "UNSUPPORTED"
+      },
+      "maxTurns": 4,
+      "maxInputTokens": 60000,
+      "maxOutputTokens": 32768,
+      "maxCostMicros": 500000
     }
   ],
-  "executionProfiles": [
-    {
-      "id": "default",
-      "name": "Default",
-      "description": "Example execution profile",
-      "category": "BALANCED",
-      "roles": {
-        "lead": {
-          "provider": "example-openai-compatible",
-          "model": "example-model",
-          "reasoning": "medium"
-        },
-        "implementer": {
-          "provider": "example-openai-compatible",
-          "model": "example-model",
-          "reasoning": "medium"
-        },
-        "semanticReviewer": {
-          "provider": "example-openai-compatible",
-          "model": "example-model",
-          "reasoning": "medium"
+  "agents": {
+    "routes": {
+      "lead": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium"
+      },
+      "triage": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium"
+      },
+      "planner": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium"
+      },
+      "spec_manager": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium"
+      },
+      "explorer": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium"
+      },
+      "librarian": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium"
+      },
+      "implementer": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium"
+      },
+      "repairer": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium"
+      },
+      "reviewer": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium",
+        "specializationOverrides": {
+          "security": {
+            "provider": "codex",
+            "model": "gpt-6-luna",
+            "thinking": "high"
+          }
         }
       },
-      "autoStart": {
-        "enabled": true,
-        "riskClasses": [
-          "R0",
-          "R1"
-        ]
-      },
+      "operation_manager": {
+        "provider": "example-openai-compatible",
+        "model": "example-model",
+        "thinking": "medium"
+      }
+    }
+  },
+  "supervisorPolicy": {
+    "triggers": {
+      "stageTransition": true,
+      "failedAttemptsThreshold": 3,
+      "repairThreshold": 2,
+      "noProgressPercent": 80,
+      "noProgressDiagnoseAfterCheckpoints": 2,
+      "reviewerBlocked": true,
+      "riskChange": true,
+      "budgetWarningPercent": 80,
+      "specAmbiguity": true,
+      "providerFailureThreshold": 3,
+      "ownerMessage": true
+    },
+    "maxInterventionsPerCampaign": 3,
+    "interventionMode": "PROPOSAL_WITH_BOUNDED_PAUSE",
+    "cooldownSeconds": 300,
+    "escalateToOwner": true
+  },
+  "executionProfiles": [
+    {
+      "name": "Balanced",
+      "description": "Policy-only profile with governed reviewer hardening",
+      "category": "BALANCED",
       "operations": {
         "modelRequestTimeoutSecs": 300,
         "toolCallTimeoutSecs": 600,
@@ -115,10 +201,26 @@
         "identicalFailureThreshold": 3,
         "noDeltaThreshold": 4,
         "action": "DIAGNOSE"
+      },
+      "autoStart": {
+        "enabled": true,
+        "riskClasses": [
+          "R0",
+          "R1"
+        ]
+      },
+      "reviewPolicy": {
+        "minimumMode": "INDEPENDENT",
+        "requiredSpecializations": [
+          "security"
+        ]
       }
     }
   ],
-  "agentRoles": [],
+  "executionProfileDefaults": {
+    "global": "Balanced",
+    "projects": {}
+  },
   "projects": [
     {
       "name": "example-project",

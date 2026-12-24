@@ -65,6 +65,10 @@ pub enum Error {
     AgentRole(#[from] crate::agent_roles::AgentRoleError),
     #[error("agent tool acquisition: {0}")]
     AgentTool(#[from] crate::agent_tools::AgentToolError),
+    #[error("quality receipt rejected ({code}): {message}")]
+    QualityReceipt { code: String, message: String },
+    #[error("skill registry: {0}")]
+    SkillRegistry(#[from] crate::skill_registry::SkillRegistryError),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -277,12 +281,46 @@ pub struct Attempt {
     pub created_at: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssignmentSkill {
-    pub id: String,
+    pub revision_id: String,
+    pub skill_id: String,
     pub name: String,
-    pub instructions: String,
-    pub tools: Vec<String>,
+    /// Advisory untrusted domain skill content. It never grants tools, paths,
+    /// scope, budget or commands.
+    pub content: String,
+    pub content_sha256: String,
+}
+
+/// Frozen Core prompt bundle delivered with one Worker assignment.
+///
+/// Core composes it from the code-owned asset loader and the central output
+/// contract registry. The Worker consumes this exact frozen bundle and never
+/// composes role prompts or selects a different provider/model route.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkerPromptBundle {
+    pub role: String,
+    pub action: String,
+    pub role_definition_revision: u32,
+    pub route_revision: u32,
+    pub bundle_revision: String,
+    pub bundle_sha256: String,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    /// Exact output schema JSON frozen from the central output registry.
+    pub output_schema_json: String,
+    /// Frozen role system prompt composed by Core (role prompt + frozen
+    /// context + exact output schema).
+    pub system_prompt: String,
+    /// Frozen assignment context embedded in the system prompt as untrusted
+    /// data.
+    pub context_json: String,
+    pub component_hashes: std::collections::BTreeMap<String, String>,
+    pub skill_revisions: Vec<crate::agent_assets::FrozenSkillRevision>,
+    pub protocol_version: String,
+    pub protocol_sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -338,6 +376,9 @@ pub struct WorkerAssignment {
     /// records at claim time; they cannot widen tools or authority.
     #[serde(default)]
     pub skills: Vec<AssignmentSkill>,
+    /// Frozen Core prompt bundle for this assignment. Required: the Worker
+    /// fails closed when it is missing or corrupt.
+    pub prompt_bundle: WorkerPromptBundle,
     /// Exact frozen environment bound to the Campaign. `None` means a legacy
     /// unbound Campaign; the Worker refuses environment-aware checks rather
     /// than substituting a language image.
@@ -412,6 +453,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "autonomy.repair_not_enqueued",
     "action.created",
     "action.spec_frozen",
+    "action.spec_checks_derived",
     "attempt.created",
     "campaign.authorized",
     "campaign.cancelled",
@@ -475,6 +517,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "settings.runtime_updated",
     "skill.pack.refresh_blocked",
     "skill.pack.refresh_due",
+    "skill.pack.refresh_queued",
     "skill.pack.refreshed",
     "provider.session_active",
     "provider.tool_event",
@@ -849,6 +892,15 @@ pub struct Database {
 }
 
 impl Database {
+    /// Start one writer transaction with `BEGIN IMMEDIATE` so separate SQLite
+    /// connections and processes contend on the write lock up front instead of
+    /// failing with `SQLITE_BUSY` after a deferred read-to-write upgrade.
+    pub(crate) async fn begin_write(
+        &self,
+    ) -> Result<sqlx_sqlite::SqliteTransaction<'static>, Error> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
     /// Open or create the database through versioned migrations. Existing
     /// experimental rows are adopted by `0001_initial.sql`; an incompatible
     /// schema fails with a database error instead of being recreated.
@@ -872,6 +924,7 @@ impl Database {
         // reference it. Repair that intermediate state deterministically and
         // let the canonical migrator record 0045/0046 and their checksums.
         upgrade_subscription_turn_cost::prepare(&pool).await?;
+        execution_profiles::prepare_legacy_profiles(&pool).await?;
         migrate!("../migrations").run(&pool).await?;
         #[cfg(any(test, feature = "test-support"))]
         install_test_subscription_dispatch_admissions(&pool).await?;
@@ -1055,7 +1108,7 @@ impl Database {
         detail: &str,
     ) -> Result<i64, Error> {
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         record_event(&mut transaction, subject_id, kind, detail).await?;
         let (sequence,): (i64,) =
             sqlx::query_as::query_as("SELECT sequence FROM events ORDER BY sequence DESC LIMIT 1")
@@ -1075,7 +1128,7 @@ impl Database {
         detail: &str,
     ) -> Result<bool, Error> {
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let existing: Option<(i64,)> = sqlx::query_as::query_as(
             "SELECT sequence FROM events
              WHERE subject_id=?1 AND kind=?2 AND detail=?3 LIMIT 1",
@@ -1395,8 +1448,9 @@ pub use agentic_charter::{
     RESERVED_MATTERS,
 };
 pub use agentic_knowledge::{
-    AgenticKnowledgePackRecord, AgenticSkillAdoptionRecord, AgenticSkillRecord,
-    AgenticSkillUseRecord, NewAgenticKnowledgePack, NewAgenticSkill,
+    AgenticKnowledgePackRecord, KnowledgeGapRecord, NewAgenticKnowledgePack, NewKnowledgeGapRecord,
+    NewSkillGapRecord, NewSkillRefreshRequest, NewSkillSessionPin, NewSkillUse, SkillGapRecord,
+    SkillRefreshRequestRecord, SkillSessionPinRecord,
 };
 pub use agentic_operations::AgenticOperationRecord;
 pub use agentic_participants::AgenticParticipantPlanRecord;
@@ -1404,6 +1458,7 @@ pub use agentic_plans::{
     AgenticSpecIssueRecord, AgenticSpecPublicationRecord, AgenticSpecRecord,
     AgenticWorkGraphRecord, NewAgenticSpecDraft, NewAgenticSpecPublication, NewAgenticWorkGraph,
 };
+pub use project_configs::NewProjectConfig;
 pub use provider_extra_usage::{
     DeclareProviderExtraUsage, DeclaredProviderExtraUsage, ProviderExtraUsageDeclaration,
 };
@@ -1416,7 +1471,6 @@ pub use subscription_admissions::{
     subscription_request_fingerprint,
 };
 mod runtime_settings;
-pub use project_configs::NewProjectConfig;
 pub use runtime_settings::{FactorySettings, RuntimeConfigUpdate};
 mod projects;
 pub use projects::{ProjectCampaignSummary, ProjectDiscoveryRecord, RegisterProjectSource};
@@ -1425,7 +1479,6 @@ mod planning;
 mod wave12_fixture;
 pub use planning::{
     NewPlanReview, OpenSpecProjectionRecord, PlanReviewRecord, PlanningArtifactRecord,
-    SkillPackRecord,
 };
 #[cfg(feature = "test-support")]
 pub use wave12_fixture::TRACE_RETRY_REQUEST as WAVE12_TRACE_RETRY_REQUEST;
@@ -1434,7 +1487,7 @@ mod tool_gateway;
 mod upgrade_subscription_turn_cost;
 mod wave0_contracts;
 mod workers;
-pub use workers::AssignedProviderGrant;
+pub use workers::{AssignedProviderGrant, WorkerSkillOutcome};
 mod workflow;
 pub use tool_gateway::ToolGatewayCallRecord;
 
@@ -1499,7 +1552,7 @@ impl Database {
     }
 
     pub(crate) async fn test_ensure_project_config(&self, project_id: &str) -> Result<(), Error> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         self.ensure_project_config(&mut transaction, project_id)
             .await?;
         transaction.commit().await?;

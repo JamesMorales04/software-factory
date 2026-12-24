@@ -15,7 +15,6 @@ import {
 } from "../components/ui/Surface";
 import {
   type AutonomyCharter,
-  CoreApiError,
   coreApi,
   type DocumentationBaseline,
   type ProjectConfig,
@@ -25,16 +24,7 @@ import {
 } from "../coreApi";
 import { shortId } from "../format";
 import { useI18n } from "../i18n";
-
-function errorMessage(cause: unknown, fallback: string): string {
-  if (cause instanceof CoreApiError) return cause.message;
-  if (cause instanceof Error && cause.message !== "") return cause.message;
-  return fallback;
-}
-
-function isNotFound(cause: unknown): boolean {
-  return cause instanceof CoreApiError && cause.status === 404;
-}
+import { errorText, isNotFound } from "../lib/errors";
 
 const INACTIVE_CAMPAIGN_STATUSES = new Set([
   "CANCELLED",
@@ -196,7 +186,7 @@ export function ProjectDetail() {
         setConfigForm(formFromConfig(nextSummary.config));
       } catch (cause) {
         if (mounted) {
-          setError(errorMessage(cause, t("projects.detail.error")));
+          setError(errorText(cause, t("projects.detail.error")));
         }
       } finally {
         if (mounted) setLoading(false);
@@ -227,7 +217,7 @@ export function ProjectDetail() {
           setCharterError(null);
         } else {
           setCharterError(
-            errorMessage(cause, t("projects.detail.charterLoadError")),
+            errorText(cause, t("projects.detail.charterLoadError")),
           );
         }
       });
@@ -272,15 +262,13 @@ export function ProjectDetail() {
         } else {
           setCharter(next);
           setCharterError(
-            errorMessage(cause, t("projects.detail.charterLoadError")),
+            errorText(cause, t("projects.detail.charterLoadError")),
           );
         }
       }
       setNotice(t("projects.detail.charterSaved"));
     } catch (cause) {
-      setCharterError(
-        errorMessage(cause, t("projects.detail.charterSaveError")),
-      );
+      setCharterError(errorText(cause, t("projects.detail.charterSaveError")));
     } finally {
       setSavingCharter(false);
     }
@@ -299,7 +287,7 @@ export function ProjectDetail() {
       setConfigForm(formFromConfig(nextSummary.config));
       setNotice(t("projects.detail.configured"));
     } catch (cause) {
-      setError(errorMessage(cause, t("projects.detail.configureError")));
+      setError(errorText(cause, t("projects.detail.configureError")));
     } finally {
       setConfiguring(false);
     }
@@ -335,7 +323,7 @@ export function ProjectDetail() {
         setNotice(t("projects.detail.syncUpdated"));
       }
     } catch (cause) {
-      setError(errorMessage(cause, t("projects.detail.syncError")));
+      setError(errorText(cause, t("projects.detail.syncError")));
     } finally {
       setSyncing(false);
     }
@@ -386,7 +374,7 @@ export function ProjectDetail() {
       setConfigForm(formFromConfig(next));
       setNotice(t("projects.detail.policySaved"));
     } catch (cause) {
-      setError(errorMessage(cause, t("projects.detail.policyError")));
+      setError(errorText(cause, t("projects.detail.policyError")));
     } finally {
       setSavingPolicy(false);
     }

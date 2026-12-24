@@ -9,7 +9,6 @@ import {
   Panel,
 } from "../components/ui/Surface";
 import {
-  CoreApiError,
   coreApi,
   type TraceAlert,
   type TraceAlertKind,
@@ -17,6 +16,7 @@ import {
 } from "../coreApi";
 import { shortId } from "../format";
 import { type MessageKey, useI18n } from "../i18n";
+import { errorMessage } from "../lib/errors";
 
 const TRACE_EVENT_LIMIT = 200;
 const TRACE_REFRESH_MS = 10_000;
@@ -209,14 +209,6 @@ const ALERT_LABEL_KEYS: Record<TraceAlertKind, MessageKey> = {
   NO_EVENTS: "request.trace.alert.NO_EVENTS",
   MALFORMED_EVENT: "request.trace.alert.MALFORMED_EVENT",
 };
-
-function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError
-    ? cause.message
-    : cause instanceof Error
-      ? cause.message
-      : fallback;
-}
 
 function alertTone(alert: TraceAlert): BadgeTone {
   if (alert.severity === "CRITICAL") return "danger";

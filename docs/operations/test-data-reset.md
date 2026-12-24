@@ -17,17 +17,28 @@ Preserved operator configuration:
 
 - Projects, project configuration and source discovery;
 - execution profiles, revisions, defaults, profile audit and policy grants;
-- standing delegations and issue-intake policy revisions/heads;
-- provider settings and their audit, inference-ledger mode;
+- standing delegations, owner/autonomy charters and issue-intake policy
+  revisions/heads;
+- provider settings and their audit, inference-ledger mode and Provider Extra
+  Usage declarations;
 - the GitHub connection, project bindings and connection audit;
-- owner charters, Factory settings, skill packs and skill-refresh state;
-- device sessions, pairing state, the owner bootstrap claim, access epoch.
+- agent role definitions, role route revisions/heads, reviewer route override
+  revisions/heads, runtime/scheduler/supervisor policy revisions and policy
+  heads, agent config audits, model capability declarations, role principals,
+  tool catalog sources/entries and grant-policy revisions/heads/audits;
+- skill policy revisions, immutable skill revisions and skill-refresh state;
+- device sessions, pairing state, the owner bootstrap claim and access epoch.
 
 Deleted transactional/diagnostic state includes Actions, Campaigns, Runs,
-attempts, candidates, quality receipts/gates and revisions, Lead/intake/agentic
-requests and plans, provider sessions, tool events, turn reservations, model
-calls, inference envelopes/reservations/ledger events, events, leases,
-idempotency keys, outbox/external-effect records, subscription admissions and
+attempts, candidates, acceptance oracles, quality receipts/gates/revisions,
+canonical Gate role-verdict links, Lead/intake/agentic requests and plans,
+agent runtime sessions, role verdicts/usage, leases, handoffs, repair packets,
+supervision/intervention records, temporary tool grants/requests, owner
+requests, tool-gateway calls, capability probes, provider sessions, tool
+events, turn reservations, model calls, inference envelopes/reservations/ledger
+events, skill revision events, skill uses, session pins, skill/knowledge gaps,
+skill refresh requests, events, leases, idempotency keys,
+outbox/external-effect records, subscription admissions, project sync state and
 GitHub issue/sync rows.
 
 Project repositories, Supervisor workspace volumes, provider-session files,
@@ -183,22 +194,32 @@ sqlite3 /tmp/factory-copy.sqlite 'PRAGMA integrity_check; PRAGMA foreign_key_che
 ## Verification in this repository
 
 ```sh
-scripts/reset-test-data.test.sh
+bash scripts/reset-test-data.test.sh
 ```
 
-The shell test builds a real migrated SQLite database, seeds preserved and
-transactional rows (including immutable-delete triggers and an
-`AMBIGUOUS` model reservation), and asserts wrapper and direct-helper guards,
-symlinked database/sidecar refusal, dry-run rollback, backup checksums, reset
-cutover, trigger restoration, restored integrity, corrupt-backup refusal,
-duplicate-checksum and path-traversal refusal, symlinked backup refusal,
-restore-temp symlink refusal, WAL-temp preflight without changing the original
-database/sidecars, post-replacement rollback to byte-identical original
-DB/WAL/SHM files, automatic restore after an injected post-commit integrity
-failure, and automatic restore after a simulated Core health failure. The health-failure
+The shell test builds a real migrated SQLite database through migrations
+`0001`–`0114` and `0123`–`0128` (including the 0124/0127 Skill Registry and
+0128 DB/planning integrity changes without new tables), seeds preserved and
+transactional rows (including immutable-delete triggers and an `AMBIGUOUS`
+model reservation; migrations also seed the canonical role definitions and
+skill policy revision), and asserts wrapper and
+direct-helper guards, symlinked database/sidecar refusal, dry-run rollback,
+backup checksums, reset cutover for every classified table, trigger
+restoration, restored integrity, corrupt-backup refusal, duplicate-checksum
+and path-traversal refusal, symlinked backup refusal, restore-temp symlink
+refusal, WAL-temp preflight without changing the original database/sidecars,
+post-replacement rollback to byte-identical original DB/WAL/SHM files,
+automatic restore after an injected post-commit integrity failure, and
+automatic restore after a simulated Core health failure. The health-failure
 case uses a fake `podman` shim, a temporary database/volume directory and
 reduced health-probe attempts; it never starts Compose, reads `/data`, or calls
 a paid provider.
+
+**Verified result (2026-12-24):** `bash scripts/reset-test-data.test.sh` →
+`reset-test-data shell assertions: PASS` in this working tree after aligning
+the classification with 0123–0128 and the seed's execution-profile schema
+version 3. The test is a deterministic regression check, not Compose/Podman
+end-to-end acceptance.
 
 The model-call release/reconcile action itself is covered by Core/Office
 regression tests; this script is not an alternative to the Decision Inbox

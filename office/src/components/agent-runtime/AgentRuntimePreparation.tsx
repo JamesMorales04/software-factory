@@ -52,7 +52,7 @@ export function AgentRuntimePreparation({
   onConfirmPrepare: () => void;
   onCancelPrepare: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const confirmRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -94,7 +94,10 @@ export function AgentRuntimePreparation({
             {facts ? (
               <span>
                 {t("agentRuntime.prepare.factsFrozenAt", {
-                  date: formatTimestamp(facts.preparedAt ?? facts.createdAt),
+                  date: formatTimestamp(
+                    facts.preparedAt ?? facts.createdAt,
+                    locale,
+                  ),
                 })}
               </span>
             ) : (
@@ -126,7 +129,7 @@ export function AgentRuntimePreparation({
                 )}
                 <span className="muted">
                   {t("agentRuntime.prepare.updatedAt", {
-                    date: formatTimestamp(state.updatedAt),
+                    date: formatTimestamp(state.updatedAt, locale),
                   })}
                 </span>
               </span>

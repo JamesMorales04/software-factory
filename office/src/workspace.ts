@@ -5,6 +5,8 @@
  * new requests. They are not an authorization boundary: Core still authorizes
  * every request, Project, Campaign and provider call from its own frozen state.
  */
+import { safeStorageGetItem, safeStorageSetItem } from "./lib/storage";
+
 export const WORKSPACE_PROJECT_KEY = "factory-office-project";
 export const WORKSPACE_PROFILE_KEY = "factory-office-profile";
 export const WORKSPACE_CHANGE_EVENT = "factory-workspace-change";
@@ -19,8 +21,8 @@ export function readWorkspaceSelection(): WorkspaceSelection {
     return { projectId: "", profileId: "" };
   }
   return {
-    projectId: window.localStorage.getItem(WORKSPACE_PROJECT_KEY) ?? "",
-    profileId: window.localStorage.getItem(WORKSPACE_PROFILE_KEY) ?? "",
+    projectId: safeStorageGetItem(WORKSPACE_PROJECT_KEY) ?? "",
+    profileId: safeStorageGetItem(WORKSPACE_PROFILE_KEY) ?? "",
   };
 }
 
@@ -36,8 +38,8 @@ export function writeWorkspaceSelection(
     return next;
   }
   if (typeof window !== "undefined") {
-    window.localStorage.setItem(WORKSPACE_PROJECT_KEY, next.projectId);
-    window.localStorage.setItem(WORKSPACE_PROFILE_KEY, next.profileId);
+    safeStorageSetItem(WORKSPACE_PROJECT_KEY, next.projectId);
+    safeStorageSetItem(WORKSPACE_PROFILE_KEY, next.profileId);
     window.dispatchEvent(
       new CustomEvent<WorkspaceSelection>(WORKSPACE_CHANGE_EVENT, {
         detail: next,

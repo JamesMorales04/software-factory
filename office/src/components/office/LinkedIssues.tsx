@@ -84,7 +84,7 @@ export function LinkedIssues({
   links?: IssueLinkProjection[] | null;
   onRetried?: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const items = links ?? [];
@@ -184,7 +184,7 @@ export function LinkedIssues({
                     <dd>
                       <code>{shortId(link.mergeSha, 12)}</code>
                       {link.mergedAt
-                        ? ` · ${formatTimestamp(link.mergedAt)}`
+                        ? ` · ${formatTimestamp(link.mergedAt, locale)}`
                         : ""}
                     </dd>
                   </div>
@@ -216,7 +216,7 @@ export function LinkedIssues({
                             count: event.attempts,
                           })}
                           {event.appliedAt
-                            ? ` · ${formatTimestamp(event.appliedAt)}`
+                            ? ` · ${formatTimestamp(event.appliedAt, locale)}`
                             : ""}
                         </span>
                         {event.errorDetail && (

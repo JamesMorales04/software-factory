@@ -125,6 +125,9 @@ pub struct ProviderSession {
     pub pending_permission: Option<(String, String)>,
     pub seen_events: BTreeMap<u64, ProviderEvent>,
     pub cleanup_receipt: Option<String>,
+    /// The terminal result reported by the provider/turn state machine. Cleanup
+    /// is tracked separately and never overwrites this outcome.
+    pub outcome: Option<TerminalStatus>,
 }
 
 impl ProviderSession {
@@ -154,6 +157,7 @@ impl ProviderSession {
             pending_permission: None,
             seen_events: BTreeMap::new(),
             cleanup_receipt: None,
+            outcome: None,
         })
     }
 
@@ -277,14 +281,14 @@ impl ProviderSession {
                     TerminalStatus::Failed => SessionState::Failed,
                     TerminalStatus::Interrupted => SessionState::Cancelled,
                 };
-                self.state = SessionState::CleanupPending;
+                self.outcome = Some(*status);
                 self.last_sequence = Some(sequence);
                 self.seen_events.insert(sequence, event.clone());
                 return Ok(());
             }
             ProviderEvent::Error { .. } => {
                 self.state = SessionState::Failed;
-                self.state = SessionState::CleanupPending;
+                self.outcome = Some(TerminalStatus::Failed);
                 self.last_sequence = Some(sequence);
                 self.seen_events.insert(sequence, event.clone());
                 return Ok(());
@@ -344,7 +348,15 @@ impl ProviderSession {
     }
 
     pub fn confirm_cleanup(&mut self, receipt: &str) -> Result<(), SessionError> {
-        if self.state != SessionState::CleanupPending {
+        if self.cleanup_receipt.is_some()
+            || !matches!(
+                self.state,
+                SessionState::Completed
+                    | SessionState::Failed
+                    | SessionState::Cancelled
+                    | SessionState::CleanupPending
+            )
+        {
             return Err(SessionError::CleanupUnconfirmed);
         }
         if receipt.trim().is_empty() {
@@ -358,7 +370,11 @@ impl ProviderSession {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.state,
-            SessionState::CleanupPending | SessionState::Cleaned
+            SessionState::Completed
+                | SessionState::Failed
+                | SessionState::Cancelled
+                | SessionState::CleanupPending
+                | SessionState::Cleaned
         )
     }
 
@@ -576,13 +592,20 @@ mod tests {
                 status: TerminalStatus::Interrupted,
             })
             .unwrap();
-        assert_eq!(session.state, SessionState::CleanupPending);
+        assert_eq!(session.state, SessionState::Cancelled);
+        assert_eq!(session.outcome, Some(TerminalStatus::Interrupted));
+        assert!(session.is_terminal());
         assert_eq!(
             session.confirm_cleanup(""),
             Err(SessionError::CleanupUnconfirmed)
         );
         session.confirm_cleanup("deleted/404").unwrap();
         assert_eq!(session.state, SessionState::Cleaned);
+        assert_eq!(session.outcome, Some(TerminalStatus::Interrupted));
+        assert_eq!(
+            session.confirm_cleanup("second cleanup"),
+            Err(SessionError::CleanupUnconfirmed)
+        );
     }
 
     #[test]
@@ -620,8 +643,54 @@ mod tests {
                 message: "provider failed".into(),
             })
             .unwrap();
-        assert_eq!(session.state, SessionState::CleanupPending);
+        assert_eq!(session.state, SessionState::Failed);
+        assert_eq!(session.outcome, Some(TerminalStatus::Failed));
+        assert_eq!(
+            session.confirm_cleanup(""),
+            Err(SessionError::CleanupUnconfirmed)
+        );
         session.confirm_cleanup("provider absent").unwrap();
         assert_eq!(session.state, SessionState::Cleaned);
+        assert_eq!(session.outcome, Some(TerminalStatus::Failed));
+    }
+
+    #[test]
+    fn completed_outcome_survives_cleanup_and_rejects_further_events() {
+        let mut session = started();
+        session
+            .apply(&ProviderEvent::TurnStarted {
+                sequence: 2,
+                turn_id: "turn-1".into(),
+            })
+            .unwrap();
+        session
+            .apply(&ProviderEvent::TurnTerminal {
+                sequence: 3,
+                turn_id: "turn-1".into(),
+                status: TerminalStatus::Completed,
+            })
+            .unwrap();
+        assert_eq!(session.state, SessionState::Completed);
+        assert_eq!(session.outcome, Some(TerminalStatus::Completed));
+        assert_eq!(
+            session.confirm_cleanup("session_delete_verified_absent"),
+            Ok(())
+        );
+        assert_eq!(session.outcome, Some(TerminalStatus::Completed));
+        assert_eq!(
+            session.cleanup_receipt.as_deref(),
+            Some("session_delete_verified_absent")
+        );
+        assert_eq!(
+            session.apply(&ProviderEvent::MessageDelta {
+                sequence: 4,
+                text: "late".into(),
+            }),
+            Err(SessionError::Terminal)
+        );
+        assert_eq!(
+            session.confirm_cleanup("second cleanup"),
+            Err(SessionError::CleanupUnconfirmed)
+        );
     }
 }

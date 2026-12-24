@@ -1,11 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  CoreApiError,
-  type ExecutionProfile,
-  type ProviderView,
-} from "../coreApi";
+import { CoreApiError, type ExecutionProfile } from "../coreApi";
 import { I18nProvider } from "../i18n";
 import { ExecutionProfiles } from "./ExecutionProfiles";
 
@@ -18,8 +14,6 @@ const mocks = vi.hoisted(() => ({
   clearExecutionProfileDefault: vi.fn(),
   getProjectExecutionProfile: vi.fn(),
   listProjects: vi.fn(),
-  listProviders: vi.fn(),
-  listProviderModels: vi.fn(),
 }));
 
 vi.mock("../coreApi", () => {
@@ -37,40 +31,17 @@ vi.mock("../coreApi", () => {
 
 const contentHash = "a".repeat(64);
 
-const supportedRoutes = [
-  { provider: "opencode-go", model: "deepseek-v4.1-flash" },
-  { provider: "codex", model: "gpt-6-luna" },
-  { provider: "opencode", model: "deepseek-v4.1-flash" },
-];
-
 const balanced: ExecutionProfile = {
   id: "profile-balanced",
   name: "Balanced",
-  description: "Default supported routes",
+  description: "Policy-only execution profile",
   category: "BALANCED",
-  schemaVersion: 2,
+  schemaVersion: 3,
   revision: 3,
   revisionId: "revision-3",
   contentHash,
   globalDefault: true,
   projectDefaults: ["project-1"],
-  roles: {
-    lead: {
-      provider: "opencode-go",
-      model: "deepseek-v4.1-flash",
-      reasoning: "medium",
-    },
-    implementer: {
-      provider: "opencode-go",
-      model: "deepseek-v4.1-flash",
-      reasoning: "medium",
-    },
-    semanticReviewer: {
-      provider: "opencode-go",
-      model: "deepseek-v4.1-flash",
-      reasoning: "medium",
-    },
-  },
   operations: {
     modelRequestTimeoutSecs: 300,
     toolCallTimeoutSecs: 600,
@@ -86,6 +57,10 @@ const balanced: ExecutionProfile = {
     action: "DIAGNOSE",
   },
   autoStart: { enabled: false, riskClasses: [] },
+  reviewPolicy: {
+    minimumMode: "INDEPENDENT",
+    requiredSpecializations: ["functional", "security"],
+  },
   executable: true,
   warnings: [],
   createdAt: "2026-10-27T10:00:00Z",
@@ -111,90 +86,9 @@ const draft: ExecutionProfile = {
   revisionId: "revision-draft",
   globalDefault: false,
   projectDefaults: [],
-  roles: {
-    ...balanced.roles,
-    semanticReviewer: {
-      provider: "codex",
-      model: "gpt-6-luna",
-      reasoning: "medium",
-    },
-  },
   executable: false,
-  warnings: [
-    "semanticReviewer route codex/gpt-6-luna is declared but codex is not configured",
-  ],
+  warnings: ["Core reports a warning for this profile"],
 };
-
-const providerBase = {
-  provider: "opencode-go",
-  kind: "opencode",
-  displayName: "OpenCode Go",
-  defaultModel: "deepseek-v4.1-flash",
-  defaultBaseUrl: "https://opencode.ai/inference/go/openai/v1",
-  authModes: ["api_key"],
-  chatgptOauth: "NOT_APPLICABLE",
-  status: "SUPPORTED_TRUSTED_LOCAL",
-  note: "test connection",
-  configured: true,
-  enabled: true,
-  isDefault: true,
-  model: "deepseek-v4.1-flash",
-  baseUrl: "https://provider.example/v1",
-  credentialFingerprint: "fingerprint",
-  revision: 2,
-  updatedAt: "2026-10-27T10:00:00Z",
-  modelDiscovery: null,
-} satisfies ProviderView;
-
-const providers: ProviderView[] = [
-  {
-    ...providerBase,
-    provider: "opencode-go",
-    displayName: "OpenCode Go",
-    modelDiscovery: {
-      provider: "opencode-go",
-      status: "AVAILABLE",
-      source: "OPENCODE_GO_CATALOG_URL",
-      catalogUrl: "https://opencode.ai/inference/go/v1/models",
-      models: ["deepseek-v4.1-flash", "reviewer-model"],
-      detail: "2 model(s) discovered",
-      discoveredAt: "2026-10-27T10:00:00Z",
-      credentialSignal: "NOT_OBSERVED",
-      lastKnown: null,
-    },
-  },
-  {
-    ...providerBase,
-    provider: "opencode",
-    displayName: "OpenCode",
-    isDefault: false,
-    modelDiscovery: null,
-  },
-  {
-    ...providerBase,
-    provider: "codex",
-    kind: "codex",
-    displayName: "Codex App Server",
-    status: "DETERMINISTIC_ONLY",
-    note: "Codex App Server route",
-    configured: false,
-    enabled: false,
-    isDefault: false,
-    model: "gpt-6-luna",
-    modelDiscovery: {
-      provider: "codex",
-      status: "UNSUPPORTED",
-      source: "UNSUPPORTED",
-      catalogUrl: null,
-      models: [],
-      detail:
-        "the Codex App Server adapter has no OpenAI-compatible model catalog",
-      discoveredAt: "2026-10-27T10:00:00Z",
-      credentialSignal: "NOT_OBSERVED",
-      lastKnown: null,
-    },
-  },
-];
 
 const project = {
   id: "project-1",
@@ -204,7 +98,7 @@ const project = {
 };
 
 function mockList(profiles: ExecutionProfile[]) {
-  mocks.listExecutionProfiles.mockResolvedValue({ profiles, supportedRoutes });
+  mocks.listExecutionProfiles.mockResolvedValue({ profiles });
 }
 
 describe("ExecutionProfiles", () => {
@@ -249,46 +143,10 @@ describe("ExecutionProfiles", () => {
       source: "GLOBAL_DEFAULT",
     });
     mocks.listProjects.mockReset().mockResolvedValue([project]);
-    mocks.listProviders.mockReset().mockResolvedValue({ providers });
-    mocks.listProviderModels
-      .mockReset()
-      .mockImplementation((provider: string) => {
-        const match = providers.find((entry) => entry.provider === provider);
-        if (match?.modelDiscovery) {
-          return Promise.resolve({
-            ...match.modelDiscovery,
-            adapter: match.kind,
-            credential: {
-              presence: "CONFIGURED",
-              validation: "NOT_OBSERVED",
-              detail: "test fixture",
-            },
-            inference: { status: "NOT_TESTED", detail: "test fixture" },
-          });
-        }
-        return Promise.resolve({
-          provider,
-          status: "UNREACHABLE",
-          source: "OPENAI_MODELS_ENDPOINT",
-          catalogUrl: null,
-          models: [],
-          detail: "provider model endpoint is unavailable",
-          discoveredAt: "2026-10-27T10:00:00Z",
-          credentialSignal: "NOT_OBSERVED",
-          lastKnown: null,
-          adapter: "opencode",
-          credential: {
-            presence: "CONFIGURED",
-            validation: "NOT_OBSERVED",
-            detail: "test fixture",
-          },
-          inference: { status: "NOT_TESTED", detail: "test fixture" },
-        });
-      });
     mockList([balanced, conservative]);
   });
 
-  it("shows exact revision, content hash, executability and defaults", async () => {
+  it("shows exact revision, content hash, executability, review policy and defaults", async () => {
     render(<ExecutionProfiles />);
     await screen.findByRole("heading", {
       name: "Execution profiles (2)",
@@ -299,8 +157,12 @@ describe("ExecutionProfiles", () => {
     expect(screen.getByText("GLOBAL DEFAULT")).toBeDefined();
     expect(screen.getByText("PROJECT /repo")).toBeDefined();
     expect(
-      screen.getAllByText("opencode-go/deepseek-v4.1-flash").length,
-    ).toBeGreaterThanOrEqual(3);
+      screen.getAllByText(
+        "Independent · 2 specialization(s): functional, security",
+      ).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Lead")).toBeNull();
+    expect(screen.queryByText(["Semantic", "Reviewer"].join(" "))).toBeNull();
     expect(screen.queryByText("Campaign budgets")).toBeNull();
     await userEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
     await waitFor(() =>
@@ -308,7 +170,7 @@ describe("ExecutionProfiles", () => {
     );
   });
 
-  it("creates a profile with V2 routes and no productivity caps", async () => {
+  it("creates a policy-only profile with reviewPolicy and no route fields", async () => {
     mockList([]);
     render(<ExecutionProfiles />);
     await screen.findByRole("heading", {
@@ -319,13 +181,16 @@ describe("ExecutionProfiles", () => {
     await userEvent.clear(name);
     await userEvent.type(name, "Budget tight");
     await userEvent.selectOptions(screen.getByLabelText("Category"), "BUDGET");
+    await userEvent.selectOptions(
+      screen.getByLabelText("Minimum reviewer mode"),
+      "INDEPENDENT",
+    );
+    await userEvent.click(screen.getByLabelText("Security"));
     expect(screen.queryByLabelText(/Max attempts/)).toBeNull();
     expect(screen.queryByLabelText(/Max sessions/)).toBeNull();
     expect(screen.queryByLabelText(/Max turns/)).toBeNull();
-    expect(screen.queryByLabelText(/Campaign max input tokens/)).toBeNull();
-    expect(screen.queryByLabelText(/Campaign max output tokens/)).toBeNull();
-    expect(screen.queryByLabelText(/Campaign max cost/)).toBeNull();
     expect(screen.queryByLabelText(/Campaign deadline/)).toBeNull();
+    expect(screen.queryByText("Role matrix")).toBeNull();
     await userEvent.click(
       screen.getByRole("button", { name: "Create profile" }),
     );
@@ -333,22 +198,12 @@ describe("ExecutionProfiles", () => {
       expect(mocks.createExecutionProfile).toHaveBeenCalledWith(
         expect.objectContaining({
           name: "Budget tight",
-          description: "Default supported routes",
+          description: "Policy-only execution profile",
           category: "BUDGET",
           auto_start: { enabled: false, risk_classes: [] },
-          roles: {
-            lead: expect.objectContaining({
-              provider: "opencode-go",
-              model: "deepseek-v4.1-flash",
-              reasoning: "medium",
-            }),
-            implementer: expect.objectContaining({
-              provider: "opencode-go",
-            }),
-            semanticReviewer: expect.objectContaining({
-              provider: "opencode-go",
-              model: "deepseek-v4.1-flash",
-            }),
+          review_policy: {
+            minimumMode: "INDEPENDENT",
+            requiredSpecializations: ["security"],
           },
           operations: expect.objectContaining({
             modelRequestTimeoutSecs: 300,
@@ -365,10 +220,10 @@ describe("ExecutionProfiles", () => {
       ),
     );
     const payload = mocks.createExecutionProfile.mock.calls[0]?.[0];
-    expect(payload?.budgets).toBeUndefined();
-    expect(payload?.roles.lead).not.toHaveProperty("maxInputTokens");
-    expect(payload?.roles.lead).not.toHaveProperty("maxCostMicros");
-    expect(payload?.expected_revision).toBeUndefined();
+    expect(payload).not.toHaveProperty("roles");
+    expect(payload).not.toHaveProperty("legacyV1");
+    expect(payload).not.toHaveProperty("budgets");
+    expect(payload).not.toHaveProperty("expected_revision");
     await screen.findByText(/Saved Budget tight revision 1/);
   });
 
@@ -422,9 +277,12 @@ describe("ExecutionProfiles", () => {
       ),
     );
     expect(
-      (screen.getByLabelText("Semantic Reviewer model") as HTMLSelectElement)
+      (screen.getByLabelText("Minimum reviewer mode") as HTMLSelectElement)
         .value,
-    ).toBe("deepseek-v4.1-flash");
+    ).toBe("INDEPENDENT");
+    expect(
+      (screen.getByLabelText("Security") as HTMLInputElement).checked,
+    ).toBe(true);
   });
 
   it("sets global and project defaults with explicit scope", async () => {
@@ -454,36 +312,20 @@ describe("ExecutionProfiles", () => {
     expect(mocks.clearExecutionProfileDefault).not.toHaveBeenCalled();
   });
 
-  it("edits each role provider and selects a discovered model", async () => {
+  it("edits review policy and technical operation bounds", async () => {
     render(<ExecutionProfiles />);
     await screen.findByRole("heading", {
       name: "Execution profiles (2)",
     });
     await userEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
-    await waitFor(() =>
-      expect(mocks.listProviderModels).toHaveBeenCalledWith("opencode-go"),
+    await userEvent.selectOptions(
+      screen.getByLabelText("Minimum reviewer mode"),
+      "COMBINED",
     );
-    const providerSelect = screen.getByLabelText(
-      "Semantic Reviewer provider",
-    ) as HTMLSelectElement;
-    expect(providerSelect.value).toBe("opencode-go");
-    expect(
-      Array.from(providerSelect.options).map((option) => option.value),
-    ).toEqual(expect.arrayContaining(["opencode-go", "opencode", "codex"]));
-
-    await userEvent.type(
-      screen.getByLabelText("Search Semantic Reviewer models"),
-      "reviewer",
-    );
-    const modelSelect = screen.getByLabelText(
-      "Semantic Reviewer model",
-    ) as HTMLSelectElement;
-    expect(
-      Array.from(modelSelect.options).map((option) => option.value),
-    ).toContain("reviewer-model");
-    await userEvent.selectOptions(modelSelect, "reviewer-model");
-    expect(modelSelect.value).toBe("reviewer-model");
-
+    await userEvent.click(screen.getByLabelText("Architecture"));
+    const maxGenerationTokens = screen.getByLabelText("Max generation tokens");
+    await userEvent.clear(maxGenerationTokens);
+    await userEvent.type(maxGenerationTokens, "16384");
     await userEvent.click(
       screen.getByRole("button", { name: "Save revision" }),
     );
@@ -491,70 +333,37 @@ describe("ExecutionProfiles", () => {
       expect(mocks.updateExecutionProfile).toHaveBeenCalledWith(
         "profile-balanced",
         expect.objectContaining({
-          roles: expect.objectContaining({
-            semanticReviewer: expect.objectContaining({
-              provider: "opencode-go",
-              model: "reviewer-model",
-            }),
+          review_policy: {
+            minimumMode: "COMBINED",
+            requiredSpecializations: ["functional", "architecture", "security"],
+          },
+          operations: expect.objectContaining({
+            maxGenerationTokens: 16384,
           }),
         }),
       ),
     );
   });
 
-  it("shows an unavailable model catalog without inventing model IDs", async () => {
-    mockList([draft]);
+  it("shows an honest state when Core does not report reviewPolicy or executability", async () => {
+    const unreported: ExecutionProfile = {
+      ...balanced,
+      id: "profile-unreported",
+      reviewPolicy: null,
+      executable: undefined,
+      warnings: undefined,
+    };
+    mockList([unreported]);
     render(<ExecutionProfiles />);
     await screen.findByRole("heading", {
       name: "Execution profiles (1)",
     });
+    expect(screen.getByText("review policy not reported")).toBeDefined();
+    expect(screen.getAllByText("state not reported").length).toBeGreaterThan(0);
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await waitFor(() =>
-      expect(mocks.listProviderModels).toHaveBeenCalledWith("codex"),
-    );
     expect(
-      screen.getByText(
-        /Discovery unavailable: the Codex App Server adapter has no OpenAI-compatible model catalog/,
-      ),
+      screen.getByText(/Core did not report reviewPolicy for this revision/),
     ).toBeDefined();
-    const modelSelect = screen.getByLabelText(
-      "Semantic Reviewer model",
-    ) as HTMLSelectElement;
-    expect(
-      Array.from(modelSelect.options).map((option) => option.value),
-    ).not.toContain("invented-model");
-  });
-
-  it("offers a clearly labelled unverified manual model ID", async () => {
-    render(<ExecutionProfiles />);
-    await screen.findByRole("heading", {
-      name: "Execution profiles (2)",
-    });
-    await userEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
-    await userEvent.click(
-      screen.getByLabelText("Advanced: manual Lead model ID (unverified)"),
-    );
-    const manual = screen.getByLabelText("Lead manual model ID (unverified)");
-    await userEvent.clear(manual);
-    await userEvent.type(manual, "manual-model");
-    expect(
-      screen.getByText(
-        /Core keeps a profile non-executable until the provider advertises this exact model/,
-      ),
-    ).toBeDefined();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save revision" }),
-    );
-    await waitFor(() =>
-      expect(mocks.updateExecutionProfile).toHaveBeenCalledWith(
-        "profile-balanced",
-        expect.objectContaining({
-          roles: expect.objectContaining({
-            lead: expect.objectContaining({ model: "manual-model" }),
-          }),
-        }),
-      ),
-    );
   });
 
   it("renders a non-executable draft warning and blocks default selection", async () => {
@@ -565,11 +374,8 @@ describe("ExecutionProfiles", () => {
     });
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(
-      screen.getAllByText(/non-executable draft/).length,
+      screen.getAllByText(/Core reports a warning/).length,
     ).toBeGreaterThanOrEqual(1);
-    expect(
-      screen.getByText(/semanticReviewer route codex\/gpt-6-luna/),
-    ).toBeDefined();
     const globalDefault = screen.getByRole("button", {
       name: "Set global default",
     }) as HTMLButtonElement;
@@ -592,10 +398,54 @@ describe("ExecutionProfiles", () => {
     });
     await userEvent.click(screen.getByRole("button", { name: "Nuevo perfil" }));
     expect(screen.getByText("Progreso y autonomía")).toBeDefined();
+    expect(screen.getByText("Política de revisión")).toBeDefined();
     expect(screen.getByLabelText("Nombre")).toBeDefined();
     expect(screen.queryByLabelText(/Máximo de intentos/)).toBeNull();
     expect(screen.queryByLabelText(/Máximo de turnos/)).toBeNull();
-    expect(screen.queryByLabelText(/Tiempo máximo de solicitud/)).toBeNull();
     expect(screen.queryByLabelText(/fecha límite de la Campaña/)).toBeNull();
+  });
+
+  it("localizes new profile defaults instead of hardcoding English", async () => {
+    mockList([]);
+    render(
+      <I18nProvider initialLocale="es">
+        <ExecutionProfiles />
+      </I18nProvider>,
+    );
+    await screen.findByRole("heading", {
+      name: "Perfiles de ejecución (0)",
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Nuevo perfil" }));
+    expect((screen.getByLabelText("Nombre") as HTMLInputElement).value).toBe(
+      "Equilibrado",
+    );
+    expect(
+      (screen.getByLabelText("Descripción") as HTMLTextAreaElement).value,
+    ).toBe("Perfil de ejecución solo-política");
+  });
+
+  it("requires a positive R0 autonomy budget before saving", async () => {
+    render(<ExecutionProfiles />);
+    await screen.findByRole("heading", {
+      name: "Execution profiles (2)",
+    });
+    await userEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+    await userEvent.click(screen.getByText("Progress and autonomy"));
+    await userEvent.click(
+      screen.getByLabelText("Enable autonomous diagnosis and bounded repair"),
+    );
+    const r0Points = screen.getByLabelText("R0 repair point budget");
+    await userEvent.clear(r0Points);
+    await userEvent.type(r0Points, "0");
+    const save = screen.getByRole("button", { name: "Save revision" });
+    const form = save.closest("form");
+    if (!form) throw new Error("missing profile form");
+    fireEvent.submit(form);
+    expect(
+      await screen.findByText(
+        /Autonomous repair requires a positive R0 budget/,
+      ),
+    ).toBeDefined();
+    expect(mocks.updateExecutionProfile).not.toHaveBeenCalled();
   });
 });

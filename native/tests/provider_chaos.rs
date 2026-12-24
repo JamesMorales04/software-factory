@@ -539,7 +539,8 @@ fn provider_session_reconnect_and_cleanup_are_exactly_once() {
             status: TerminalStatus::Completed,
         })
         .unwrap();
-    assert_eq!(session.state, SessionState::CleanupPending);
+    assert_eq!(session.state, SessionState::Completed);
+    assert_eq!(session.outcome, Some(TerminalStatus::Completed));
     // A replayed terminal event cannot drive a second cleanup effect.
     assert_eq!(
         session.apply(&ProviderEvent::TurnTerminal {

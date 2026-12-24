@@ -18,12 +18,24 @@ use sqlx::row::Row;
 use sqlx_sqlite::SqliteConnection;
 use uuid::Uuid;
 
+use super::agent_roles::{
+    insert_audit, insert_role_revision, insert_supervisor_policy_revision,
+    load_current_role_routes, load_policy_head, load_reviewer_route_overrides,
+    load_role_definition, load_role_head, load_supervisor_policy, update_policy_head,
+};
+use super::execution_profiles::{
+    EXECUTION_PROFILE_SCHEMA_VERSION, decode_profile_content, ensure_project,
+    insert_audit as insert_profile_audit,
+};
 use super::{Error, ProviderConnectionMetadata, ProviderSettingsRecord, sha256_hex};
+use crate::agent_roles::{
+    AgentFallbackPolicy, AgentRoleRoute, AgentThinking, ReviewerSpecialization, SEEDED_ROLES,
+};
 use crate::portable_config::{
-    ConfigSummary, GitHubIntegration, PortableAgentRole, PortableAgentRoleRoute,
-    PortableCatalogEntry, PortableCatalogSource, PortableCharter, PortableConfig,
-    PortableExecutionProfile, PortableMcpServer, PortableProject, PortableProvider, ProjectSource,
-    ToolsSection,
+    AgentRouteConfig, AgentRoutesConfig, AgentsConfig, ConfigSummary,
+    ExecutionProfileDefaultsConfig, GitHubIntegration, PortableCatalogEntry, PortableCatalogSource,
+    PortableCharter, PortableConfig, PortableMcpServer, PortableProject, PortableProvider,
+    ProjectSource, ReviewerRouteConfig, ToolsSection,
 };
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -39,61 +51,96 @@ impl super::Database {
     /// Export durable configuration only. Work state and audit tables are not
     /// read or included.
     pub async fn export_portable_config(&self) -> Result<PortableConfig, Error> {
-        let mut runtime = self.runtime_config().await?;
+        let runtime = self.runtime_config().await?;
         let access = self.access_config().await?;
 
-        let execution_profiles = self.execution_profiles().await?;
-        let mut profiles = Vec::with_capacity(execution_profiles.len());
-        for profile in &execution_profiles {
-            let content = profile.content.v2().ok_or(Error::Conflict(
-                "legacy V1 execution profiles cannot be exported; create a current profile",
-            ))?;
-            profiles.push(PortableExecutionProfile {
-                id: profile.id.clone(),
-                name: content.name.clone(),
-                description: content.description.clone(),
-                category: content.category,
-                roles: content.roles.clone(),
-                operations: content.operations,
-                progress: content.progress,
-                auto_start: content.auto_start.clone(),
-            });
+        let records = self.execution_profiles().await?;
+        let mut defaults = ExecutionProfileDefaultsConfig::default();
+        let mut matched_defaults = 0usize;
+        let mut execution_profiles = Vec::with_capacity(records.len());
+        for record in &records {
+            if record.global_default {
+                defaults.global = Some(record.content.name.clone());
+                matched_defaults += 1;
+            }
+            for project_id in &record.project_defaults {
+                defaults
+                    .projects
+                    .insert(project_id.clone(), record.content.name.clone());
+                matched_defaults += 1;
+            }
+            execution_profiles.push(record.content.clone());
         }
-        if let Some((global_default,)) = sqlx::query_as::query_as::<_, (String,)>(
-            "SELECT profile_id FROM execution_profile_defaults WHERE scope='global'",
-        )
-        .fetch_optional(&self.pool)
-        .await?
-        {
-            runtime.default_execution_profile = global_default;
+        let (stored_defaults,): (i64,) =
+            sqlx::query_as::query_as("SELECT COUNT(*) FROM execution_profile_defaults")
+                .fetch_one(&self.pool)
+                .await?;
+        if usize::try_from(stored_defaults).unwrap_or(usize::MAX) != matched_defaults {
+            return Err(Error::Conflict(
+                "execution profile default references an archived or missing profile",
+            ));
         }
+        execution_profiles.sort_by(|left, right| {
+            left.name.cmp(&right.name).then_with(|| {
+                left.compute_content_hash()
+                    .cmp(&right.compute_content_hash())
+            })
+        });
 
         let mut providers = Vec::new();
         for record in self.provider_settings_all().await? {
             providers.push(provider_export(&record)?);
         }
 
-        let mut agent_roles = Vec::new();
-        for view in self.agent_role_views().await? {
-            let route = &view.configured_route;
-            agent_roles.push(PortableAgentRole {
-                role: view.role.clone(),
-                route: PortableAgentRoleRoute {
-                    enabled: route.enabled,
-                    provider: route.provider.clone(),
-                    model: route.model.clone(),
-                    base_url: route.base_url.clone(),
-                    thinking: route.thinking,
-                    max_input_tokens: route.max_input_tokens,
-                    max_output_tokens: route.max_output_tokens,
-                    timeout_seconds: route.timeout_seconds,
-                    max_retries: route.max_retries,
-                    max_concurrency: route.max_concurrency,
-                    fallback_policy: route.fallback_policy,
-                    fallback: route.fallback.clone(),
-                },
-            });
+        let views = self.agent_role_views().await?;
+        let overrides = self.agent_reviewer_route_overrides().await?;
+        let mut routes = empty_routes();
+        for view in views {
+            let provider = view.configured_route.provider.clone();
+            let model = view.configured_route.model.clone();
+            let thinking = view.configured_route.thinking;
+            if provider.is_empty() || model.is_empty() {
+                continue;
+            }
+            let route = AgentRouteConfig {
+                provider,
+                model,
+                thinking,
+            };
+            match view.role.as_str() {
+                "lead" => routes.lead = Some(route),
+                "triage" => routes.triage = Some(route),
+                "planner" => routes.planner = Some(route),
+                "spec_manager" => routes.spec_manager = Some(route),
+                "explorer" => routes.explorer = Some(route),
+                "librarian" => routes.librarian = Some(route),
+                "implementer" => routes.implementer = Some(route),
+                "repairer" => routes.repairer = Some(route),
+                "operation_manager" => routes.operation_manager = Some(route),
+                "reviewer" => {
+                    routes.reviewer = Some(ReviewerRouteConfig {
+                        provider: route.provider,
+                        model: route.model,
+                        thinking: route.thinking,
+                        specialization_overrides: overrides
+                            .iter()
+                            .map(|(specialization, route)| {
+                                (
+                                    *specialization,
+                                    AgentRouteConfig {
+                                        provider: route.provider.clone(),
+                                        model: route.model.clone(),
+                                        thinking: route.thinking,
+                                    },
+                                )
+                            })
+                            .collect(),
+                    });
+                }
+                _ => {}
+            }
         }
+        let supervisor_policy = Some(self.agent_supervisor_policy_view().await?.effective_policy);
 
         let mut projects = Vec::new();
         for project in self.projects().await? {
@@ -233,8 +280,10 @@ impl super::Database {
             runtime,
             access: access.clone(),
             providers,
-            execution_profiles: profiles,
-            agent_roles,
+            agents: AgentsConfig { routes },
+            supervisor_policy,
+            execution_profiles,
+            execution_profile_defaults: defaults,
             projects,
             tools: ToolsSection {
                 acquisition_policy: policy_view.policy.clone(),
@@ -314,14 +363,9 @@ impl super::Database {
 
         replace_runtime_and_access(connection, config, &now).await?;
         replace_providers(connection, &config.providers, actor, &now).await?;
-        replace_execution_profiles(
-            connection,
-            &config.execution_profiles,
-            &config.runtime.default_execution_profile,
-            actor,
-            &now,
-        )
-        .await?;
+        let cache = self.provider_model_cache();
+        import_agent_configuration(connection, config, &cache, actor, &now).await?;
+        import_execution_profiles(connection, config, actor, &now).await?;
         replace_projects(
             connection,
             &config.projects,
@@ -331,7 +375,6 @@ impl super::Database {
         )
         .await?;
         replace_tools(connection, &config.tools, actor, &now).await?;
-        replace_agent_roles(connection, &config.agent_roles, actor, &now).await?;
         replace_integrations(connection, &config.integrations.github, &now).await?;
 
         let summary = config.summary(true);
@@ -626,8 +669,8 @@ async fn replace_runtime_and_access(
     if updated == 0 {
         sqlx::query::query(
             "INSERT INTO factory_settings
-             (id,semantic_review_enabled,updated_at,runtime_config_json,access_config_json)
-             VALUES (1,1,?1,?2,?3)",
+             (id,updated_at,runtime_config_json,access_config_json)
+             VALUES (1,?1,?2,?3)",
         )
         .bind(now)
         .bind(&runtime_json)
@@ -688,6 +731,28 @@ async fn replace_providers(
         .bind(now)
         .execute(&mut *connection)
         .await?;
+        let declared_context = provider
+            .max_input_tokens
+            .saturating_add(provider.max_output_tokens)
+            .max(1);
+        let declared_output = provider.max_output_tokens.max(1);
+        if !provider.default_model.trim().is_empty() {
+            sqlx::query::query(
+                "INSERT OR IGNORE INTO agent_model_capabilities
+                 (provider,model,declared_supports_structured_output,declared_supports_tool_calls,
+                  declared_max_context_tokens,declared_max_output_tokens,declaration_source,
+                  verified_supports_structured_output,verified_supports_tool_calls,
+                  verified_at,verification_source,evidence_ref,verification_applied_at,updated_at)
+                 VALUES (?1,?2,1,1,?3,?4,'PROVIDER_SETTINGS',0,0,'','','','',?5)",
+            )
+            .bind(&provider.id)
+            .bind(&provider.default_model)
+            .bind(i64::try_from(declared_context).unwrap_or(i64::MAX))
+            .bind(i64::try_from(declared_output).unwrap_or(i64::MAX))
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+        }
         // Configuration import is not an Owner provider edit; record a bounded
         // non-secret audit row through the existing provider audit projection.
         sqlx::query::query(
@@ -706,93 +771,6 @@ async fn replace_providers(
         .execute(&mut *connection)
         .await?;
     }
-    Ok(())
-}
-
-async fn replace_execution_profiles(
-    connection: &mut SqliteConnection,
-    profiles: &[PortableExecutionProfile],
-    default_profile: &str,
-    actor: &str,
-    now: &str,
-) -> Result<(), Error> {
-    sqlx::query::query("DELETE FROM execution_profile_defaults")
-        .execute(&mut *connection)
-        .await?;
-    // Profiles are configuration; replacing them temporarily drops only the
-    // delete/update immutability triggers inside this transactional import and
-    // restores them before commit. Historical revision triggers that protect
-    // evidence rows are otherwise unchanged.
-    sqlx::query::query("DROP TRIGGER IF EXISTS execution_profile_revisions_immutable_update")
-        .execute(&mut *connection)
-        .await?;
-    sqlx::query::query("DROP TRIGGER IF EXISTS execution_profile_revisions_immutable_delete")
-        .execute(&mut *connection)
-        .await?;
-    sqlx::query::query("DELETE FROM execution_profile_revisions")
-        .execute(&mut *connection)
-        .await?;
-    sqlx::query::query("DELETE FROM execution_profiles")
-        .execute(&mut *connection)
-        .await?;
-    for profile in profiles {
-        let content = profile.content();
-        let content_hash = content
-            .validate_and_hash()
-            .map_err(|error| Error::Validation(error.to_string()))?;
-        let content_json = serde_json::to_string(&content)
-            .map_err(|_| Error::Invalid("execution profile encoding"))?;
-        let revision_id = Uuid::new_v4().to_string();
-        sqlx::query::query(
-            "INSERT INTO execution_profiles
-             (id,current_revision,content_hash,created_at,updated_at)
-             VALUES (?1,1,?2,?3,?3)",
-        )
-        .bind(&profile.id)
-        .bind(&content_hash)
-        .bind(now)
-        .execute(&mut *connection)
-        .await?;
-        sqlx::query::query(
-            "INSERT INTO execution_profile_revisions
-             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
-             VALUES (?1,?2,1,?3,?4,?5,?6,2)",
-        )
-        .bind(&revision_id)
-        .bind(&profile.id)
-        .bind(&content_json)
-        .bind(&content_hash)
-        .bind(actor)
-        .bind(now)
-        .execute(&mut *connection)
-        .await?;
-    }
-    if !default_profile.is_empty() {
-        sqlx::query::query(
-            "INSERT INTO execution_profile_defaults
-             (scope,project_id,profile_id,actor,updated_at)
-             VALUES ('global',NULL,?1,?2,?3)",
-        )
-        .bind(default_profile)
-        .bind(actor)
-        .bind(now)
-        .execute(&mut *connection)
-        .await?;
-    }
-    sqlx::query::query(
-        "CREATE TRIGGER execution_profile_revisions_immutable_update
-         BEFORE UPDATE ON execution_profile_revisions
-         BEGIN SELECT RAISE(ABORT, 'ExecutionProfileRevision is immutable'); END",
-    )
-    .execute(&mut *connection)
-    .await?;
-    sqlx::query::query(
-        "CREATE TRIGGER execution_profile_revisions_immutable_delete
-         BEFORE DELETE ON execution_profile_revisions
-         BEGIN SELECT RAISE(ABORT, 'ExecutionProfileRevision is immutable'); END",
-    )
-    .execute(&mut *connection)
-    .await?;
     Ok(())
 }
 
@@ -1157,101 +1135,482 @@ async fn restore_tool_policy(
     Ok(())
 }
 
-async fn replace_agent_roles(
+async fn import_agent_configuration(
     connection: &mut SqliteConnection,
-    roles: &[PortableAgentRole],
+    config: &PortableConfig,
+    cache: &crate::provider_catalog::ProviderModelCache,
     actor: &str,
     now: &str,
 ) -> Result<(), Error> {
-    for role in roles {
-        let definition: Option<(String,)> = sqlx::query_as::query_as(
-            "SELECT default_tool_pack FROM agent_role_definitions WHERE role=?1",
-        )
-        .bind(&role.role)
-        .fetch_optional(&mut *connection)
-        .await?;
-        let Some((tool_pack,)) = definition else {
-            return Err(Error::Validation(format!(
-                "agent role route references unknown role {}",
-                role.role
-            )));
+    // Validate every reviewer override against the provider and reviewer
+    // route facts imported in this transaction. An imported model whose
+    // capabilities are only declared (not yet probe-verified) is persisted so
+    // configuration restore is complete; runtime routing stays fail-closed
+    // until the Core capability registry verifies it.
+    if let Some(reviewer) = &config.agents.routes.reviewer {
+        for route in reviewer.specialization_overrides.values() {
+            if let Err(error) = super::agent_roles::validate_reviewer_route_override_in_tx(
+                &mut *connection,
+                cache,
+                &route.provider,
+                &route.model,
+                route.thinking,
+            )
+            .await
+                && !matches!(
+                    error,
+                    Error::AgentRole(crate::agent_roles::AgentRoleError::CapabilityUnverified(_))
+                )
+            {
+                return Err(error);
+            }
+        }
+    }
+
+    let current_routes = load_current_role_routes(&mut *connection).await?;
+    for role in SEEDED_ROLES {
+        let route_config = if role == "reviewer" {
+            config
+                .agents
+                .routes
+                .reviewer
+                .as_ref()
+                .map(|reviewer| AgentRouteConfig {
+                    provider: reviewer.provider.clone(),
+                    model: reviewer.model.clone(),
+                    thinking: reviewer.thinking,
+                })
+        } else {
+            config.agents.routes.route(role).cloned()
         };
-        let head: Option<(i64, i64)> = sqlx::query_as::query_as(
-            "SELECT current_revision,default_revision FROM agent_role_route_heads WHERE role=?1",
-        )
-        .bind(&role.role)
-        .fetch_optional(&mut *connection)
-        .await?;
-        let (next, default_revision) = match head {
-            Some((current, default)) => (current.max(default) + 1, default),
-            None => (1, 1),
+        let Some(route_config) = route_config else {
+            continue;
         };
-        let route = &role.route;
-        let (fallback_provider, fallback_model, fallback_thinking) =
-            match (route.fallback_policy, route.fallback.as_ref()) {
-                (crate::agent_roles::AgentFallbackPolicy::DeclaredRoute, Some(fallback)) => (
-                    fallback.provider.clone(),
-                    fallback.model.clone(),
-                    fallback.thinking.as_str(),
-                ),
-                _ => (String::new(), String::new(), "DEFAULT"),
-            };
+        let definition = load_role_definition(&mut *connection, role).await?;
+        let current = current_routes.get(role);
+        let mut route = current
+            .map(|current| current.route.clone())
+            .unwrap_or_else(|| default_route(&definition));
+        route.enabled = true;
+        route.provider = route_config.provider.clone();
+        route.model = route_config.model.clone();
+        route.thinking = route_config.thinking;
+        route.tool_pack = definition.default_tool_pack;
+        route.fallback_policy = AgentFallbackPolicy::FailClosed;
+        route.fallback = None;
+        route.validate_shape(&definition)?;
+        if current.is_some_and(|current| current.route == route) {
+            continue;
+        }
+        let head = load_role_head(&mut *connection, role).await?;
+        let next = head.next_revision()?;
+        insert_role_revision(
+            &mut *connection,
+            role,
+            next,
+            crate::agent_roles::AgentConfigSource::Explicit,
+            &route,
+            actor,
+            now,
+        )
+        .await?;
         sqlx::query::query(
-            "INSERT INTO agent_role_route_revisions
-             (role,revision,source,schema_version,enabled,provider,model,base_url,thinking,
-              max_input_tokens,max_output_tokens,timeout_seconds,max_retries,tool_pack,
-              max_concurrency,fallback_policy,fallback_provider,fallback_model,
-              fallback_thinking,actor,created_at)
-             VALUES (?1,?2,'EXPLICIT',1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            "UPDATE agent_role_route_heads
+                 SET current_revision=?1, source='EXPLICIT', updated_at=?2
+                 WHERE role=?3",
         )
-        .bind(&role.role)
-        .bind(next)
-        .bind(i64::from(u8::from(route.enabled)))
-        .bind(&route.provider)
-        .bind(&route.model)
-        .bind(&route.base_url)
-        .bind(route.thinking.as_str())
-        .bind(i64::from(route.max_input_tokens))
-        .bind(i64::from(route.max_output_tokens))
-        .bind(i64::from(route.timeout_seconds))
-        .bind(i64::from(route.max_retries))
-        .bind(&tool_pack)
-        .bind(i64::from(route.max_concurrency))
-        .bind(route.fallback_policy.as_str())
-        .bind(fallback_provider)
-        .bind(fallback_model)
-        .bind(fallback_thinking)
+        .bind(i64::from(next))
+        .bind(now)
+        .bind(role)
+        .execute(&mut *connection)
+        .await?;
+        insert_audit(
+            &mut *connection,
+            Some(role),
+            None,
+            "role_route_imported",
+            actor,
+            &format!(
+                "revision={next} source=EXPLICIT provider={}/{}",
+                route.provider, route.model
+            ),
+            now,
+        )
+        .await?;
+    }
+
+    if let Some(reviewer) = &config.agents.routes.reviewer {
+        let existing = load_reviewer_route_overrides(&mut *connection).await?;
+        for specialization in ReviewerSpecialization::ALL {
+            let desired = reviewer.specialization_overrides.get(&specialization);
+            let previous = existing.get(&specialization);
+            match (desired, previous) {
+                (Some(desired), _) => {
+                    if previous.is_some_and(|previous| {
+                        previous.provider == desired.provider
+                            && previous.model == desired.model
+                            && previous.thinking == desired.thinking
+                    }) {
+                        continue;
+                    }
+                    let next = previous
+                        .map(|previous| previous.revision)
+                        .unwrap_or(0)
+                        .checked_add(1)
+                        .ok_or(Error::Conflict("reviewer route override revision overflow"))?;
+                    sqlx::query::query(
+                            "INSERT INTO agent_reviewer_route_override_revisions
+                             (specialization,revision,source,provider,model,thinking,actor,created_at)
+                             VALUES (?1,?2,'EXPLICIT',?3,?4,?5,?6,?7)",
+                        )
+                        .bind(specialization.as_str())
+                        .bind(i64::from(next))
+                        .bind(&desired.provider)
+                        .bind(&desired.model)
+                        .bind(desired.thinking.as_str())
+                        .bind(actor)
+                        .bind(now)
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query::query(
+                        "INSERT INTO agent_reviewer_route_override_heads
+                             (specialization,current_revision,source,updated_at)
+                             VALUES (?1,?2,'EXPLICIT',?3)
+                             ON CONFLICT(specialization) DO UPDATE SET
+                               current_revision=excluded.current_revision,
+                               source=excluded.source,
+                               updated_at=excluded.updated_at",
+                    )
+                    .bind(specialization.as_str())
+                    .bind(i64::from(next))
+                    .bind(now)
+                    .execute(&mut *connection)
+                    .await?;
+                    insert_audit(
+                        &mut *connection,
+                        Some("reviewer"),
+                        None,
+                        "reviewer_override_imported",
+                        actor,
+                        &format!(
+                            "specialization={} revision={next} provider={}/{} thinking={}",
+                            specialization.as_str(),
+                            desired.provider,
+                            desired.model,
+                            desired.thinking.as_str()
+                        ),
+                        now,
+                    )
+                    .await?;
+                }
+                (None, Some(previous)) => {
+                    sqlx::query::query(
+                        "DELETE FROM agent_reviewer_route_override_heads
+                             WHERE specialization=?1",
+                    )
+                    .bind(specialization.as_str())
+                    .execute(&mut *connection)
+                    .await?;
+                    insert_audit(
+                        &mut *connection,
+                        Some("reviewer"),
+                        None,
+                        "reviewer_override_cleared",
+                        actor,
+                        &format!(
+                            "specialization={} previous_revision={}",
+                            specialization.as_str(),
+                            previous.revision
+                        ),
+                        now,
+                    )
+                    .await?;
+                }
+                (None, None) => {}
+            }
+        }
+    }
+
+    if let Some(policy) = &config.supervisor_policy {
+        let (effective, _) = load_supervisor_policy(&mut *connection).await?;
+        if &effective != policy {
+            let head = load_policy_head(&mut *connection, "supervisor").await?;
+            let next = head.next_revision()?;
+            insert_supervisor_policy_revision(
+                &mut *connection,
+                next,
+                crate::agent_roles::AgentConfigSource::Explicit,
+                policy,
+                actor,
+                now,
+            )
+            .await?;
+            update_policy_head(&mut *connection, "supervisor", next, false, now).await?;
+            insert_audit(
+                &mut *connection,
+                None,
+                Some("supervisor"),
+                "policy_imported",
+                actor,
+                &format!("revision={next} source=EXPLICIT"),
+                now,
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn import_execution_profiles(
+    connection: &mut SqliteConnection,
+    config: &PortableConfig,
+    actor: &str,
+    now: &str,
+) -> Result<(), Error> {
+    let rows = sqlx::query::query(
+        "SELECT p.id,p.current_revision,p.archived,r.content_json,r.content_hash,r.schema_version
+             FROM execution_profiles p
+             JOIN execution_profile_revisions r
+               ON r.profile_id=p.id AND r.revision=p.current_revision",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut existing_profiles = std::collections::BTreeMap::new();
+    for row in rows.iter() {
+        let id: String = row.try_get("id")?;
+        let revision = u32::try_from(row.try_get::<i64, _>("current_revision")?)
+            .map_err(|_| Error::Conflict("stored execution profile revision is invalid"))?;
+        let archived = row.try_get::<i64, _>("archived")? != 0;
+        let content_json: String = row.try_get("content_json")?;
+        let content_hash: String = row.try_get("content_hash")?;
+        let schema_version = u32::try_from(row.try_get::<i64, _>("schema_version")?)
+            .map_err(|_| Error::Conflict("stored execution profile schema version is invalid"))?;
+        let content = decode_profile_content(schema_version, &content_json)?;
+        if existing_profiles
+            .insert(content.name.clone(), (id, revision, content_hash, archived))
+            .is_some()
+        {
+            return Err(Error::Conflict(
+                "duplicate execution profile name in the database",
+            ));
+        }
+    }
+    let desired_names: std::collections::BTreeSet<&str> = config
+        .execution_profiles
+        .iter()
+        .map(|profile| profile.name.as_str())
+        .collect();
+    let mut profile_ids: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for profile in &config.execution_profiles {
+        let hash = profile.validate_and_hash()?;
+        let content_json =
+            serde_json::to_string(profile).map_err(|_| Error::Invalid("profile encoding"))?;
+        match existing_profiles.get(&profile.name) {
+            Some((id, revision, existing_hash, archived)) => {
+                if existing_hash == &hash {
+                    profile_ids.insert(profile.name.clone(), id.clone());
+                    if *archived {
+                        sqlx::query::query(
+                            "UPDATE execution_profiles
+                                 SET archived=0, updated_at=?1
+                                 WHERE id=?2",
+                        )
+                        .bind(now)
+                        .bind(id)
+                        .execute(&mut *connection)
+                        .await?;
+                        insert_profile_audit(
+                            &mut *connection,
+                            id,
+                            Some(*revision),
+                            "reactivated",
+                            actor,
+                            &format!("content_hash={hash}"),
+                            now,
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
+                let next = revision
+                    .checked_add(1)
+                    .ok_or(Error::Conflict("execution profile revision overflow"))?;
+                let revision_id = Uuid::new_v4().to_string();
+                sqlx::query::query(
+                        "INSERT INTO execution_profile_revisions
+                         (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                    )
+                    .bind(&revision_id)
+                    .bind(id)
+                    .bind(i64::from(next))
+                    .bind(&content_json)
+                    .bind(&hash)
+                    .bind(actor)
+                    .bind(now)
+                    .bind(i64::from(EXECUTION_PROFILE_SCHEMA_VERSION))
+                    .execute(&mut *connection)
+                    .await?;
+                sqlx::query::query(
+                    "UPDATE execution_profiles
+                         SET current_revision=?1, content_hash=?2, archived=0, updated_at=?3
+                         WHERE id=?4",
+                )
+                .bind(i64::from(next))
+                .bind(&hash)
+                .bind(now)
+                .bind(id)
+                .execute(&mut *connection)
+                .await?;
+                insert_profile_audit(
+                    &mut *connection,
+                    id,
+                    Some(next),
+                    "imported",
+                    actor,
+                    &format!("revision={next} content_hash={hash}"),
+                    now,
+                )
+                .await?;
+                profile_ids.insert(profile.name.clone(), id.clone());
+            }
+            None => {
+                let id = Uuid::new_v4().to_string();
+                let revision_id = Uuid::new_v4().to_string();
+                sqlx::query::query(
+                    "INSERT INTO execution_profiles
+                         (id,current_revision,content_hash,created_at,updated_at,archived)
+                         VALUES (?1,1,?2,?3,?3,0)",
+                )
+                .bind(&id)
+                .bind(&hash)
+                .bind(now)
+                .execute(&mut *connection)
+                .await?;
+                sqlx::query::query(
+                        "INSERT INTO execution_profile_revisions
+                         (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+                         VALUES (?1,?2,1,?3,?4,?5,?6,?7)",
+                    )
+                    .bind(&revision_id)
+                    .bind(&id)
+                    .bind(&content_json)
+                    .bind(&hash)
+                    .bind(actor)
+                    .bind(now)
+                    .bind(i64::from(EXECUTION_PROFILE_SCHEMA_VERSION))
+                    .execute(&mut *connection)
+                    .await?;
+                insert_profile_audit(
+                    &mut *connection,
+                    &id,
+                    Some(1),
+                    "imported",
+                    actor,
+                    &format!("content_hash={hash}"),
+                    now,
+                )
+                .await?;
+                profile_ids.insert(profile.name.clone(), id);
+            }
+        }
+    }
+    for (name, (id, revision, content_hash, archived)) in &existing_profiles {
+        if !archived && !desired_names.contains(name.as_str()) {
+            sqlx::query::query(
+                "UPDATE execution_profiles
+                     SET archived=1, updated_at=?1
+                     WHERE id=?2",
+            )
+            .bind(now)
+            .bind(id)
+            .execute(&mut *connection)
+            .await?;
+            insert_profile_audit(
+                &mut *connection,
+                id,
+                Some(*revision),
+                "archived",
+                actor,
+                &format!("absent from portable config; content_hash={content_hash}"),
+                now,
+            )
+            .await?;
+        }
+    }
+
+    // Defaults are replaced by the document's bindings.
+    sqlx::query::query("DELETE FROM execution_profile_defaults")
+        .execute(&mut *connection)
+        .await?;
+    if let Some(global) = &config.execution_profile_defaults.global {
+        let profile_id = profile_ids
+            .get(global)
+            .ok_or(Error::Conflict("global default profile is missing"))?;
+        sqlx::query::query(
+            "INSERT INTO execution_profile_defaults
+                 (scope,project_id,profile_id,actor,updated_at)
+                 VALUES ('global',NULL,?1,?2,?3)",
+        )
+        .bind(profile_id)
         .bind(actor)
         .bind(now)
         .execute(&mut *connection)
         .await?;
+    }
+    for (project_id, profile_name) in &config.execution_profile_defaults.projects {
+        let profile_id = profile_ids
+            .get(profile_name)
+            .ok_or(Error::Conflict("project default profile is missing"))?;
+        ensure_project(&mut *connection, project_id).await?;
         sqlx::query::query(
-            "UPDATE agent_role_route_heads
-             SET current_revision=?1,source='EXPLICIT',updated_at=?2 WHERE role=?3",
+            "INSERT INTO execution_profile_defaults
+                 (scope,project_id,profile_id,actor,updated_at)
+                 VALUES ('project',?1,?2,?3,?4)",
         )
-        .bind(next)
+        .bind(project_id)
+        .bind(profile_id)
+        .bind(actor)
         .bind(now)
-        .bind(&role.role)
         .execute(&mut *connection)
         .await?;
-        if head.is_none() {
-            sqlx::query::query(
-                "INSERT INTO agent_role_route_heads
-                 (role,current_revision,default_revision,source,updated_at)
-                 VALUES (?1,?2,?2,'EXPLICIT',?3)",
-            )
-            .bind(&role.role)
-            .bind(next)
-            .bind(now)
-            .execute(&mut *connection)
-            .await?;
-        } else {
-            // Revert the source revision fallback if the head did not exist
-            // above; keep the default revision unchanged for existing roles.
-            let _ = default_revision;
-        }
     }
     Ok(())
+}
+
+fn empty_routes() -> AgentRoutesConfig {
+    AgentRoutesConfig {
+        lead: None,
+        triage: None,
+        planner: None,
+        spec_manager: None,
+        explorer: None,
+        librarian: None,
+        implementer: None,
+        repairer: None,
+        reviewer: None,
+        operation_manager: None,
+    }
+}
+
+fn default_route(definition: &crate::agent_roles::AgentRoleDefinition) -> AgentRoleRoute {
+    AgentRoleRoute {
+        enabled: false,
+        provider: String::new(),
+        model: String::new(),
+        base_url: String::new(),
+        thinking: AgentThinking::Default,
+        max_input_tokens: 90_000,
+        max_output_tokens: 32_768,
+        timeout_seconds: 300,
+        max_retries: 2,
+        tool_pack: definition.default_tool_pack,
+        max_concurrency: if definition.is_reviewer { 2 } else { 1 },
+        fallback_policy: AgentFallbackPolicy::FailClosed,
+        fallback: None,
+    }
 }
 
 async fn replace_integrations(
@@ -1415,8 +1774,8 @@ mod tests {
             .import_portable_config(&config, None, false, "owner", "test", &digest)
             .await
             .unwrap();
-        assert_eq!(imported.summary.providers, 1);
-        assert_eq!(imported.summary.secret_providers, 1);
+        assert_eq!(imported.summary.providers, 2);
+        assert_eq!(imported.summary.secret_providers, 2);
         assert!(imported.summary.github_configured);
         assert_eq!(imported.summary.mcp_servers, 1);
         source
@@ -1449,7 +1808,7 @@ mod tests {
             .import_portable_config(&exported, None, false, "owner", "test-restore", &digest)
             .await
             .unwrap();
-        assert_eq!(imported_target.summary.providers, 1);
+        assert_eq!(imported_target.summary.providers, 2);
         let exported_again = target.export_portable_config().await.unwrap();
         assert_eq!(exported_again, exported);
 

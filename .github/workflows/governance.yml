@@ -34,6 +34,13 @@ jobs:
         run: python3 .github/scripts/check-office-parity.py --root .
       - name: Test Office parity checker
         run: python3 .github/scripts/test_check_office_parity.py
+      - name: Audit active execution-cutover and Refactor 2 vocabulary
+        run: |
+          python3 scripts/ci/audit-agent-execution-cutover.py --quiet-exclusions
+          python3 scripts/ci/audit-refactor-2.py --quiet-exclusions
+          python3 -m unittest scripts.ci.test_audit_refactor_2
+      - name: Validate Markdown relative links
+        run: python3 scripts/ci/check-markdown-links.py --root .
       - name: Run checker tests
         run: cargo test --manifest-path native/Cargo.toml --locked --bin factory-architecture-check
       - name: Validate capability registry and generated roadmap

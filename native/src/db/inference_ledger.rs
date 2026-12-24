@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::execution_policy::{
     EnvelopeState, InferenceLedgerError, InferenceReservation, InferenceRole, InferenceSettlement,
-    ReservationState, ReserveInferenceInput, SpendingStatus, UsdMicros,
+    ModelCallExecutionMetadata, ReservationState, ReserveInferenceInput, SpendingStatus, UsdMicros,
     check_model_call_cost_ceiling, check_model_call_technical_ceilings,
 };
 use crate::inference_ledger::{
@@ -107,6 +107,7 @@ struct ReservationRow {
     settlement_sha256: Option<String>,
     created_at_ms: i64,
     updated_at_ms: i64,
+    execution_metadata: ModelCallExecutionMetadata,
 }
 
 impl ReservationRow {
@@ -137,6 +138,7 @@ impl ReservationRow {
             settlement_sha256: self.settlement_sha256.clone(),
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms,
+            execution_metadata: self.execution_metadata.clone(),
         }
     }
 
@@ -471,6 +473,7 @@ impl Database {
             &format!("request:{}", input.request_id),
             &input.evidence_sha256,
             now_ms,
+            &ModelCallExecutionMetadata::default(),
         )
         .await?;
         let envelope = load_envelope(&mut transaction, &envelope_id)
@@ -565,6 +568,7 @@ impl Database {
             &format!("authorization:{next_revision}"),
             &input.evidence_sha256,
             now_ms,
+            &ModelCallExecutionMetadata::default(),
         )
         .await?;
         let envelope = load_envelope(&mut transaction, &envelope.id)
@@ -703,6 +707,7 @@ impl Database {
                     &input.evidence_ref,
                     &input.evidence_sha256,
                     now_ms,
+                    &ModelCallExecutionMetadata::default(),
                 )
                 .await?;
             }
@@ -915,6 +920,7 @@ pub(crate) async fn reserve_inference_in_tx(
             || existing.scope_sha256 != input.scope_sha256
             || existing.upper_bound_micros != input.upper_bound_micros
             || existing.expires_at_ms != input.expires_at_ms
+            || existing.execution_metadata != input.execution_metadata
         {
             return Err(Error::Conflict(
                 "inference reservation conflicts with its recorded identity",
@@ -1001,14 +1007,18 @@ pub(crate) async fn reserve_inference_in_tx(
         ));
     }
     let reservation_id = Uuid::new_v4().to_string();
+    let metadata = &input.execution_metadata;
     sqlx::query::query(
         "INSERT INTO inference_reservations
          (id,envelope_id,operation_id,idempotency_key,request_sha256,role,
           authorization_revision,scope_sha256,principal_id,parent_operation_id,provider,model,
           pricing_revision,pricing_snapshot_json,upper_bound_micros,settled_micros,state,
-          worker_id,generation,expires_at_ms,created_at_ms,updated_at_ms)
+          worker_id,generation,expires_at_ms,created_at_ms,updated_at_ms,
+          role_definition_revision,route_revision,prompt_bundle_revision,prompt_bundle_sha256,
+          skill_revisions_json,skill_hashes_json,schema_id,schema_sha256,reviewer_mode,
+          reviewer_specialization)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,NULL,'RESERVED',
-                 ?16,?17,?18,?19,?19)",
+                 ?16,?17,?18,?19,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29)",
     )
     .bind(&reservation_id)
     .bind(&input.envelope_id)
@@ -1029,6 +1039,16 @@ pub(crate) async fn reserve_inference_in_tx(
     .bind(input.generation)
     .bind(input.expires_at_ms)
     .bind(now_ms)
+    .bind(i64::from(metadata.role_definition_revision))
+    .bind(i64::from(metadata.route_revision))
+    .bind(&metadata.prompt_bundle_revision)
+    .bind(&metadata.prompt_bundle_sha256)
+    .bind(&metadata.skill_revisions_json)
+    .bind(&metadata.skill_hashes_json)
+    .bind(&metadata.schema_id)
+    .bind(&metadata.schema_sha256)
+    .bind(&metadata.reviewer_mode)
+    .bind(&metadata.reviewer_specialization)
     .execute(&mut *connection)
     .await?;
     insert_ledger_event(
@@ -1040,6 +1060,7 @@ pub(crate) async fn reserve_inference_in_tx(
         &format!("reservation:{reservation_id}"),
         &input.request_sha256,
         now_ms,
+        metadata,
     )
     .await?;
     load_reservation(connection, &reservation_id)
@@ -1272,6 +1293,7 @@ async fn dispatch_inference_in_tx(
         &format!("reservation:{}", reservation.id),
         &reservation.request_sha256,
         now_ms,
+        &reservation.execution_metadata,
     )
     .await?;
     let record = load_reservation(connection, &reservation.id)
@@ -1335,6 +1357,7 @@ pub(crate) async fn settle_inference_in_tx(
         &format!("reservation:{}", reservation.id),
         &settlement.usage_evidence_sha256,
         now_ms,
+        &reservation.execution_metadata,
     )
     .await?;
     mark_envelope_overdrawn_if_needed(
@@ -1398,6 +1421,7 @@ pub(crate) async fn mark_inference_ambiguous_in_tx(
         evidence_ref,
         payload_sha256,
         now_ms,
+        &reservation.execution_metadata,
     )
     .await?;
     Ok(())
@@ -1455,6 +1479,7 @@ pub(crate) async fn release_inference_in_tx(
         evidence_ref,
         &payload_sha256,
         now_ms,
+        &reservation.execution_metadata,
     )
     .await?;
     load_reservation(connection, &reservation.id)
@@ -1518,6 +1543,7 @@ pub(crate) async fn reconcile_inference_in_tx(
                 &input.evidence_ref,
                 &input.evidence_sha256,
                 now_ms,
+                &reservation.execution_metadata,
             )
             .await?;
             mark_envelope_overdrawn_if_needed(
@@ -1549,6 +1575,7 @@ pub(crate) async fn reconcile_inference_in_tx(
                 &input.evidence_ref,
                 &input.evidence_sha256,
                 now_ms,
+                &reservation.execution_metadata,
             )
             .await?;
         }
@@ -1861,6 +1888,7 @@ async fn insert_authorization(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 async fn insert_ledger_event(
     connection: &mut SqliteConnection,
     envelope_id: &str,
@@ -1870,6 +1898,7 @@ async fn insert_ledger_event(
     evidence_ref: &str,
     payload_sha256: &str,
     now_ms: i64,
+    metadata: &ModelCallExecutionMetadata,
 ) -> Result<(), Error> {
     if !is_sha256(payload_sha256) {
         return Err(Error::Validation(
@@ -1881,8 +1910,11 @@ async fn insert_ledger_event(
     }
     sqlx::query::query(
         "INSERT INTO inference_ledger_events
-         (id,envelope_id,reservation_id,kind,actor,evidence_ref,payload_sha256,created_at_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+         (id,envelope_id,reservation_id,kind,actor,evidence_ref,payload_sha256,created_at_ms,
+          role_definition_revision,route_revision,prompt_bundle_revision,prompt_bundle_sha256,
+          skill_revisions_json,skill_hashes_json,schema_id,schema_sha256,reviewer_mode,
+          reviewer_specialization)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
     )
     .bind(Uuid::new_v4().to_string())
     .bind(envelope_id)
@@ -1892,6 +1924,16 @@ async fn insert_ledger_event(
     .bind(evidence_ref)
     .bind(payload_sha256)
     .bind(now_ms)
+    .bind(i64::from(metadata.role_definition_revision))
+    .bind(i64::from(metadata.route_revision))
+    .bind(&metadata.prompt_bundle_revision)
+    .bind(&metadata.prompt_bundle_sha256)
+    .bind(&metadata.skill_revisions_json)
+    .bind(&metadata.skill_hashes_json)
+    .bind(&metadata.schema_id)
+    .bind(&metadata.schema_sha256)
+    .bind(&metadata.reviewer_mode)
+    .bind(&metadata.reviewer_specialization)
     .execute(&mut *connection)
     .await?;
     Ok(())
@@ -1930,6 +1972,7 @@ async fn mark_envelope_overdrawn_if_needed(
         &format!("reservation:{}", reservation.id),
         evidence_sha256,
         now_ms,
+        &reservation.execution_metadata,
     )
     .await?;
     Ok(())
@@ -1957,6 +2000,9 @@ async fn expire_inference_in_tx(
         .await?
         .rows_affected();
         if changed == 1 {
+            let reservation = load_reservation(connection, &reservation_id)
+                .await?
+                .ok_or(Error::NotFound)?;
             insert_ledger_event(
                 connection,
                 &envelope_id,
@@ -1966,6 +2012,7 @@ async fn expire_inference_in_tx(
                 &format!("expiry:{reservation_id}"),
                 &request_sha256,
                 now_ms,
+                &reservation.execution_metadata,
             )
             .await?;
         }
@@ -2025,7 +2072,9 @@ async fn load_envelope_reservations(
                 authorization_revision,scope_sha256,principal_id,parent_operation_id,provider,model,
                 pricing_revision,pricing_snapshot_json,upper_bound_micros,settled_micros,state,
                 worker_id,generation,dispatched_at_ms,provider_request_id,expires_at_ms,
-                settlement_sha256,created_at_ms,updated_at_ms
+                settlement_sha256,created_at_ms,updated_at_ms,role_definition_revision,
+                route_revision,prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization
          FROM inference_reservations WHERE envelope_id=?1 ORDER BY created_at_ms,id",
     )
     .bind(envelope_id)
@@ -2127,7 +2176,9 @@ async fn load_reservation(
                 authorization_revision,scope_sha256,principal_id,parent_operation_id,provider,model,
                 pricing_revision,pricing_snapshot_json,upper_bound_micros,settled_micros,state,
                 worker_id,generation,dispatched_at_ms,provider_request_id,expires_at_ms,
-                settlement_sha256,created_at_ms,updated_at_ms
+                settlement_sha256,created_at_ms,updated_at_ms,role_definition_revision,
+                route_revision,prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization
          FROM inference_reservations WHERE id=?1",
     )
     .bind(reservation_id)
@@ -2147,7 +2198,9 @@ async fn load_reservation_by_identity(
                 authorization_revision,scope_sha256,principal_id,parent_operation_id,provider,model,
                 pricing_revision,pricing_snapshot_json,upper_bound_micros,settled_micros,state,
                 worker_id,generation,dispatched_at_ms,provider_request_id,expires_at_ms,
-                settlement_sha256,created_at_ms,updated_at_ms
+                settlement_sha256,created_at_ms,updated_at_ms,role_definition_revision,
+                route_revision,prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization
          FROM inference_reservations
          WHERE envelope_id=?1 AND (idempotency_key=?2 OR operation_id=?3)
          LIMIT 1",
@@ -2627,6 +2680,7 @@ pub(super) async fn bind_campaign_inference_envelope_in_tx(
         ),
         &input.evidence_sha256,
         Utc::now().timestamp_millis(),
+        &ModelCallExecutionMetadata::default(),
     )
     .await?;
     Ok(())
@@ -2865,6 +2919,22 @@ fn reservation_from_row(row: &sqlx_sqlite::SqliteRow) -> Result<ReservationRow, 
         settlement_sha256: row.try_get("settlement_sha256")?,
         created_at_ms: row.try_get("created_at_ms")?,
         updated_at_ms: row.try_get("updated_at_ms")?,
+        execution_metadata: ModelCallExecutionMetadata {
+            role_definition_revision: u32::try_from(
+                row.try_get::<i64, _>("role_definition_revision")?,
+            )
+            .map_err(|_| Error::Invalid("stored role definition revision"))?,
+            route_revision: u32::try_from(row.try_get::<i64, _>("route_revision")?)
+                .map_err(|_| Error::Invalid("stored route revision"))?,
+            prompt_bundle_revision: row.try_get("prompt_bundle_revision")?,
+            prompt_bundle_sha256: row.try_get("prompt_bundle_sha256")?,
+            skill_revisions_json: row.try_get("skill_revisions_json")?,
+            skill_hashes_json: row.try_get("skill_hashes_json")?,
+            schema_id: row.try_get("schema_id")?,
+            schema_sha256: row.try_get("schema_sha256")?,
+            reviewer_mode: row.try_get("reviewer_mode")?,
+            reviewer_specialization: row.try_get("reviewer_specialization")?,
+        },
     })
 }
 
@@ -3291,6 +3361,7 @@ mod tests {
             scope_sha256: "a".repeat(64),
             worker_id: None,
             generation: None,
+            execution_metadata: ModelCallExecutionMetadata::default(),
         }
     }
 
@@ -3437,7 +3508,7 @@ mod tests {
                 "idempotency",
                 &"a".repeat(64),
                 2_000,
-                InferenceRole::SemanticReviewer,
+                InferenceRole::Auxiliary,
                 future_ms(60_000),
             ))
             .await
@@ -3789,7 +3860,7 @@ mod tests {
                 "idempotency-next",
                 &"b".repeat(64),
                 1_000,
-                InferenceRole::SemanticReviewer,
+                InferenceRole::Auxiliary,
                 future_ms(60_000),
             ))
             .await
@@ -4569,15 +4640,166 @@ mod tests {
             .unwrap();
         }
         let status = db.inference_spending_status(&envelope_id).await.unwrap();
-        assert_eq!(status.settled_micros.get(), 2_500);
-        assert_eq!(status.by_role.len(), 5);
+        assert_eq!(status.settled_micros.get(), 2_000);
+        assert_eq!(status.by_role.len(), 4);
         let settled_by_role: u64 = status
             .by_role
             .iter()
             .map(|role| role.settled_micros.get())
             .sum();
-        assert_eq!(settled_by_role, 2_500);
+        assert_eq!(settled_by_role, 2_000);
         assert_eq!(status.by_provider.len(), 1);
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn reservation_and_ledger_events_persist_execution_metadata_immutably() {
+        let path = temp_path("factory-ledger-metadata");
+        let db = Database::open(&path).await.unwrap();
+        seed_project(&db, "project").await;
+        let (envelope_id, _) = create_envelope(&db, "request-metadata", 100_000).await;
+        let quote = test_quote(&db, 1_000).await;
+        let metadata = ModelCallExecutionMetadata {
+            role_definition_revision: 1,
+            route_revision: 7,
+            prompt_bundle_revision: "bundle-review-r1".into(),
+            prompt_bundle_sha256: "a".repeat(64),
+            skill_revisions_json: serde_json::json!(["skill-review@rev1"]).to_string(),
+            skill_hashes_json: serde_json::json!(["b".repeat(64)]).to_string(),
+            schema_id: "factory.review_receipt.v1".into(),
+            schema_sha256: "c".repeat(64),
+            reviewer_mode: "INDEPENDENT".into(),
+            reviewer_specialization: "security".into(),
+        };
+        let mut input = reserve_input(
+            &quote,
+            &envelope_id,
+            "metadata-operation",
+            "metadata-idempotency",
+            &"a".repeat(64),
+            1_000,
+            InferenceRole::Auxiliary,
+            future_ms(60_000),
+        );
+        input.execution_metadata = metadata.clone();
+        let reservation = db.reserve_inference(&input).await.unwrap();
+        assert_eq!(reservation.execution_metadata, metadata);
+
+        let row = sqlx::query::query(
+            "SELECT role_definition_revision,route_revision,prompt_bundle_revision,
+                    prompt_bundle_sha256,skill_revisions_json,skill_hashes_json,schema_id,
+                    schema_sha256,reviewer_mode,reviewer_specialization
+             FROM inference_reservations WHERE id=?1",
+        )
+        .bind(&reservation.reservation_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            row.try_get::<i64, _>("role_definition_revision").unwrap(),
+            1
+        );
+        assert_eq!(row.try_get::<i64, _>("route_revision").unwrap(), 7);
+        assert_eq!(
+            row.try_get::<String, _>("prompt_bundle_revision").unwrap(),
+            "bundle-review-r1"
+        );
+        assert_eq!(
+            row.try_get::<String, _>("prompt_bundle_sha256").unwrap(),
+            "a".repeat(64)
+        );
+        assert_eq!(
+            row.try_get::<String, _>("schema_id").unwrap(),
+            "factory.review_receipt.v1"
+        );
+        assert_eq!(
+            row.try_get::<String, _>("schema_sha256").unwrap(),
+            "c".repeat(64)
+        );
+        assert_eq!(
+            row.try_get::<String, _>("reviewer_mode").unwrap(),
+            "INDEPENDENT"
+        );
+        assert_eq!(
+            row.try_get::<String, _>("reviewer_specialization").unwrap(),
+            "security"
+        );
+
+        let check_event = |event: &sqlx_sqlite::SqliteRow| {
+            assert_eq!(
+                event.try_get::<i64, _>("role_definition_revision").unwrap(),
+                1
+            );
+            assert_eq!(event.try_get::<i64, _>("route_revision").unwrap(), 7);
+            assert_eq!(
+                event
+                    .try_get::<String, _>("prompt_bundle_revision")
+                    .unwrap(),
+                "bundle-review-r1"
+            );
+            assert_eq!(
+                event.try_get::<String, _>("schema_id").unwrap(),
+                "factory.review_receipt.v1"
+            );
+            assert_eq!(
+                event.try_get::<String, _>("reviewer_mode").unwrap(),
+                "INDEPENDENT"
+            );
+            assert_eq!(
+                event
+                    .try_get::<String, _>("reviewer_specialization")
+                    .unwrap(),
+                "security"
+            );
+        };
+        let reserved_event = sqlx::query::query(
+            "SELECT role_definition_revision,route_revision,prompt_bundle_revision,
+                    schema_id,reviewer_mode,reviewer_specialization
+             FROM inference_ledger_events
+             WHERE reservation_id=?1 AND kind='RESERVED'",
+        )
+        .bind(&reservation.reservation_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        check_event(&reserved_event);
+
+        db.settle_inference(&InferenceSettlement {
+            reservation_id: reservation.reservation_id.clone(),
+            settled_micros: UsdMicros::new(500).unwrap(),
+            usage_evidence_sha256: "d".repeat(64),
+        })
+        .await
+        .unwrap();
+        let settled_event = sqlx::query::query(
+            "SELECT role_definition_revision,route_revision,prompt_bundle_revision,
+                    schema_id,reviewer_mode,reviewer_specialization
+             FROM inference_ledger_events
+             WHERE reservation_id=?1 AND kind='SETTLED'",
+        )
+        .bind(&reservation.reservation_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        check_event(&settled_event);
+
+        let mut divergent = input.clone();
+        divergent.execution_metadata.route_revision = 8;
+        assert!(matches!(
+            db.reserve_inference(&divergent).await,
+            Err(Error::Conflict(_))
+        ));
+        assert!(
+            sqlx::query::query(
+                "UPDATE inference_reservations SET reviewer_mode='COMBINED' WHERE id=?1"
+            )
+            .bind(&reservation.reservation_id)
+            .execute(&db.pool)
+            .await
+            .is_err(),
+            "persisted execution metadata must be immutable"
+        );
         db.close().await;
         let _ = std::fs::remove_file(path);
     }

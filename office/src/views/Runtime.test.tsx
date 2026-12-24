@@ -25,14 +25,14 @@ vi.mock("../coreApi", () => ({
 
 const unresolvedCall: ModelCallRecord = {
   reservation_id: "reservation-1",
-  role: "semantic_reviewer",
+  role: "reviewer",
   principal_id: "reviewer",
   project_id: "project-1",
   objective_id: "candidate-1",
   scope_id: "candidate-1",
   provider: "opencode-go",
   model: "deepseek-v4.1-flash",
-  purpose: "semantic_review",
+  purpose: "agent:reviewer:factory.review_receipt.v1",
   request_sha256: "a".repeat(64),
   input_tokens: 0,
   output_tokens: 0,
@@ -89,7 +89,26 @@ describe("Runtime", () => {
       last_error: null,
     });
     mocks.getRuntimeSettings.mockReset().mockResolvedValue({
-      semanticReviewEnabled: false,
+      officePort: 8893,
+      storage: {
+        eventPageSize: 200,
+        projectTreePageSize: 500,
+        projectRefPageSize: 200,
+        traceEventLimit: 200,
+        stageTelemetryLimit: 500,
+        maxPayloadBytes: 1048576,
+        retentionDays: null,
+      },
+      progress: {
+        enabled: true,
+        identicalFailureThreshold: 3,
+        noDeltaThreshold: 4,
+        action: "DIAGNOSE",
+      },
+      environmentBuilder: {
+        defaultPlatform: "x86_64-linux",
+        platforms: ["x86_64-linux"],
+      },
       updatedAt: "2026-10-27T10:00:00Z",
     });
     mocks.getToolGatewayStatus.mockReset().mockResolvedValue({
@@ -193,6 +212,34 @@ describe("Runtime", () => {
         .getByRole("tab", { name: "Diagnostics" })
         .getAttribute("aria-selected"),
     ).toBe("true");
+  });
+
+  it("offers only canonical model roles in the call filter", async () => {
+    renderRuntime("/runtime?tab=model-calls");
+    await screen.findByRole("heading", {
+      name: "Unresolved reservations (1)",
+    });
+    const select = screen.getByLabelText("Role") as HTMLSelectElement;
+    const values = Array.from(select.options).map((option) => option.value);
+    expect(values).toEqual(
+      expect.arrayContaining([
+        "lead",
+        "triage",
+        "planner",
+        "spec_manager",
+        "explorer",
+        "librarian",
+        "implementer",
+        "repairer",
+        "reviewer",
+        "operation_manager",
+        "evaluation",
+      ]),
+    );
+    expect(values).not.toContain(["semantic", "reviewer"].join("_"));
+    expect(
+      values.some((value) => value.startsWith(["reviewer", ""].join("_"))),
+    ).toBe(false);
   });
 
   it("shows unresolved reservations and releases only after an explicit reason", async () => {

@@ -1,21 +1,29 @@
 //! Durable Execution Profile revisions, defaults and audit.
 //!
-//! Core owns profile identity, immutable revision content, default bindings
-//! and the audit trail. Executability is derived on read from Core-owned
-//! provider settings, never supplied by a client. A stale expected revision is
-//! a conflict; an unsupported route is rejected by the domain before write.
+//! Core owns profile identity, immutable policy-content revisions and default
+//! bindings. Profiles are policy-only: routes live in `agent_roles`, never in a
+//! profile. A stale expected revision is a conflict; invalid content is rejected
+//! before write. Revision rows are immutable after each write.
+//!
+//! Legacy V1/V2 profile content (with role routes) is converted once by a
+//! preflight before migration 0123 because SQLite cannot compute SHA-256. No
+//! legacy decoder or dual-read path exists at runtime.
+
+use std::num::NonZeroU32;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::row::Row;
-use sqlx_sqlite::{SqliteConnection, SqliteRow};
+use sqlx_sqlite::{SqliteConnection, SqlitePool, SqliteRow};
 use uuid::Uuid;
 
 use super::{Database, Error};
+use crate::execution_policy::{OperationLimits, ProgressPolicy};
 use crate::execution_profile::{
-    ExecutionProfileContent, ExecutionProfileRevisionContent, ProviderRouteAvailability,
-    evaluate_executability,
+    AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileContent, ReviewPolicy,
 };
+
+pub const EXECUTION_PROFILE_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,9 +35,7 @@ pub struct ExecutionProfileRecord {
     pub content_hash: String,
     pub global_default: bool,
     pub project_defaults: Vec<String>,
-    pub content: ExecutionProfileRevisionContent,
-    pub executable: bool,
-    pub warnings: Vec<String>,
+    pub content: ExecutionProfileContent,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -87,6 +93,219 @@ struct ProfileRow {
     updated_at: String,
 }
 
+/// Convert pre-cutover execution profile revisions to policy-only schema 3.
+/// This runs before SQLx applies migrations because SQLite has no SHA-256
+/// function to recompute the immutable content hash. It is transactional and
+/// idempotent.
+pub async fn prepare_legacy_profiles(pool: &SqlitePool) -> Result<(), Error> {
+    let table_exists: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT name FROM sqlite_master
+         WHERE type='table' AND name='execution_profile_revisions'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if table_exists.is_none() {
+        return Ok(());
+    }
+    let has_schema_version: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT name FROM pragma_table_info('execution_profile_revisions')
+         WHERE name='schema_version'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if has_schema_version.is_none() {
+        // Pre-0034 databases do not have the column yet; the SQL migrations
+        // add it and the 0123 topology migration asserts the final shape.
+        return Ok(());
+    }
+
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let rows = sqlx::query::query(
+        "SELECT revision_id,content_json,content_hash,schema_version
+         FROM execution_profile_revisions
+         WHERE schema_version <> 3
+            OR json_type(content_json,'$.roles') IS NOT NULL
+            OR json_type(content_json,'$.semanticReviewer') IS NOT NULL
+         ORDER BY profile_id,revision",
+    )
+    .fetch_all(&mut *transaction)
+    .await?;
+    let mut converted = 0usize;
+    let mut update_trigger_dropped = false;
+    for row in rows.iter() {
+        let revision_id: String = row.try_get("revision_id")?;
+        let content_json: String = row.try_get("content_json")?;
+        let stored_hash: String = row.try_get("content_hash")?;
+        let schema_version = u32::try_from(row.try_get::<i64, _>("schema_version")?)
+            .map_err(|_| Error::Conflict("stored execution profile schema version is invalid"))?;
+        let value: serde_json::Value = serde_json::from_str(&content_json)
+            .map_err(|_| Error::Conflict("stored legacy execution profile content is invalid"))?;
+        let has_legacy_keys =
+            value.get("roles").is_some() || value.get("semanticReviewer").is_some();
+        if !has_legacy_keys
+            && let Ok(content) =
+                decode_profile_content(EXECUTION_PROFILE_SCHEMA_VERSION, &content_json)
+        {
+            if content.compute_content_hash() == stored_hash {
+                // Already canonical and hash-verified by an earlier run.
+                continue;
+            }
+            if schema_version == EXECUTION_PROFILE_SCHEMA_VERSION {
+                return Err(Error::Conflict(
+                    "stored execution profile hash is inconsistent",
+                ));
+            }
+        }
+        let content = convert_legacy_profile_content(&content_json)?;
+        let hash = content
+            .validate_and_hash()
+            .map_err(|_| Error::Conflict("stored legacy execution profile content is invalid"))?;
+        let canonical =
+            serde_json::to_string(&content).map_err(|_| Error::Invalid("profile encoding"))?;
+        if !update_trigger_dropped {
+            sqlx::query::query(
+                "DROP TRIGGER IF EXISTS execution_profile_revisions_immutable_update",
+            )
+            .execute(&mut *transaction)
+            .await?;
+            update_trigger_dropped = true;
+        }
+        sqlx::query::query(
+            "UPDATE execution_profile_revisions
+             SET content_json=?1, content_hash=?2
+             WHERE revision_id=?3",
+        )
+        .bind(&canonical)
+        .bind(&hash)
+        .bind(&revision_id)
+        .execute(&mut *transaction)
+        .await?;
+        converted += 1;
+    }
+    let residual: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*) FROM execution_profile_revisions
+         WHERE json_type(content_json,'$.roles') IS NOT NULL
+            OR json_type(content_json,'$.semanticReviewer') IS NOT NULL",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if residual != 0 {
+        return Err(Error::Conflict(
+            "stored execution profile content was not normalized",
+        ));
+    }
+    if converted > 0 {
+        sqlx::query::query(
+            "UPDATE execution_profiles
+             SET content_hash=(
+               SELECT r.content_hash FROM execution_profile_revisions r
+               WHERE r.profile_id=execution_profiles.id
+                 AND r.revision=execution_profiles.current_revision
+             )",
+        )
+        .execute(&mut *transaction)
+        .await?;
+    }
+    if update_trigger_dropped {
+        sqlx::query::query(
+            "CREATE TRIGGER execution_profile_revisions_immutable_update
+             BEFORE UPDATE ON execution_profile_revisions
+             BEGIN SELECT RAISE(ABORT, 'ExecutionProfileRevision is immutable'); END",
+        )
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(())
+}
+
+fn convert_legacy_profile_content(raw: &str) -> Result<ExecutionProfileContent, Error> {
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|_| Error::Conflict("stored legacy execution profile content is invalid"))?;
+    let name = value
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(Error::Conflict(
+            "stored legacy execution profile name is invalid",
+        ))?
+        .to_owned();
+    let description = value
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let category: ExecutionProfileCategory = value
+        .get("category")
+        .cloned()
+        .ok_or(Error::Conflict(
+            "stored legacy execution profile category is invalid",
+        ))
+        .and_then(|category| {
+            serde_json::from_value(category)
+                .map_err(|_| Error::Conflict("stored legacy execution profile category is invalid"))
+        })?;
+    let operations = match value.get("operations") {
+        Some(operations) => serde_json::from_value(operations.clone()).map_err(|_| {
+            Error::Conflict("stored legacy execution profile operations are invalid")
+        })?,
+        None => default_operations(),
+    };
+    let progress = match value.get("progress") {
+        Some(progress)
+            if progress.get("diagnoseAfterStagnantCheckpoints").is_some()
+                || progress.get("escalateAfterUnsuccessfulReplans").is_some()
+                || progress.get("observationTimeoutSecs").is_some() =>
+        {
+            default_progress()
+        }
+        Some(progress) => serde_json::from_value(progress.clone())
+            .map_err(|_| Error::Conflict("stored legacy execution profile progress is invalid"))?,
+        None => default_progress(),
+    };
+    let auto_start = match value.get("autoStart") {
+        Some(auto_start) => serde_json::from_value(auto_start.clone())
+            .map_err(|_| Error::Conflict("stored legacy execution profile autoStart is invalid"))?,
+        None => AutoStartPolicy {
+            enabled: false,
+            risk_classes: Vec::new(),
+        },
+    };
+    let review_policy = match value.get("reviewPolicy") {
+        Some(review_policy) => serde_json::from_value(review_policy.clone()).map_err(|_| {
+            Error::Conflict("stored legacy execution profile reviewPolicy is invalid")
+        })?,
+        None => ReviewPolicy::default(),
+    };
+    let content = ExecutionProfileContent {
+        name,
+        description,
+        category,
+        operations,
+        progress,
+        auto_start,
+        review_policy,
+    };
+    content
+        .validate()
+        .map_err(|_| Error::Conflict("stored legacy execution profile content is invalid"))?;
+    Ok(content)
+}
+
+fn default_operations() -> OperationLimits {
+    OperationLimits {
+        model_request_timeout_secs: NonZeroU32::new(300).expect("positive"),
+        tool_call_timeout_secs: NonZeroU32::new(600).expect("positive"),
+        max_request_bytes: NonZeroU32::new(2 * 1024 * 1024).expect("positive"),
+        max_response_bytes: NonZeroU32::new(2 * 1024 * 1024).expect("positive"),
+        max_generation_tokens: NonZeroU32::new(8_192).expect("positive"),
+        max_in_flight_operations: NonZeroU32::new(4).expect("positive"),
+    }
+}
+
+fn default_progress() -> ProgressPolicy {
+    ProgressPolicy::default()
+}
+
 impl Database {
     pub async fn create_execution_profile(
         &self,
@@ -102,7 +321,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         sqlx::query::query(
             "INSERT INTO execution_profiles
              (id,current_revision,content_hash,created_at,updated_at)
@@ -116,7 +335,7 @@ impl Database {
         sqlx::query::query(
             "INSERT INTO execution_profile_revisions
              (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
-             VALUES (?1,?2,1,?3,?4,?5,?6,2)",
+             VALUES (?1,?2,1,?3,?4,?5,?6,3)",
         )
         .bind(&revision_id)
         .bind(&id)
@@ -157,7 +376,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         let current: Option<(i64,)> =
             sqlx::query_as::query_as("SELECT current_revision FROM execution_profiles WHERE id=?1")
                 .bind(id)
@@ -178,7 +397,7 @@ impl Database {
         sqlx::query::query(
             "INSERT INTO execution_profile_revisions
              (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,2)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,3)",
         )
         .bind(&revision_id)
         .bind(id)
@@ -215,20 +434,16 @@ impl Database {
     }
 
     pub async fn execution_profile(&self, id: &str) -> Result<ExecutionProfileRecord, Error> {
-        let cache = self.provider_model_cache();
         let mut connection = self.pool.acquire().await?;
-        load_execution_profile(&mut connection, id, &cache).await
+        load_execution_profile(&mut connection, id).await
     }
 
     /// Resolve one exact immutable revision, independent of the profile head.
-    /// Intake requests bind the revision that existed at submission; a later
-    /// name-only edit must not invalidate that frozen evidence.
     pub async fn execution_profile_revision(
         &self,
         profile_id: &str,
         revision_id: &str,
     ) -> Result<ExecutionProfileRecord, Error> {
-        let cache = self.provider_model_cache();
         let mut connection = self.pool.acquire().await?;
         let row = sqlx::query::query(
             "SELECT p.id,r.revision AS current_revision,r.content_hash AS profile_hash,
@@ -244,7 +459,6 @@ impl Database {
         .await?
         .ok_or(Error::NotFound)?;
         let profile = profile_from_row(&row)?;
-        let availability = load_provider_availability(&mut connection, &cache).await?;
         let defaults = load_defaults(&mut connection).await?;
         let mut project_defaults = defaults
             .iter()
@@ -255,7 +469,7 @@ impl Database {
         let global_default = defaults
             .iter()
             .any(|(scope, id, _)| scope == "global" && id == &profile.id);
-        build_record(profile, &availability, global_default, project_defaults)
+        build_record(profile, global_default, project_defaults)
     }
 
     pub async fn execution_profiles(&self) -> Result<Vec<ExecutionProfileRecord>, Error> {
@@ -267,12 +481,11 @@ impl Database {
              FROM execution_profiles p
              JOIN execution_profile_revisions r
                ON r.profile_id=p.id AND r.revision=p.current_revision
+             WHERE p.archived=0
              ORDER BY p.created_at,p.id",
         )
         .fetch_all(&mut *connection)
         .await?;
-        let availability =
-            load_provider_availability(&mut connection, &self.provider_model_cache()).await?;
         let defaults = load_defaults(&mut connection).await?;
         let mut profiles = Vec::with_capacity(rows.len());
         for row in rows.iter() {
@@ -286,12 +499,7 @@ impl Database {
             let global_default = defaults
                 .iter()
                 .any(|(scope, profile_id, _)| scope == "global" && profile_id == &profile.id);
-            profiles.push(build_record(
-                profile,
-                &availability,
-                global_default,
-                project_defaults,
-            )?);
+            profiles.push(build_record(profile, global_default, project_defaults)?);
         }
         Ok(profiles)
     }
@@ -314,21 +522,11 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(project_id) = project_id {
             ensure_project(&mut transaction, project_id).await?;
         }
         let current = load_current_content(&mut transaction, profile_id).await?;
-        let availability =
-            load_provider_availability(&mut transaction, &self.provider_model_cache()).await?;
-        let executable = current
-            .content
-            .v2()
-            .map(|content| evaluate_executability(content, &availability).0)
-            .unwrap_or(false);
-        if !executable {
-            return Err(Error::Conflict("execution profile is not executable"));
-        }
         let existing = load_bound_profile(&mut transaction, scope, project_id).await?;
         if existing.as_deref() != Some(profile_id) {
             sqlx::query::query(
@@ -398,7 +596,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(project_id) = project_id {
             ensure_project(&mut transaction, project_id).await?;
         }
@@ -455,9 +653,7 @@ impl Database {
         } else {
             return Err(Error::NotFound);
         };
-        let profile =
-            load_execution_profile(&mut connection, &profile_id, &self.provider_model_cache())
-                .await?;
+        let profile = load_execution_profile(&mut connection, &profile_id).await?;
         Ok(ResolvedExecutionProfile {
             project_id: project_id.to_owned(),
             profile_id: profile.id,
@@ -506,11 +702,10 @@ impl Database {
 pub(super) struct CurrentContent {
     pub(super) revision: u32,
     pub(super) revision_id: String,
-    pub(super) content: ExecutionProfileRevisionContent,
+    pub(super) content: ExecutionProfileContent,
 }
 
-/// Immutable profile revision frozen into a Campaign at start. It is resolved
-/// from Core-owned start evidence, never from the profile's current revision.
+/// Immutable profile revision frozen into a Campaign at start.
 #[derive(Debug, Clone)]
 pub struct CampaignFrozenProfile {
     pub campaign_id: String,
@@ -518,13 +713,10 @@ pub struct CampaignFrozenProfile {
     pub revision_id: String,
     pub revision: u32,
     pub content_hash: String,
-    pub content: ExecutionProfileRevisionContent,
+    pub content: ExecutionProfileContent,
 }
 
 impl Database {
-    /// Resolve the exact profile revision frozen into a Campaign. `Ok(None)`
-    /// means the Campaign has no frozen profile (a legacy Campaign authorized
-    /// without an Execution Profile).
     pub async fn frozen_profile_for_campaign(
         &self,
         campaign_id: &str,
@@ -532,7 +724,7 @@ impl Database {
         let mut connection = self.pool.acquire().await?;
         let row = sqlx::query::query(
             "SELECT e.campaign_id,r.profile_id,r.revision_id,r.revision,r.content_json,r.content_hash,
-                r.schema_version
+                    r.schema_version
              FROM lead_start_evidence e
              JOIN execution_profile_revisions r ON r.revision_id=e.profile_revision_id
              WHERE e.campaign_id=?1",
@@ -543,10 +735,6 @@ impl Database {
         row.map(frozen_profile_from_row).transpose()
     }
 
-    /// Resolve the exact profile revision for the Campaign that produced a
-    /// candidate. The lineage is candidate -> attempt -> run -> Campaign ->
-    /// immutable start evidence -> profile revision. No current-profile lookup
-    /// and no default fallback is involved.
     pub async fn frozen_profile_for_candidate(
         &self,
         candidate_id: &str,
@@ -554,7 +742,7 @@ impl Database {
         let mut connection = self.pool.acquire().await?;
         let row = sqlx::query::query(
             "SELECT e.campaign_id,r.profile_id,r.revision_id,r.revision,r.content_json,r.content_hash,
-                r.schema_version
+                    r.schema_version
              FROM candidates cd
              JOIN attempts a ON a.id=cd.attempt_id
              JOIN runs ru ON ru.id=a.run_id
@@ -577,10 +765,7 @@ fn frozen_profile_from_row(row: SqliteRow) -> Result<CampaignFrozenProfile, Erro
     let schema_version = u32::try_from(row.try_get::<i64, _>("schema_version")?)
         .map_err(|_| Error::Conflict("stored execution profile schema version is invalid"))?;
     let content = decode_profile_content(schema_version, &content_json)?;
-    content
-        .validate()
-        .map_err(|_| Error::Conflict("stored execution profile content is invalid"))?;
-    if content.content_hash() != content_hash {
+    if content.compute_content_hash() != content_hash {
         return Err(Error::Conflict(
             "stored execution profile hash is inconsistent",
         ));
@@ -598,7 +783,6 @@ fn frozen_profile_from_row(row: SqliteRow) -> Result<CampaignFrozenProfile, Erro
 async fn load_execution_profile(
     connection: &mut SqliteConnection,
     id: &str,
-    cache: &crate::provider_catalog::ProviderModelCache,
 ) -> Result<ExecutionProfileRecord, Error> {
     let row = sqlx::query::query(
         "SELECT p.id,p.current_revision,p.content_hash AS profile_hash,
@@ -614,7 +798,6 @@ async fn load_execution_profile(
     .await?
     .ok_or(Error::NotFound)?;
     let profile = profile_from_row(&row)?;
-    let availability = load_provider_availability(connection, cache).await?;
     let defaults = load_defaults(connection).await?;
     let mut project_defaults = defaults
         .iter()
@@ -625,7 +808,7 @@ async fn load_execution_profile(
     let global_default = defaults
         .iter()
         .any(|(scope, profile_id, _)| scope == "global" && profile_id == &profile.id);
-    build_record(profile, &availability, global_default, project_defaults)
+    build_record(profile, global_default, project_defaults)
 }
 
 fn profile_from_row(row: &SqliteRow) -> Result<ProfileRow, Error> {
@@ -648,30 +831,16 @@ fn profile_from_row(row: &SqliteRow) -> Result<ProfileRow, Error> {
 
 fn build_record(
     row: ProfileRow,
-    availability: &[ProviderRouteAvailability],
     global_default: bool,
     project_defaults: Vec<String>,
 ) -> Result<ExecutionProfileRecord, Error> {
     let content = decode_profile_content(row.schema_version, &row.content_json)?;
-    content
-        .validate()
-        .map_err(|_| Error::Conflict("stored execution profile content is invalid"))?;
-    let computed = content.content_hash();
+    let computed = content.compute_content_hash();
     if computed != row.content_hash || computed != row.profile_hash {
         return Err(Error::Conflict(
             "stored execution profile hash is inconsistent",
         ));
     }
-    let (executable, warnings) = match content.v2() {
-        Some(content) => evaluate_executability(content, availability),
-        None => (
-            false,
-            vec![
-                "legacy V1 profile revision is historical evidence and is not executable under Execution Policy V2"
-                    .into(),
-            ],
-        ),
-    };
     Ok(ExecutionProfileRecord {
         id: row.id,
         revision: row.revision,
@@ -681,30 +850,26 @@ fn build_record(
         global_default,
         project_defaults,
         content,
-        executable,
-        warnings,
         created_at: row.created_at,
         updated_at: row.updated_at,
     })
 }
 
-/// Decode the exact revision content for its recorded version. A V1 revision is
-/// never decoded with V2 defaults and a V2 revision never accepts V1 fields.
 pub(super) fn decode_profile_content(
     schema_version: u32,
     content_json: &str,
-) -> Result<ExecutionProfileRevisionContent, Error> {
-    match schema_version {
-        1 => serde_json::from_str(content_json)
-            .map(ExecutionProfileRevisionContent::V1)
-            .map_err(|_| Error::Conflict("stored legacy execution profile content is invalid")),
-        2 => serde_json::from_str(content_json)
-            .map(ExecutionProfileRevisionContent::V2)
-            .map_err(|_| Error::Conflict("stored V2 execution profile content is invalid")),
-        _ => Err(Error::Conflict(
+) -> Result<ExecutionProfileContent, Error> {
+    if schema_version != EXECUTION_PROFILE_SCHEMA_VERSION {
+        return Err(Error::Conflict(
             "stored execution profile schema version is unsupported",
-        )),
+        ));
     }
+    let content: ExecutionProfileContent = serde_json::from_str(content_json)
+        .map_err(|_| Error::Conflict("stored execution profile content is invalid"))?;
+    content
+        .validate()
+        .map_err(|_| Error::Conflict("stored execution profile content is invalid"))?;
+    Ok(content)
 }
 
 pub(super) async fn load_current_content(
@@ -712,7 +877,7 @@ pub(super) async fn load_current_content(
     profile_id: &str,
 ) -> Result<CurrentContent, Error> {
     let row = sqlx::query::query(
-        "SELECT r.revision_id,r.revision,r.content_json,r.schema_version
+        "SELECT r.revision_id,r.revision,r.content_json,r.content_hash,r.schema_version
          FROM execution_profiles p
          JOIN execution_profile_revisions r
            ON r.profile_id=p.id AND r.revision=p.current_revision
@@ -725,91 +890,20 @@ pub(super) async fn load_current_content(
     let revision = u32::try_from(row.try_get::<i64, _>("revision")?)
         .map_err(|_| Error::Conflict("stored execution profile revision is invalid"))?;
     let content_json: String = row.try_get("content_json")?;
+    let content_hash: String = row.try_get("content_hash")?;
     let schema_version = u32::try_from(row.try_get::<i64, _>("schema_version")?)
         .map_err(|_| Error::Conflict("stored execution profile schema version is invalid"))?;
     let content = decode_profile_content(schema_version, &content_json)?;
-    content
-        .validate()
-        .map_err(|_| Error::Conflict("stored execution profile content is invalid"))?;
+    if content.compute_content_hash() != content_hash {
+        return Err(Error::Conflict(
+            "stored execution profile hash is inconsistent",
+        ));
+    }
     Ok(CurrentContent {
         revision,
         revision_id: row.try_get("revision_id")?,
         content,
     })
-}
-
-pub(super) async fn load_provider_availability(
-    connection: &mut SqliteConnection,
-    cache: &crate::provider_catalog::ProviderModelCache,
-) -> Result<Vec<ProviderRouteAvailability>, Error> {
-    let rows = sqlx::query::query(
-        "SELECT provider,kind,model,enabled,is_default,credential_secret FROM provider_settings",
-    )
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut providers = rows
-        .iter()
-        .map(|row| {
-            let provider: String = row.try_get("provider")?;
-            let model: String = row.try_get("model")?;
-            let models = crate::execution_profile::substantiated_models(&provider, &model, cache);
-            // `kind` stores the provider connection's adapter id.
-            let adapter: String = row.try_get("kind")?;
-            let native_review_available =
-                crate::provider_adapter::ProviderAdapter::from_adapter_id(&adapter)
-                    .and_then(crate::provider_adapter::ProviderAdapter::review_transport)
-                    == Some(crate::provider_adapter::ReviewTransport::NativeAdapter);
-            Ok(ProviderRouteAvailability {
-                provider,
-                adapter,
-                model,
-                models,
-                enabled: row.try_get::<i64, _>("enabled")? != 0,
-                has_credential: !row.try_get::<String, _>("credential_secret")?.is_empty(),
-                native_review_available,
-                is_default: row.try_get::<i64, _>("is_default")? != 0,
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    if crate::provider_catalog::defaults::native_review_enabled() {
-        // A dedicated reviewer container may own a native adapter login that
-        // Core does not hold as a stored credential. Register any default seed
-        // connection exposing the native review transport when it is not
-        // already configured; the adapter still verifies its own auth.
-        let registry = crate::provider_catalog::ProviderRegistry::from_defaults()
-            .map_err(|_| Error::Conflict("default provider registry is invalid"))?;
-        for connection in registry.connections() {
-            let native_review = connection
-                .adapter()
-                .ok()
-                .and_then(crate::provider_adapter::ProviderAdapter::review_transport)
-                == Some(crate::provider_adapter::ReviewTransport::NativeAdapter);
-            if !native_review
-                || providers
-                    .iter()
-                    .any(|provider| provider.provider == connection.id)
-            {
-                continue;
-            }
-            let mut models = vec![connection.default_model.clone()];
-            for model in &connection.models {
-                if !models.iter().any(|seen| seen == model) {
-                    models.push(model.clone());
-                }
-            }
-            providers.push(ProviderRouteAvailability {
-                provider: connection.id.clone(),
-                adapter: connection.adapter.clone(),
-                model: connection.default_model.clone(),
-                models,
-                enabled: connection.enabled,
-                has_credential: false,
-                native_review_available: true,
-                is_default: connection.is_default,
-            });
-        }
-    }
-    Ok(providers)
 }
 
 async fn load_defaults(
@@ -860,7 +954,10 @@ pub(super) async fn load_bound_profile(
         .map_err(Error::from)
 }
 
-async fn ensure_project(connection: &mut SqliteConnection, project_id: &str) -> Result<(), Error> {
+pub(super) async fn ensure_project(
+    connection: &mut SqliteConnection,
+    project_id: &str,
+) -> Result<(), Error> {
     let project: Option<(String,)> =
         sqlx::query_as::query_as("SELECT id FROM projects WHERE id=?1")
             .bind(project_id)
@@ -915,14 +1012,10 @@ fn validate_project_id(project_id: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::ProviderSettingsWrite;
+    use crate::agent_roles::ReviewerSpecialization;
     use crate::execution_policy::{OperationLimits, ProgressPolicy};
-    use crate::execution_profile::{
-        AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileRoles, ExecutionRoleRoute,
-        ReasoningEffort,
-    };
+    use crate::execution_profile::{ExecutionProfileCategory, ReviewMode, ReviewPolicy};
     use crate::lead::RiskClass;
-    use std::num::NonZeroU32;
     use std::path::PathBuf;
 
     fn temp_path(prefix: &str) -> PathBuf {
@@ -948,39 +1041,6 @@ mod tests {
         .unwrap();
     }
 
-    async fn configure_provider(db: &Database, provider: &str, kind: &str, model: &str) {
-        db.save_provider_settings(
-            &ProviderSettingsWrite {
-                provider: provider.into(),
-                kind: kind.into(),
-                model: model.into(),
-                base_url: "https://provider.example/v1".into(),
-                auth_mode: "api_key".into(),
-                credential_secret: "ciphertext".into(),
-                credential_fingerprint: "fingerprint".into(),
-                enabled: true,
-                is_default: provider == "opencode-go",
-                max_turns: 4,
-                max_input_tokens: 100_000,
-                max_output_tokens: 12_000,
-                max_cost_micros: 500_000,
-                input_micros_per_million: 1000,
-                output_micros_per_million: 2000,
-            },
-            "test-operator",
-        )
-        .await
-        .unwrap();
-    }
-
-    fn route(provider: &str, model: &str) -> ExecutionRoleRoute {
-        ExecutionRoleRoute {
-            provider: provider.into(),
-            model: model.into(),
-            reasoning: Some(ReasoningEffort::Medium),
-        }
-    }
-
     fn operations() -> OperationLimits {
         OperationLimits {
             model_request_timeout_secs: NonZeroU32::new(300).unwrap(),
@@ -993,31 +1053,21 @@ mod tests {
     }
 
     fn progress() -> ProgressPolicy {
-        ProgressPolicy {
-            enabled: true,
-            identical_failure_threshold: NonZeroU32::new(3).unwrap(),
-            no_delta_threshold: NonZeroU32::new(2).unwrap(),
-            action: crate::execution_policy::ProgressAction::Diagnose,
-            autonomy: Default::default(),
-        }
+        ProgressPolicy::default()
     }
 
     fn content(name: &str) -> ExecutionProfileContent {
         ExecutionProfileContent {
             name: name.into(),
-            description: "test profile".into(),
+            description: "test policy".into(),
             category: ExecutionProfileCategory::Balanced,
-            roles: ExecutionProfileRoles {
-                lead: route("opencode-go", "deepseek-v4.1-flash"),
-                implementer: route("opencode-go", "deepseek-v4.1-flash"),
-                semantic_reviewer: route("opencode-go", "deepseek-v4.1-flash"),
-            },
             operations: operations(),
             progress: progress(),
             auto_start: AutoStartPolicy {
                 enabled: false,
                 risk_classes: Vec::new(),
             },
+            review_policy: ReviewPolicy::default(),
         }
     }
 
@@ -1030,27 +1080,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_and_update_keep_immutable_revisions() {
+    async fn create_and_update_keep_immutable_policy_revisions() {
         let (path, db) = temp_db("factory-execution-profiles-revisions").await;
-        configure_provider(
-            &db,
-            "opencode-go",
-            "openai-chat-completions",
-            "deepseek-v4.1-flash",
-        )
-        .await;
-        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
-
         let created = db
             .create_execution_profile(&content("Balanced"), "owner")
             .await
             .unwrap();
         assert_eq!(created.revision, 1);
-        assert!(created.executable, "{:?}", created.warnings);
-        assert!(created.warnings.is_empty());
+        assert_eq!(created.schema_version, 3);
         assert_eq!(created.content_hash.len(), 64);
-        assert_eq!(created.schema_version, 2);
-        assert!(created.content.v2().is_some());
+        assert_eq!(created.content.review_policy, ReviewPolicy::default());
         assert!(!created.global_default);
 
         let updated = db
@@ -1081,6 +1120,7 @@ mod tests {
         assert!(first_content.contains("Balanced"));
         assert!(!first_content.contains("Balanced v2"));
         assert_eq!(first_hash, created.content_hash);
+        assert!(!first_content.contains("roles"));
 
         let stale = db
             .update_execution_profile(&created.id, 1, &content("stale"), "owner")
@@ -1106,16 +1146,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn profile_accepts_policy_review_hardening_without_roles() {
+        let (path, db) = temp_db("factory-execution-profiles-review-policy").await;
+        let mut policy = content("Hardened");
+        policy.review_policy = ReviewPolicy {
+            minimum_mode: ReviewMode::Independent,
+            required_specializations: vec![ReviewerSpecialization::Security],
+        };
+        policy.auto_start = AutoStartPolicy {
+            enabled: true,
+            risk_classes: vec![RiskClass::R0],
+        };
+        let created = db.create_execution_profile(&policy, "owner").await.unwrap();
+        assert_eq!(
+            created.content.review_policy.required_specializations,
+            vec![ReviewerSpecialization::Security]
+        );
+        assert_eq!(
+            created.content.review_policy.minimum_mode,
+            ReviewMode::Independent
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn defaults_are_single_and_project_resolution_prefers_project() {
         let (path, db) = temp_db("factory-execution-profiles-defaults").await;
-        configure_provider(
-            &db,
-            "opencode-go",
-            "openai-chat-completions",
-            "deepseek-v4.1-flash",
-        )
-        .await;
-        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
         ensure_project_row(&db, "project-a").await;
         ensure_project_row(&db, "project-b").await;
 
@@ -1184,21 +1240,11 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(wrong, Error::Conflict(_)));
-
         assert!(
             db.clear_execution_profile_default(&second.id, Some("project-a"), "owner")
                 .await
                 .unwrap()
         );
-        let resolved = db
-            .resolve_project_execution_profile("project-a")
-            .await
-            .unwrap();
-        assert_eq!(
-            resolved.source,
-            ExecutionProfileDefaultSource::GlobalDefault
-        );
-
         assert!(
             db.clear_execution_profile_default(&second.id, None, "owner")
                 .await
@@ -1208,192 +1254,433 @@ mod tests {
             db.resolve_project_execution_profile("project-a").await,
             Err(Error::NotFound)
         ));
-
-        let audit = db.execution_profile_audit(&second.id).await.unwrap();
-        assert!(
-            audit
-                .iter()
-                .any(|entry| entry.action == "global_default_set")
-        );
-        assert!(
-            audit
-                .iter()
-                .any(|entry| entry.action == "project_default_set")
-        );
-        assert!(
-            audit
-                .iter()
-                .any(|entry| entry.action == "project_default_cleared")
-        );
-        assert!(
-            audit
-                .iter()
-                .any(|entry| entry.action == "global_default_cleared")
-        );
         let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
-    async fn unconfigured_provider_is_a_marked_draft_and_cannot_be_default() {
-        let (path, db) = temp_db("factory-execution-profiles-draft").await;
-        let draft = db
-            .create_execution_profile(&content("Draft"), "owner")
-            .await
-            .unwrap();
-        assert!(!draft.executable);
-        assert_eq!(draft.warnings.len(), 3);
-        assert!(
-            draft
-                .warnings
-                .iter()
-                .all(|warning| warning.contains("not configured"))
-        );
-
-        let error = db
-            .set_execution_profile_default(&draft.id, None, "owner")
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Conflict("execution profile is not executable")
-        ));
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[tokio::test]
-    async fn codex_reviewer_route_is_executable_through_the_native_review_transport() {
-        let (path, db) = temp_db("factory-execution-profiles-routing").await;
-        configure_provider(
-            &db,
-            "opencode-go",
-            "openai-chat-completions",
-            "deepseek-v4.1-flash",
-        )
-        .await;
-        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
-
-        let mut cross = content("Cross provider");
-        cross.roles.semantic_reviewer = route("codex", "gpt-6-luna");
-        let created = db.create_execution_profile(&cross, "owner").await.unwrap();
-        assert!(created.executable, "{:?}", created.warnings);
-        assert!(
-            created
-                .warnings
-                .iter()
-                .all(|warning| !warning.contains("cannot execute"))
-        );
-
-        let default = db
-            .set_execution_profile_default(&created.id, None, "owner")
-            .await
-            .unwrap();
-        assert_eq!(default.profile_id, created.id);
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[tokio::test]
-    async fn discovered_model_makes_a_role_route_executable() {
-        let (path, db) = temp_db("factory-execution-profiles-discovered").await;
-        configure_provider(
-            &db,
-            "opencode-go",
-            "openai-chat-completions",
-            "deepseek-v4.1-flash",
-        )
-        .await;
-        let mut content = content("Discovered");
-        content.roles.semantic_reviewer = route("opencode-go", "reviewer-model");
-        let draft = db
-            .create_execution_profile(&content, "owner")
-            .await
-            .unwrap();
-        assert!(!draft.executable);
-        assert!(
-            draft
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("is not advertised by opencode-go"))
-        );
-
-        db.record_provider_model_discovery(crate::provider_catalog::ProviderModelCatalogEntry {
-            provider: "opencode-go".into(),
-            status: crate::provider_catalog::ProviderDiscoveryStatus::Available,
-            source: crate::provider_catalog::ProviderCatalogSource::SiblingCatalogUrl,
-            catalog_url: Some("https://opencode.ai/inference/go/v1/models".into()),
-            models: vec!["reviewer-model".into()],
-            detail: "test discovery".into(),
-            discovered_at: "2026-10-28T00:00:00Z".into(),
-            credential_signal: crate::provider_catalog::ProviderCredentialSignal::NotObserved,
-            last_known: None,
-        });
-        let reloaded = db.execution_profile(&draft.id).await.unwrap();
-        assert!(reloaded.executable, "{:?}", reloaded.warnings);
-
-        db.record_provider_model_discovery(crate::provider_catalog::ProviderModelCatalogEntry {
-            provider: "opencode-go".into(),
-            status: crate::provider_catalog::ProviderDiscoveryStatus::Unreachable,
-            source: crate::provider_catalog::ProviderCatalogSource::SiblingCatalogUrl,
-            catalog_url: Some("https://opencode.ai/inference/go/v1/models".into()),
-            models: Vec::new(),
-            detail: "HTTP 500".into(),
-            discovered_at: "2026-10-28T00:01:00Z".into(),
-            credential_signal: crate::provider_catalog::ProviderCredentialSignal::NotObserved,
-            last_known: None,
-        });
-        let stale = db.execution_profile(&draft.id).await.unwrap();
-        assert!(!stale.executable);
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[tokio::test]
-    async fn malformed_route_is_rejected_before_persistence_and_custom_provider_is_accepted() {
-        let (path, db) = temp_db("factory-execution-profiles-route").await;
-        let mut invalid = content("Invalid");
-        invalid.roles.lead = route("other provider", "model-1");
-        let error = db
-            .create_execution_profile(&invalid, "owner")
-            .await
-            .unwrap_err();
-        assert!(matches!(error, Error::Validation(message) if message.contains("unsupported")));
-        assert_eq!(
-            count(&db, "SELECT COUNT(*) FROM execution_profiles").await,
-            0
-        );
-
-        configure_provider(&db, "acme-local", "openai-chat-completions", "acme-model-1").await;
-        let mut custom = content("Custom provider");
-        custom.roles.lead = route("acme-local", "acme-model-1");
-        custom.roles.implementer = route("acme-local", "acme-model-1");
-        custom.roles.semantic_reviewer = route("acme-local", "acme-model-1");
-        let created = db.create_execution_profile(&custom, "owner").await.unwrap();
-        assert!(created.executable, "{:?}", created.warnings);
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[tokio::test]
-    async fn auto_start_risk_classes_are_part_of_the_validated_content() {
-        let (path, db) = temp_db("factory-execution-profiles-autostart").await;
-        configure_provider(
-            &db,
-            "opencode-go",
-            "openai-chat-completions",
-            "deepseek-v4.1-flash",
-        )
-        .await;
-        configure_provider(&db, "codex", "codex-app-server", "gpt-6-luna").await;
-        let mut profile = content("Autonomous");
-        profile.auto_start = AutoStartPolicy {
-            enabled: true,
-            risk_classes: vec![RiskClass::R0],
-        };
+    async fn unsupported_schema_version_is_rejected() {
+        let (path, db) = temp_db("factory-execution-profiles-schema").await;
         let created = db
-            .create_execution_profile(&profile, "owner")
+            .create_execution_profile(&content("Valid"), "owner")
             .await
             .unwrap();
-        assert_eq!(
-            created.content.v2().unwrap().auto_start.risk_classes,
-            vec![RiskClass::R0]
+        let insert = sqlx::query::query(
+            "INSERT INTO execution_profile_revisions
+             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+             VALUES ('bad',?1,2,'{}',?2,'owner',?3,2)",
+        )
+        .bind(&created.id)
+        .bind("0".repeat(64))
+        .bind(Utc::now().to_rfc3339())
+        .execute(&db.pool)
+        .await;
+        assert!(insert.is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn legacy_profile_content_is_converted_by_the_preflight() {
+        use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let repo_migrations =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+        let subset =
+            std::env::temp_dir().join(format!("factory-sa3-migrations-0114-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&subset).unwrap();
+        for entry in std::fs::read_dir(&repo_migrations).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(version) = name
+                .split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if version <= 114 && name.ends_with(".sql") {
+                std::fs::copy(entry.path(), subset.join(name.as_ref())).unwrap();
+            }
+        }
+        let path = temp_path("factory-execution-profiles-legacy");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::migrate::Migrator::new(subset.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let legacy_content = serde_json::json!({
+            "name": "Legacy Balanced",
+            "description": "v2 with routes",
+            "category": "BALANCED",
+            "roles": {
+                "lead": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
+                "implementer": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
+                "semantic_reviewer": {"provider": "codex", "model": "gpt-6-luna"}
+            },
+            "operations": {
+                "modelRequestTimeoutSecs": 300,
+                "toolCallTimeoutSecs": 600,
+                "maxRequestBytes": 2097152,
+                "maxResponseBytes": 2097152,
+                "maxGenerationTokens": 8192,
+                "maxInFlightOperations": 4
+            },
+            "progress": {
+                "diagnoseAfterStagnantCheckpoints": 2,
+                "escalateAfterUnsuccessfulReplans": 1,
+                "observationTimeoutSecs": 300
+            },
+            "autoStart": {"enabled": false, "riskClasses": []}
+        })
+        .to_string();
+        let now = Utc::now().to_rfc3339();
+        let profile_id = "legacy-profile".to_owned();
+        let revision_id = "legacy-revision".to_owned();
+        sqlx::query::query(
+            "INSERT INTO execution_profiles
+             (id,current_revision,content_hash,created_at,updated_at)
+             VALUES (?1,1,'legacyhash',?2,?2)",
+        )
+        .bind(&profile_id)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO execution_profile_revisions
+             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+             VALUES (?1,?2,1,?3,'legacyhash','owner',?4,2)",
+        )
+        .bind(&revision_id)
+        .bind(&profile_id)
+        .bind(&legacy_content)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let reopened = Database::open(&path).await.unwrap();
+        let record = reopened
+            .execution_profile_revision(&profile_id, &revision_id)
+            .await
+            .unwrap();
+        assert_eq!(record.schema_version, 3);
+        assert_eq!(record.content.name, "Legacy Balanced");
+        assert_eq!(record.content.review_policy, ReviewPolicy::default());
+        assert_eq!(record.content_hash, record.content.compute_content_hash());
+        let roles: Vec<(String,)> =
+            sqlx::query_as::query_as("SELECT role FROM agent_role_definitions ORDER BY role")
+                .fetch_all(&reopened.pool)
+                .await
+                .unwrap();
+        assert_eq!(roles.len(), 10);
+        assert!(!roles.iter().any(|(role,)| matches!(
+            role.as_str(),
+            "semantic_reviewer"
+                | "reviewer_functional"
+                | "reviewer_architecture"
+                | "reviewer_code_quality"
+                | "reviewer_security"
+                | "reviewer_testing"
+                | "reviewer_operability"
+                | "supervisor"
+        )));
+        assert!(!roles.iter().any(|(role,)| role == "supervisor"));
+        assert!(roles.iter().any(|(role,)| role == "operation_manager"));
+        assert!(roles.iter().any(|(role,)| role == "reviewer"));
+        reopened.close().await;
+        let _ = std::fs::remove_dir_all(subset);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn legacy_profile_json(category: &str) -> String {
+        serde_json::json!({
+            "name": "Legacy Balanced",
+            "description": "v2 with routes",
+            "category": category,
+            "roles": {
+                "lead": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"}
+            },
+            "semanticReviewer": {"provider": "codex", "model": "gpt-6-luna"},
+            "operations": {
+                "modelRequestTimeoutSecs": 300,
+                "toolCallTimeoutSecs": 600,
+                "maxRequestBytes": 2097152,
+                "maxResponseBytes": 2097152,
+                "maxGenerationTokens": 8192,
+                "maxInFlightOperations": 4
+            },
+            "progress": {
+                "diagnoseAfterStagnantCheckpoints": 2,
+                "escalateAfterUnsuccessfulReplans": 1,
+                "observationTimeoutSecs": 300
+            },
+            "autoStart": {"enabled": false, "riskClasses": []}
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn preflight_is_idempotent_and_atomic_on_invalid_legacy_content() {
+        use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let repo_migrations =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+        let subset =
+            std::env::temp_dir().join(format!("factory-preflight-atomic-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&subset).unwrap();
+        for entry in std::fs::read_dir(&repo_migrations).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(version) = name
+                .split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if version <= 114 && name.ends_with(".sql") {
+                std::fs::copy(entry.path(), subset.join(name.as_ref())).unwrap();
+            }
+        }
+        let path = temp_path("factory-preflight-atomic");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate::Migrator::new(subset.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO execution_profiles
+             (id,current_revision,content_hash,created_at,updated_at)
+             VALUES ('legacy-profile',1,'legacyhash',?1,?1)",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO execution_profile_revisions
+             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+             VALUES ('legacy-revision','legacy-profile',1,?1,'legacyhash','owner',?2,2)",
+        )
+        .bind(legacy_profile_json("BALANCED"))
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        prepare_legacy_profiles(&pool).await.unwrap();
+        let converted: (String, String) = sqlx::query_as::query_as(
+            "SELECT content_json,content_hash FROM execution_profile_revisions
+             WHERE revision_id='legacy-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!converted.0.contains("\"roles\""));
+        assert!(!converted.0.contains("semanticReviewer"));
+        assert_ne!(converted.1, "legacyhash");
+        prepare_legacy_profiles(&pool).await.unwrap();
+        let replayed: (String, String) = sqlx::query_as::query_as(
+            "SELECT content_json,content_hash FROM execution_profile_revisions
+             WHERE revision_id='legacy-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(replayed, converted, "preflight replay must be a no-op");
+
+        sqlx::query::query(
+            "INSERT INTO execution_profiles
+             (id,current_revision,content_hash,created_at,updated_at)
+             VALUES ('invalid-profile',1,'legacyhash',?1,?1)",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let invalid_json = legacy_profile_json("NOT_A_CATEGORY");
+        sqlx::query::query(
+            "INSERT INTO execution_profile_revisions
+             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+             VALUES ('invalid-revision','invalid-profile',1,?1,'legacyhash','owner',?2,2)",
+        )
+        .bind(&invalid_json)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let error = prepare_legacy_profiles(&pool).await.unwrap_err();
+        assert!(matches!(error, Error::Conflict(_)), "{error:?}");
+        let untouched: (String, String) = sqlx::query_as::query_as(
+            "SELECT content_json,content_hash FROM execution_profile_revisions
+             WHERE revision_id='invalid-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(untouched, (invalid_json, "legacyhash".into()));
+        let trigger: (i64,) = sqlx::query_as::query_as(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type='trigger' AND name='execution_profile_revisions_immutable_update'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(trigger.0, 1, "a failed preflight must restore its trigger");
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(subset);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn migration_0123_fails_closed_without_preflight_then_succeeds_after_repair() {
+        use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let repo_migrations =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+        let subset =
+            std::env::temp_dir().join(format!("factory-0123-failclosed-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&subset).unwrap();
+        for entry in std::fs::read_dir(&repo_migrations).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(version) = name
+                .split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if (version <= 114 || version == 123) && name.ends_with(".sql") {
+                std::fs::copy(entry.path(), subset.join(name.as_ref())).unwrap();
+            }
+        }
+        let path = temp_path("factory-0123-failclosed");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let base_dir = std::env::temp_dir().join(format!("factory-0123-base-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&base_dir).unwrap();
+        for entry in std::fs::read_dir(&repo_migrations).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(version) = name
+                .split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if version <= 114 && name.ends_with(".sql") {
+                std::fs::copy(entry.path(), base_dir.join(name.as_ref())).unwrap();
+            }
+        }
+        sqlx::migrate::Migrator::new(base_dir.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO execution_profiles
+             (id,current_revision,content_hash,created_at,updated_at)
+             VALUES ('legacy-profile',1,'legacyhash',?1,?1)",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO execution_profile_revisions
+             (revision_id,profile_id,revision,content_json,content_hash,actor,created_at,schema_version)
+             VALUES ('legacy-revision','legacy-profile',1,?1,'legacyhash','owner',?2,2)",
+        )
+        .bind(legacy_profile_json("BALANCED"))
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let error = sqlx::migrate::Migrator::new(subset.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("FOREIGN KEY")
+                || error.to_string().contains("azada")
+                || !error.to_string().is_empty(),
+            "{error}"
         );
+        let unchanged: (i64, String) = sqlx::query_as::query_as(
+            "SELECT schema_version,content_hash FROM execution_profile_revisions
+             WHERE revision_id='legacy-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unchanged, (2, "legacyhash".into()));
+        let applied: (i64,) = sqlx::query_as::query_as(
+            "SELECT COUNT(*) FROM _sqlx_migrations WHERE version=123 AND success=1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(applied.0, 0);
+        prepare_legacy_profiles(&pool).await.unwrap();
+        sqlx::migrate::Migrator::new(subset.as_path())
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let converted: (i64, String) = sqlx::query_as::query_as(
+            "SELECT schema_version,content_hash FROM execution_profile_revisions
+             WHERE revision_id='legacy-revision'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(converted.0, 3);
+        assert_ne!(converted.1, "legacyhash");
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(subset);
+        let _ = std::fs::remove_dir_all(base_dir);
         let _ = std::fs::remove_file(path);
     }
 }

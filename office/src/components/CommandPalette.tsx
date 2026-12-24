@@ -68,7 +68,7 @@ export function CommandPalette({
                 setActiveIndex(0);
               }}
               role="combobox"
-              aria-expanded="true"
+              aria-expanded={results.length > 0}
               aria-controls="command-results"
               aria-activedescendant={
                 results.length > 0 ? `command-option-${activeIndex}` : undefined

@@ -1162,6 +1162,41 @@ pub struct WorkGraphModel {
     pub risks: Vec<String>,
 }
 
+/// Exact `factory.work_graph.v1` Planner output. The WorkGraph is always
+/// accompanied by the mandatory `reviewPlan`; Core decodes the whole object in
+/// one schema/domain pass and then validates the review plan against the
+/// deterministic floor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PlannerWorkGraphModel {
+    pub units: Vec<PlannedWorkUnit>,
+    #[serde(default)]
+    pub assumptions: Vec<String>,
+    #[serde(default)]
+    pub risks: Vec<String>,
+    pub review_plan: crate::planning::ReviewPlan,
+}
+
+impl PlannerWorkGraphModel {
+    pub fn graph(&self) -> WorkGraphModel {
+        WorkGraphModel {
+            units: self.units.clone(),
+            assumptions: self.assumptions.clone(),
+            risks: self.risks.clone(),
+        }
+    }
+}
+
+impl From<PlannerWorkGraphModel> for WorkGraphModel {
+    fn from(model: PlannerWorkGraphModel) -> Self {
+        WorkGraphModel {
+            units: model.units,
+            assumptions: model.assumptions,
+            risks: model.risks,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidatedWorkGraph {
@@ -1515,12 +1550,12 @@ pub fn compile_spec(draft: &SpecDraftModel, revision: u32) -> Result<FrozenSpec,
         risks: draft.risks.clone(),
         spec_sha256: String::new(),
     };
-    frozen.spec_sha256 = spec_content_sha256(&frozen);
+    frozen.spec_sha256 = spec_content_sha256(&frozen)?;
     Ok(frozen)
 }
 
 /// Stable digest of the frozen content, excluding the digest field itself.
-pub fn spec_content_sha256(spec: &FrozenSpec) -> String {
+pub fn spec_content_sha256(spec: &FrozenSpec) -> Result<String, String> {
     let canonical = serde_json::to_vec(&serde_json::json!({
         "revision": spec.revision,
         "summary": spec.summary,
@@ -1528,8 +1563,8 @@ pub fn spec_content_sha256(spec: &FrozenSpec) -> String {
         "assumptions": spec.assumptions,
         "risks": spec.risks,
     }))
-    .expect("frozen spec is serializable");
-    sha256_hex(&canonical)
+    .map_err(|error| format!("frozen spec encoding failed: {error}"))?;
+    Ok(sha256_hex(&canonical))
 }
 
 #[cfg(test)]

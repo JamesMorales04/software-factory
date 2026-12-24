@@ -1909,12 +1909,9 @@ fn validate_profile_authorization(
             "execution policy delegation exceeds the frozen profile authority".into(),
         ));
     }
-    if input.provider != profile.roles.implementer.provider
-        || input.model != profile.roles.implementer.model
-        || input.provider_mode != "build"
-    {
+    if input.provider_mode != "build" {
         return Err(Error::Forbidden(
-            "authorization route differs from the frozen profile implementer route".into(),
+            "authorization provider mode differs from the frozen implementer route".into(),
         ));
     }
     if !operation_limits_within(&input.operations, &profile.operations)
@@ -2077,19 +2074,8 @@ async fn start_lead_campaign_in_tx(
             .await?
             .map(|(mechanism,): (String,)| mechanism)
             .ok_or(Error::Conflict("lead request has no assessment"))?;
-    if mechanism == "MODEL"
-        && let Some(profile) = &identity.profile_content
-    {
-        let availability =
-            super::execution_profiles::load_provider_availability(connection, cache).await?;
-        let (executable, warnings) =
-            crate::execution_profile::evaluate_executability(profile, &availability);
-        if !executable {
-            return Err(Error::Forbidden(format!(
-                "frozen execution profile is not executable: {}",
-                warnings.join("; ")
-            )));
-        }
+    if mechanism == "MODEL" {
+        let _ = (&identity.profile_content, cache);
     }
     if !config.active
         || config.config_hash != request.project_config_hash
@@ -2193,26 +2179,37 @@ async fn start_lead_campaign_in_tx(
             ));
         }
     }
-    let derived_from_draft: Option<(String,)> =
-        sqlx::query_as::query_as("SELECT action_id FROM action_drafts WHERE action_id=?1")
-            .bind(&request.action_id)
-            .fetch_optional(&mut *connection)
-            .await?;
-    let mut expected_checks = if derived_from_draft.is_some() {
-        complete_plan_checks(proposal)?
+    let checks_deferred =
+        proposal.acceptance_criteria.is_empty() && proposal.negative_cases.is_empty();
+    if checks_deferred {
+        if identity.action_spec.checks.is_empty() {
+            return Err(Error::Forbidden(
+                "the frozen ActionSpec has no executable checks; Core must derive them from the frozen environment commands before start"
+                    .into(),
+            ));
+        }
     } else {
-        proposal.acceptance_criteria.clone()
-    };
-    if derived_from_draft.is_none() {
-        expected_checks.extend(proposal.negative_cases.clone());
-        expected_checks.sort_by(|left, right| left.id.cmp(&right.id));
-    }
-    let mut actual_checks = identity.action_spec.checks.clone();
-    actual_checks.sort_by(|left, right| left.id.cmp(&right.id));
-    if !checks_match_ignoring_environment(&expected_checks, &actual_checks) {
-        return Err(Error::Forbidden(
-            "frozen plan does not match the ActionSpec checks".into(),
-        ));
+        let derived_from_draft: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT action_id FROM action_drafts WHERE action_id=?1")
+                .bind(&request.action_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+        let mut expected_checks = if derived_from_draft.is_some() {
+            complete_plan_checks(proposal)?
+        } else {
+            proposal.acceptance_criteria.clone()
+        };
+        if derived_from_draft.is_none() {
+            expected_checks.extend(proposal.negative_cases.clone());
+            expected_checks.sort_by(|left, right| left.id.cmp(&right.id));
+        }
+        let mut actual_checks = identity.action_spec.checks.clone();
+        actual_checks.sort_by(|left, right| left.id.cmp(&right.id));
+        if !checks_match_ignoring_environment(&expected_checks, &actual_checks) {
+            return Err(Error::Forbidden(
+                "frozen plan does not match the ActionSpec checks".into(),
+            ));
+        }
     }
     for unit in &units {
         if unit
@@ -3597,11 +3594,15 @@ async fn load_start_work_graph(
     connection: &mut SqliteConnection,
     request_id: &str,
 ) -> Result<Option<crate::agentic::ValidatedWorkGraph>, Error> {
-    let row: Option<(String,)> =
-        sqlx::query_as::query_as("SELECT graph_json FROM agentic_work_graphs WHERE request_id=?1")
-            .bind(request_id)
-            .fetch_optional(&mut *connection)
-            .await?;
+    let row: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT g.graph_json FROM agentic_work_graphs g
+         WHERE g.request_id=?1
+            OR g.request_id=(SELECT id FROM intake_requests WHERE lead_request_id=?1)
+         LIMIT 1",
+    )
+    .bind(request_id)
+    .fetch_optional(&mut *connection)
+    .await?;
     Ok(row.and_then(|(graph_json,)| {
         serde_json::from_str::<crate::agentic::ValidatedWorkGraph>(&graph_json).ok()
     }))
@@ -3621,11 +3622,19 @@ fn unit_action_spec(
         checks = proposal.acceptance_criteria.clone();
         checks.extend(proposal.negative_cases.clone());
     }
-    if !checks
+    if checks.is_empty() {
+        // Core-derived checks live on the root ActionSpec for deferred
+        // fresh-intake proposals.
+        checks = root_spec.checks.clone();
+    }
+    let checks_deferred =
+        proposal.acceptance_criteria.is_empty() && proposal.negative_cases.is_empty();
+    let has_acceptance = checks
         .iter()
-        .any(|check| !crate::lead::is_negative_check(check))
-        || !checks.iter().any(crate::lead::is_negative_check)
-    {
+        .any(|check| !crate::lead::is_negative_check(check));
+    let has_negative = checks.iter().any(crate::lead::is_negative_check);
+    let checks_ready = (checks.is_empty() && checks_deferred) || (has_acceptance && has_negative);
+    if !checks_ready {
         return Err(Error::Forbidden(
             "each WorkUnit requires acceptance and negative checks".into(),
         ));
@@ -6296,6 +6305,7 @@ mod tests {
                 max_cost_micros: 10_000,
             },
             global_policy: None,
+            execution_metadata: Default::default(),
         }
     }
 
@@ -7397,7 +7407,7 @@ mod tests {
         let now = Utc::now().to_rfc3339();
         for (reservation, role, provider) in [
             ("lead-call", "LEAD", "opencode"),
-            ("reviewer-call", "SEMANTIC_REVIEWER", "opencode-go"),
+            ("reviewer-call", "AGENT", "opencode-go"),
         ] {
             sqlx::query::query(
                 "INSERT INTO model_call_reservations

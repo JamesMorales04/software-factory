@@ -22,17 +22,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    agent_roles::{AgentFallbackPolicy, AgentFallbackRoute, AgentThinking},
+    agent_roles::{
+        AgentSupervisorPolicy, AgentThinking, MAX_MODEL_CHARS, MAX_PROVIDER_CHARS,
+        ReviewerSpecialization,
+    },
     agent_tools::{
         AgentToolAcquisitionPolicy, AgentToolCatalogEntry, AgentToolCatalogSourceKind,
         ToolCapabilityClass, ToolGrantScope, is_role_slug, is_source_id, is_tool_id, schema_sha256,
         validate_tool_schema,
     },
     autonomy_charter::{AUTONOMY_CHARTER_SCHEMA_VERSION, AutonomyBudgets, AutonomyCharter},
-    execution_policy::{OperationLimits, ProgressPolicy},
-    execution_profile::{
-        AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileContent, ExecutionProfileRoles,
-    },
+    execution_profile::ExecutionProfileContent,
     lead::{
         DocumentationBaseline, LicensePolicy, ProjectEnvironmentConfig, QualityPolicy,
         validate_repository_paths, validate_taxonomy_tokens,
@@ -50,6 +50,8 @@ use crate::{
 pub const PORTABLE_CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_OFFICE_PORT: u16 = 8893;
 pub const LOCAL_CONFIG_FILE_NAME: &str = "factory.local.json";
+pub const ROUTE_ENV_PREFIX: &str = "FACTORY_AGENT_ROUTE_";
+pub const REVIEWER_ROUTE_ENV_PREFIX: &str = "FACTORY_REVIEWER_ROUTE_";
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +101,13 @@ impl fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {}
+
+fn route_error(code: &'static str, message: impl Into<String>) -> ConfigError {
+    ConfigError {
+        code,
+        message: message.into(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -310,52 +319,6 @@ impl PortableProvider {
                 self.id
             )));
         }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PortableExecutionProfile {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default = "default_profile_category")]
-    pub category: ExecutionProfileCategory,
-    pub roles: ExecutionProfileRoles,
-    pub operations: OperationLimits,
-    #[serde(default)]
-    pub progress: ProgressPolicy,
-    pub auto_start: AutoStartPolicy,
-}
-
-fn default_profile_category() -> ExecutionProfileCategory {
-    ExecutionProfileCategory::Balanced
-}
-
-impl PortableExecutionProfile {
-    pub fn content(&self) -> ExecutionProfileContent {
-        ExecutionProfileContent {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            category: self.category,
-            roles: self.roles.clone(),
-            operations: self.operations,
-            progress: self.progress,
-            auto_start: self.auto_start.clone(),
-        }
-    }
-
-    pub fn validate(&self) -> Result<(), ConfigError> {
-        if !is_bounded_id(&self.id, 128) {
-            return Err(ConfigError::invalid(
-                "executionProfiles[].id must be a bounded identifier",
-            ));
-        }
-        self.content().validate().map_err(|error| {
-            ConfigError::invalid(format!("executionProfiles[{}]: {error}", self.id))
-        })?;
         Ok(())
     }
 }
@@ -960,73 +923,247 @@ pub struct IntegrationsSection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PortableAgentRoleRoute {
-    pub enabled: bool,
+pub struct AgentRouteConfig {
     pub provider: String,
     pub model: String,
-    #[serde(default)]
-    pub base_url: String,
     pub thinking: AgentThinking,
-    pub max_input_tokens: u32,
-    pub max_output_tokens: u32,
-    pub timeout_seconds: u32,
-    pub max_retries: u32,
-    pub max_concurrency: u32,
-    pub fallback_policy: AgentFallbackPolicy,
+}
+
+impl AgentRouteConfig {
+    fn validate(&self, field: &str) -> Result<(), ConfigError> {
+        if self.provider.is_empty()
+            || self.provider.len() > MAX_PROVIDER_CHARS
+            || self.provider.trim() != self.provider
+            || self
+                .provider
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(ConfigError::invalid(format!(
+                "{field}.provider must be a bounded non-whitespace provider id"
+            )));
+        }
+        if self.model.len() > MAX_MODEL_CHARS {
+            return Err(ConfigError::invalid(format!(
+                "{field}.model exceeds the model length bound"
+            )));
+        }
+        validate_model(&self.model)
+            .map_err(|message| ConfigError::invalid(format!("{field}.model: {message}")))?;
+        Ok(())
+    }
+}
+
+/// Reviewer route config with optional per-specialization provider/model
+/// overrides. Every specialization without an override inherits the base route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReviewerRouteConfig {
+    pub provider: String,
+    pub model: String,
+    pub thinking: AgentThinking,
     #[serde(default)]
-    pub fallback: Option<AgentFallbackRoute>,
+    pub specialization_overrides: BTreeMap<ReviewerSpecialization, AgentRouteConfig>,
+}
+
+impl ReviewerRouteConfig {
+    pub fn base_route(&self) -> AgentRouteConfig {
+        AgentRouteConfig {
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            thinking: self.thinking,
+        }
+    }
+
+    /// Resolve one reviewer specialization: an explicit override or the base
+    /// reviewer route, never a missing or synthesized route.
+    pub fn route_for(&self, specialization: ReviewerSpecialization) -> AgentRouteConfig {
+        self.specialization_overrides
+            .get(&specialization)
+            .cloned()
+            .unwrap_or_else(|| self.base_route())
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        self.base_route().validate("reviewer")?;
+        for (specialization, route) in &self.specialization_overrides {
+            route.validate(&format!(
+                "reviewer.specializationOverrides.{}",
+                specialization.as_str()
+            ))?;
+        }
+        Ok(())
+    }
+}
+
+/// Canonical `agents.routes` table. All ten role entries are required in a
+/// complete config; `spec_manager` and `operation_manager` keep their canonical
+/// role-slug keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRoutesConfig {
+    #[serde(default)]
+    pub lead: Option<AgentRouteConfig>,
+    #[serde(default)]
+    pub triage: Option<AgentRouteConfig>,
+    #[serde(default)]
+    pub planner: Option<AgentRouteConfig>,
+    #[serde(default)]
+    pub spec_manager: Option<AgentRouteConfig>,
+    #[serde(default)]
+    pub explorer: Option<AgentRouteConfig>,
+    #[serde(default)]
+    pub librarian: Option<AgentRouteConfig>,
+    #[serde(default)]
+    pub implementer: Option<AgentRouteConfig>,
+    #[serde(default)]
+    pub repairer: Option<AgentRouteConfig>,
+    #[serde(default)]
+    pub reviewer: Option<ReviewerRouteConfig>,
+    #[serde(default)]
+    pub operation_manager: Option<AgentRouteConfig>,
+}
+
+impl AgentRoutesConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.lead.is_none() {
+            return Err(route_error(
+                "LEAD_ROUTE_REQUIRED",
+                "a lead route is required",
+            ));
+        }
+        for (role, route) in self.role_routes() {
+            let Some(route) = route else {
+                return Err(route_error(
+                    "ROLE_ROUTE_MISSING",
+                    format!("a route is required for role {role}"),
+                ));
+            };
+            route.validate(role)?;
+        }
+        self.reviewer
+            .as_ref()
+            .ok_or_else(|| {
+                route_error(
+                    "ROLE_ROUTE_MISSING",
+                    "a route is required for role reviewer",
+                )
+            })?
+            .validate()?;
+        Ok(())
+    }
+
+    fn role_routes(&self) -> [(&'static str, Option<&AgentRouteConfig>); 9] {
+        [
+            ("lead", self.lead.as_ref()),
+            ("triage", self.triage.as_ref()),
+            ("planner", self.planner.as_ref()),
+            ("spec_manager", self.spec_manager.as_ref()),
+            ("explorer", self.explorer.as_ref()),
+            ("librarian", self.librarian.as_ref()),
+            ("implementer", self.implementer.as_ref()),
+            ("repairer", self.repairer.as_ref()),
+            ("operation_manager", self.operation_manager.as_ref()),
+        ]
+    }
+
+    pub fn route(&self, role: &str) -> Option<&AgentRouteConfig> {
+        match role {
+            "lead" => self.lead.as_ref(),
+            "triage" => self.triage.as_ref(),
+            "planner" => self.planner.as_ref(),
+            "spec_manager" => self.spec_manager.as_ref(),
+            "explorer" => self.explorer.as_ref(),
+            "librarian" => self.librarian.as_ref(),
+            "implementer" => self.implementer.as_ref(),
+            "repairer" => self.repairer.as_ref(),
+            "operation_manager" => self.operation_manager.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn reviewer_route_for(
+        &self,
+        specialization: ReviewerSpecialization,
+    ) -> Option<AgentRouteConfig> {
+        self.reviewer
+            .as_ref()
+            .map(|reviewer| reviewer.route_for(specialization))
+    }
+
+    /// Overlay `overrides` onto `self`: each present field replaces the lower
+    /// layer, and reviewer specialization overrides merge per specialization.
+    pub fn overlay(&self, overrides: &AgentRoutesConfig) -> AgentRoutesConfig {
+        let mut merged = self.clone();
+        for (slot, value) in [
+            (&mut merged.lead, overrides.lead.clone()),
+            (&mut merged.triage, overrides.triage.clone()),
+            (&mut merged.planner, overrides.planner.clone()),
+            (&mut merged.spec_manager, overrides.spec_manager.clone()),
+            (&mut merged.explorer, overrides.explorer.clone()),
+            (&mut merged.librarian, overrides.librarian.clone()),
+            (&mut merged.implementer, overrides.implementer.clone()),
+            (&mut merged.repairer, overrides.repairer.clone()),
+            (
+                &mut merged.operation_manager,
+                overrides.operation_manager.clone(),
+            ),
+        ] {
+            if value.is_some() {
+                *slot = value;
+            }
+        }
+        if let Some(reviewer) = &overrides.reviewer {
+            match &mut merged.reviewer {
+                Some(base) => {
+                    base.provider = reviewer.provider.clone();
+                    base.model = reviewer.model.clone();
+                    base.thinking = reviewer.thinking;
+                    for (specialization, route) in &reviewer.specialization_overrides {
+                        base.specialization_overrides
+                            .insert(*specialization, route.clone());
+                    }
+                }
+                None => merged.reviewer = Some(reviewer.clone()),
+            }
+        }
+        merged
+    }
+
+    pub fn resolve(
+        defaults: &AgentRoutesConfig,
+        config: &AgentRoutesConfig,
+        env: &BTreeMap<String, String>,
+    ) -> Result<AgentRoutesConfig, ConfigError> {
+        PortableConfig::resolve_routes(defaults, config, env)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PortableAgentRole {
-    pub role: String,
-    pub route: PortableAgentRoleRoute,
+#[serde(deny_unknown_fields)]
+pub struct AgentsConfig {
+    pub routes: AgentRoutesConfig,
 }
 
-impl PortableAgentRole {
+impl AgentsConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if !is_role_slug(&self.role) {
-            return Err(ConfigError::invalid("agentRoles[].role is invalid"));
-        }
-        let route = &self.route;
-        if route.provider.len() > 64
-            || route.model.len() > 200
-            || route.base_url.len() > 2_048
-            || route.max_input_tokens == 0
-            || route.max_output_tokens == 0
-            || route.timeout_seconds == 0
-            || route.max_concurrency == 0
-        {
-            return Err(ConfigError::invalid("agentRoles[].route is invalid"));
-        }
-        if !route.model.is_empty() {
-            validate_model(&route.model)
-                .map_err(|error| ConfigError::invalid(format!("agentRoles model: {error}")))?;
-        }
-        if !route.base_url.is_empty() {
-            validate_base_url(&route.base_url, true, &[])
-                .map_err(|error| ConfigError::invalid(format!("agentRoles baseUrl: {error}")))?;
-        }
-        match (route.fallback_policy, &route.fallback) {
-            (AgentFallbackPolicy::FailClosed, None) => {}
-            (AgentFallbackPolicy::DeclaredRoute, Some(fallback)) => {
-                if fallback.provider.is_empty() || fallback.provider.len() > 64 {
-                    return Err(ConfigError::invalid(
-                        "agentRoles fallback provider is invalid",
-                    ));
-                }
-                validate_model(&fallback.model).map_err(|error| {
-                    ConfigError::invalid(format!("agentRoles fallback model: {error}"))
-                })?;
-            }
-            _ => {
-                return Err(ConfigError::invalid(
-                    "agentRoles fallback policy and route do not match",
-                ));
-            }
-        }
-        Ok(())
+        self.routes.validate()
+    }
+}
+
+/// Execution-profile default bindings exported and imported by profile name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExecutionProfileDefaultsConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub projects: BTreeMap<String, String>,
+}
+
+impl ExecutionProfileDefaultsConfig {
+    pub fn is_empty(&self) -> bool {
+        self.global.is_none() && self.projects.is_empty()
     }
 }
 
@@ -1037,9 +1174,12 @@ pub struct PortableConfig {
     pub runtime: RuntimeConfig,
     pub access: AccessSection,
     pub providers: Vec<PortableProvider>,
-    pub execution_profiles: Vec<PortableExecutionProfile>,
+    pub agents: AgentsConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_policy: Option<AgentSupervisorPolicy>,
+    pub execution_profiles: Vec<ExecutionProfileContent>,
     #[serde(default)]
-    pub agent_roles: Vec<PortableAgentRole>,
+    pub execution_profile_defaults: ExecutionProfileDefaultsConfig,
     pub projects: Vec<PortableProject>,
     pub tools: ToolsSection,
     pub integrations: IntegrationsSection,
@@ -1135,32 +1275,72 @@ impl PortableConfig {
             ));
         }
 
-        let mut profile_ids = BTreeSet::new();
+        self.agents.validate()?;
+        if let Some(policy) = &self.supervisor_policy {
+            policy
+                .validate()
+                .map_err(|error| ConfigError::invalid(format!("supervisorPolicy: {error}")))?;
+        }
+
+        let mut profile_names = BTreeSet::new();
         for profile in &self.execution_profiles {
-            profile.validate()?;
-            if !profile_ids.insert(profile.id.as_str()) {
+            profile.validate().map_err(|error| {
+                ConfigError::invalid(format!("executionProfiles[{}]: {error}", profile.name))
+            })?;
+            if !profile_names.insert(profile.name.as_str()) {
                 return Err(ConfigError::invalid(format!(
-                    "duplicate execution profile id: {}",
-                    profile.id
+                    "duplicate execution profile name: {}",
+                    profile.name
                 )));
             }
-            for (role, route) in profile.content().roles.entries() {
-                if !route.provider.is_empty() && !provider_ids.contains(route.provider.as_str()) {
+        }
+        if let Some(global) = &self.execution_profile_defaults.global
+            && !profile_names.contains(global.as_str())
+        {
+            return Err(ConfigError::invalid(
+                "executionProfileDefaults.global references an unknown profile",
+            ));
+        }
+        for (project_id, profile_name) in &self.execution_profile_defaults.projects {
+            if !is_bounded_id(project_id, 128) {
+                return Err(ConfigError::invalid(
+                    "executionProfileDefaults.projects contains an invalid project id",
+                ));
+            }
+            if !profile_names.contains(profile_name.as_str()) {
+                return Err(ConfigError::invalid(format!(
+                    "executionProfileDefaults.projects[{project_id}] references an unknown profile"
+                )));
+            }
+        }
+
+        for (role, route) in self.agents.routes.role_routes() {
+            let Some(route) = route else {
+                continue;
+            };
+            if !provider_ids.contains(route.provider.as_str()) {
+                return Err(ConfigError::invalid(format!(
+                    "agents.routes.{role} references unknown provider {}",
+                    route.provider
+                )));
+            }
+        }
+        if let Some(reviewer) = &self.agents.routes.reviewer {
+            if !provider_ids.contains(reviewer.provider.as_str()) {
+                return Err(ConfigError::invalid(format!(
+                    "agents.routes.reviewer references unknown provider {}",
+                    reviewer.provider
+                )));
+            }
+            for (specialization, route) in &reviewer.specialization_overrides {
+                if !provider_ids.contains(route.provider.as_str()) {
                     return Err(ConfigError::invalid(format!(
-                        "executionProfiles[{}] role {} references unknown provider {}",
-                        profile.id,
-                        role.as_str(),
+                        "agents.routes.reviewer.specializationOverrides.{} references unknown provider {}",
+                        specialization.as_str(),
                         route.provider
                     )));
                 }
             }
-        }
-        if !self.runtime.default_execution_profile.is_empty()
-            && !profile_ids.contains(self.runtime.default_execution_profile.as_str())
-        {
-            return Err(ConfigError::invalid(
-                "runtime.defaultExecutionProfile references an unknown profile",
-            ));
         }
 
         let mut project_ids = BTreeSet::new();
@@ -1183,24 +1363,6 @@ impl PortableConfig {
 
         self.tools.validate()?;
 
-        let mut roles = BTreeSet::new();
-        for role in &self.agent_roles {
-            role.validate()?;
-            if !roles.insert(role.role.as_str()) {
-                return Err(ConfigError::invalid(format!(
-                    "duplicate agent role: {}",
-                    role.role
-                )));
-            }
-            if !role.route.provider.is_empty()
-                && !provider_ids.contains(role.route.provider.as_str())
-            {
-                return Err(ConfigError::invalid(format!(
-                    "agentRoles[{}] references unknown provider {}",
-                    role.role, role.route.provider
-                )));
-            }
-        }
         Ok(())
     }
 
@@ -1208,6 +1370,34 @@ impl PortableConfig {
         let text = serde_json::to_string_pretty(self)
             .map_err(|error| ConfigError::invalid(format!("cannot encode config: {error}")))?;
         Ok(text + "\n")
+    }
+
+    /// Deterministic canonical JSON export: fixed struct order, reviewer
+    /// specialization overrides ordered by specialization, stable two-space
+    /// indentation and a trailing newline.
+    pub fn export_json(&self) -> Result<String, ConfigError> {
+        self.to_json_pretty()
+    }
+
+    pub fn import_json(raw: &str) -> Result<Self, ConfigError> {
+        Self::parse_and_validate(raw.as_bytes())
+    }
+
+    pub fn from_json(raw: &str) -> Result<Self, ConfigError> {
+        Self::import_json(raw)
+    }
+
+    /// Resolve `env > config > defaults` for route configuration. The merged
+    /// result is validated, including all ten canonical role routes.
+    pub fn resolve_routes(
+        defaults: &AgentRoutesConfig,
+        config: &AgentRoutesConfig,
+        env: &BTreeMap<String, String>,
+    ) -> Result<AgentRoutesConfig, ConfigError> {
+        let mut resolved = defaults.overlay(config);
+        apply_route_env_overrides(&mut resolved, env)?;
+        resolved.validate()?;
+        Ok(resolved)
     }
 
     pub fn summary(&self, applied: bool) -> ConfigSummary {
@@ -1220,7 +1410,14 @@ impl PortableConfig {
                 .filter(|provider| !provider.api_key.is_empty())
                 .count(),
             execution_profiles: self.execution_profiles.len(),
-            agent_roles: self.agent_roles.len(),
+            agent_roles: self
+                .agents
+                .routes
+                .role_routes()
+                .iter()
+                .filter(|(_, route)| route.is_some())
+                .count()
+                + usize::from(self.agents.routes.reviewer.is_some()),
             projects: self.projects.len(),
             projects_with_charters: self
                 .projects
@@ -1551,6 +1748,88 @@ pub fn current_runtime_access_config() -> AccessSection {
         .unwrap_or_default()
 }
 
+fn apply_route_env_overrides(
+    routes: &mut AgentRoutesConfig,
+    env: &BTreeMap<String, String>,
+) -> Result<(), ConfigError> {
+    for role in crate::agent_roles::SEEDED_ROLES {
+        if role == "reviewer" {
+            continue;
+        }
+        let key = format!("{ROUTE_ENV_PREFIX}{}", role.to_ascii_uppercase());
+        let Some(raw) = env.get(&key) else {
+            continue;
+        };
+        let route = parse_env_route(&key, raw)?;
+        match role {
+            "lead" => routes.lead = Some(route),
+            "triage" => routes.triage = Some(route),
+            "planner" => routes.planner = Some(route),
+            "spec_manager" => routes.spec_manager = Some(route),
+            "explorer" => routes.explorer = Some(route),
+            "librarian" => routes.librarian = Some(route),
+            "implementer" => routes.implementer = Some(route),
+            "repairer" => routes.repairer = Some(route),
+            "operation_manager" => routes.operation_manager = Some(route),
+            _ => {}
+        }
+    }
+    for specialization in ReviewerSpecialization::ALL {
+        let key = format!(
+            "{REVIEWER_ROUTE_ENV_PREFIX}{}",
+            specialization.as_str().to_ascii_uppercase()
+        );
+        let Some(raw) = env.get(&key) else {
+            continue;
+        };
+        let route = parse_env_route(&key, raw)?;
+        let reviewer = routes.reviewer.as_mut().ok_or_else(|| {
+            route_error(
+                "ROLE_ROUTE_MISSING",
+                "a route is required for role reviewer",
+            )
+        })?;
+        reviewer
+            .specialization_overrides
+            .insert(specialization, route);
+    }
+    Ok(())
+}
+
+fn parse_env_route(key: &str, raw: &str) -> Result<AgentRouteConfig, ConfigError> {
+    let mut parts = raw.split('/');
+    let Some(provider) = parts.next() else {
+        return Err(ConfigError::invalid(format!(
+            "{key} must be provider/model or provider/model/thinking"
+        )));
+    };
+    let Some(model) = parts.next() else {
+        return Err(ConfigError::invalid(format!(
+            "{key} must be provider/model or provider/model/thinking"
+        )));
+    };
+    let thinking = match parts.next() {
+        Some(value) => AgentThinking::parse(value).ok_or_else(|| {
+            ConfigError::invalid(format!(
+                "{key} thinking must be default, low, medium or high"
+            ))
+        })?,
+        None => AgentThinking::Default,
+    };
+    if parts.next().is_some() {
+        return Err(ConfigError::invalid(format!(
+            "{key} must be provider/model or provider/model/thinking"
+        )));
+    }
+    let route = AgentRouteConfig {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        thinking,
+    };
+    route.validate(key)?;
+    Ok(route)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1568,7 +1847,7 @@ mod tests {
         let config = PortableConfig::parse_and_validate(&example_bytes()).unwrap();
         assert_eq!(config.schema_version, PORTABLE_CONFIG_SCHEMA_VERSION);
         assert_eq!(config.access.mode, AccessMode::Local);
-        assert_eq!(config.providers.len(), 1);
+        assert_eq!(config.providers.len(), 2);
         assert_eq!(config.projects.len(), 1);
         let encoded = config.to_json_pretty().unwrap();
         let reparsed = PortableConfig::parse_and_validate(encoded.as_bytes()).unwrap();

@@ -1,10 +1,9 @@
 import { cleanup, configure } from "@testing-library/react";
 import { afterEach } from "vitest";
 
-// The full jsdom suite runs large Campaign/Agent surfaces with parallel
-// workers. Keep the semantic queries patient under CPU contention; assertions
-// are unchanged and a genuinely absent element still fails.
-configure({ asyncUtilTimeout: 3_000 });
+// Reduced from 3s: slow async queries now fail sooner, while retaining a small
+// cushion for the large Campaign/Agent surfaces under parallel CPU load.
+configure({ asyncUtilTimeout: 1_500 });
 
 afterEach(() => {
   cleanup();

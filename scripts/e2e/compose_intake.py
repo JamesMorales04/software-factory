@@ -345,22 +345,12 @@ def delegate(context: Context) -> None:
 def settings(context: Context) -> None:
     context.state.require("project_id", "project_config_hash")
     _configure_fixture_providers(context)
-    role = {
-        "provider": "opencode",
-        "model": "deepseek-v4.1-flash",
-        "reasoning": "medium",
-    }
     profile = context.api.post(
         "/execution-profiles",
         {
             "name": "Compose Intake Balanced",
             "description": "Deterministic Compose intake profile",
             "category": "BALANCED",
-            "roles": {
-                "lead": role,
-                "implementer": role,
-                "semanticReviewer": role,
-            },
             "operations": {
                 "modelRequestTimeoutSecs": 300,
                 "toolCallTimeoutSecs": 600,
@@ -590,7 +580,7 @@ def gate(context: Context) -> None:
     reviewer = next((receipt for receipt in receipts if receipt.get("role") == "reviewer"), None)
     require(verifier is not None, "intake verifier receipt is missing")
     require(reviewer is not None, "intake reviewer receipt is missing")
-    assert_equal(reviewer.get("mechanism"), "MODEL", "intake reviewer provenance")
+    assert_equal(reviewer.get("mechanism"), "DETERMINISTIC", "intake reviewer provenance")
 
     candidate_commit = next(
         (candidate["commit_sha"] for candidate in candidates if candidate["id"] == candidate_id),
@@ -750,10 +740,6 @@ def _configure_fixture_providers(context: Context) -> None:
             "isDefault": True,
         },
     )
-    context.api.put(
-        "/settings/runtime",
-        {"semanticReviewEnabled": True},
-    )
 
 
 def _fixture_diagnostics(context: Context) -> dict[str, Any] | None:
@@ -869,22 +855,12 @@ def autonomous_setup(context: Context) -> None:
         generation_tokens >= structured_tokens * 2,
         "the generation budget does not cover one structured call plus one retry",
     )
-    role = {
-        "provider": "opencode",
-        "model": "deepseek-v4.1-flash",
-        "reasoning": "medium",
-    }
     profile = context.api.post(
         "/execution-profiles",
         {
             "name": "Compose Autonomous R0",
             "description": "Deterministic autonomous R0 Compose profile",
             "category": "BALANCED",
-            "roles": {
-                "lead": role,
-                "implementer": role,
-                "semanticReviewer": role,
-            },
             "operations": {
                 "modelRequestTimeoutSecs": 300,
                 "toolCallTimeoutSecs": 600,
@@ -1568,18 +1544,12 @@ def autonomous_campaign(context: Context) -> None:
 )
 def autonomous_negative(context: Context) -> None:
     context.state.require("project_id")
-    role = {
-        "provider": "opencode",
-        "model": "deepseek-v4.1-flash",
-        "reasoning": "medium",
-    }
     profile = context.api.post(
         "/execution-profiles",
         {
             "name": "Compose Non-Autonomous Negative",
             "description": "Deterministic negative profile without autonomous start",
             "category": "BALANCED",
-            "roles": {"lead": role, "implementer": role, "semanticReviewer": role},
             "operations": {
                 "modelRequestTimeoutSecs": 300,
                 "toolCallTimeoutSecs": 600,

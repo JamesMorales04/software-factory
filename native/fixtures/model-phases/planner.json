@@ -18,5 +18,52 @@
   ],
   "risks": [
     "Model output is test data."
-  ]
+  ],
+  "reviewPlan": {
+    "requiredSpecializations": [
+      {
+        "specialization": "functional",
+        "rationale": "functional behavior of the bounded change",
+        "evidenceRefs": [
+          "fixture:spec:1"
+        ]
+      },
+      {
+        "specialization": "architecture",
+        "rationale": "module boundary stays unchanged",
+        "evidenceRefs": [
+          "fixture:spec:1"
+        ]
+      },
+      {
+        "specialization": "code_quality",
+        "rationale": "maintainable bounded change",
+        "evidenceRefs": [
+          "fixture:spec:1"
+        ]
+      },
+      {
+        "specialization": "security",
+        "rationale": "no new security boundary",
+        "evidenceRefs": [
+          "fixture:spec:1"
+        ]
+      },
+      {
+        "specialization": "testing",
+        "rationale": "frozen functional check covers the change",
+        "evidenceRefs": [
+          "fixture:spec:1"
+        ]
+      },
+      {
+        "specialization": "operability",
+        "rationale": "no runtime operations change",
+        "evidenceRefs": [
+          "fixture:spec:1"
+        ]
+      }
+    ],
+    "requestedMode": "INDEPENDENT"
+  }
 }

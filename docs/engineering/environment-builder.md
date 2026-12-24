@@ -264,6 +264,13 @@ environment-check remains **NOT_TESTED** and is not claimed.
 
 ## 6. Evidence boundary
 
+**Rootless smoke boundary (2026-12-24):** the three
+`scripts/environment-builder-real-*-smoke.sh` harnesses run rootless without
+`--privileged` or `label=disable`. They are development diagnostics, not
+acceptance evidence. If the host cannot run the nested Nix sandbox without
+privilege flags, the result is `BLOCKED`; do not add privilege flags or
+represent it as PASS.
+
 The retired Python builder suite was removed with the implementation. The
 remaining host-script tests are `test_wrapper.py`, `test_paths.py` and
 `test_disk.py` (11 tests) against `scripts/environment-builder.sh` and its path

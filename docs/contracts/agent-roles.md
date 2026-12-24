@@ -1,45 +1,25 @@
 # Agent roles, handoffs and operation supervision contract
 
-**Status:** Proposed — 2026-11-25. This contract defines the target for
-[ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md).
-It is **not** a description of the current product and does not claim
-implementation or acceptance.
+**Status:** Implemented normative contract — 2026-12-23, implementation
+recorded 2026-12-24. This contract defines the target
+for [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
+as amended by [ADR-0052](../architecture/decisions/ADR-0052-agent-execution-cutover.md).
+The cutover interfaces are fixed by the
+[agent execution cutover contract](agent-execution-cutover.md) and the
+[prompts, skills and outputs contract](agent-prompts-skills-outputs.md).
 
-**Current implementation note:** at this candidate the Rust product's
-production execution path still has exactly three model-backed roles (`Lead`,
-`Implementer`, `SemanticReviewer`) and Office exposes one configured route for
-each. Planner, Semantic Triage and Spec Manager are still bounded Lead
-structured calls in `bin/core.rs`; Repairer reuses the Implementer route;
-Reviewer reuses the Semantic Reviewer route; Explorer/Librarian do not have their
-own route. The `factory-supervisor` executable is the sandbox Supervisor process
-(runtime infrastructure), not the `supervisor` role in this contract.
-
-**W8 update (ADR-0051):** the existing `planner` agent-role route is now wired
-for the bounded objective ↔ `PlanSummary`/`PLAN` consistency review on intake
-requests (`POST/GET /agentic/requests/{id}/plan-consistency-review`). The review
-is advisory structured evidence; no `PlanCritic` role or new model-backed role
-was added. See [plan consistency review](plan-consistency-review.md). This does
-not claim the full S2–S7 role topology is wired into Production Campaigns.
-
-An **internal-only S2 runtime foundation** now exists in
-`native/src/agent_handoff.rs`, `native/src/agent_runtime/` and
-`native/src/db/agent_runtime.rs`: the full `factory.handoff.v1` envelope and
-ledger, a pure Lead routing state machine, independent Triage/Planner/Spec
-Manager/Supervisor runners, effective-route capability checks, role usage and
-supervisor findings/proposals/decisions. S2b adds a real Core call site:
-Campaign start/authorization freezes facts and activates role sessions, an
-authenticated Core endpoint prepares a started Campaign through
-Triage → Lead → Planner → Spec Manager, and the scheduler, cancellation,
-reconciliation and stage-transition supervision paths are wired. The
-autonomous intake cutover is **not** complete; intake still authors the plan and
-spec it reviews and the old path remains live. S6 adds a Factory Office Campaign
-runtime surface (preparation, facts, role sessions, leases, handoff ledger,
-supervision and per-role usage) over the S2b endpoints. Its browser evidence is
-fixture-core implementer self-test; no real Core Campaign, real preparation,
-provider run or independent acceptance is claimed. See
-[agent roles S2 runtime](../implementation/agent-roles-s2-runtime.md) and
-[S6 Office surface](../implementation/agent-roles-s2b-office.md). No
-user-facing capability is claimed complete.
+**Implementation status note — 2026-12-24:** Implemented in
+`rework/agent-execution-cutover` (migrations 0123–0128) with deterministic
+package tests recorded in the [cutover verification report](../implementation/agent-execution-cutover-verification-report.md)
+and [Refactor 2 verification report](../implementation/refactor-2-verification-report.md).
+The migration-era routes (`lead`, `implementer`, `semanticReviewer`), bounded
+Lead planning calls and `reviewer_*`/`semantic_reviewer` roles are retired from
+the active tree. Real Compose/Podman, browser/Playwright and independent
+acceptance remain `NOT_TESTED`/`BLOCKED`. The `factory-supervisor` executable
+remains the sandbox Supervisor process (runtime infrastructure), not the
+canonical `operation_manager` role. The canonical topology, action set and
+removed vocabulary are those of the cutover contract; no compatibility shim,
+alias or dual-read path is permitted.
 
 ## 1. Purpose and scope
 
@@ -49,7 +29,7 @@ This contract makes the per-role topology testable. It specifies:
 - role identity, sessions, principals and reviewer independence;
 - per-role model routes and capability validation;
 - the `factory.handoff.v1` envelope, its validation and lifecycle;
-- the `supervisor_policy` and `agent_runtime_policy` field sets;
+- the supervision policy (`supervisor_policy`) and `agent_runtime_policy` field sets;
 - persistence, Core API, Office projection and the migration/cutover rules;
 - deterministic, negative and real acceptance criteria.
 
@@ -87,8 +67,8 @@ interpretation.
 | Mechanism | Use | Examples |
 |---|---|---|
 | `DETERMINISTIC` | Mechanically observable facts, policy, authorization, arithmetic, validation, routing when unambiguous | route/assurance floors, participant compilation, lease fencing, capability checks, no-progress stop, Gate |
-| `MODEL` | Open-ended semantic judgment with bounded context and a typed output | triage proposal, WorkGraph proposal, spec draft, review findings, supervisor diagnosis |
-| `HYBRID` | A model proposes; Core validates and applies; independent evidence remains authoritative | triage floors + model classification, supervisor proposal + Core decision, review receipt + deterministic Gate |
+| `MODEL` | Open-ended semantic judgment with bounded context and a typed output | triage proposal, WorkGraph proposal, spec draft, review findings, operation-manager diagnosis |
+| `HYBRID` | A model proposes; Core validates and applies; independent evidence remains authoritative | triage floors + model classification, operation-manager proposal + Core decision, review receipt + deterministic Gate |
 
 Every meaningful decision in an implementation must declare one of these
 mechanisms. A model judgment that informs an action must not be presented as if
@@ -98,28 +78,42 @@ it were a deterministic check.
 
 ### 4.1 Model-backed roles
 
-| Role ID | Display name | Mechanism | Authority | Tool pack | Typed output |
+There are exactly ten model-backed roles, each with canonical actions and a
+central structured output contract (§9, §6.1). Routes come only from
+`agents.routes` (§7, §7.8).
+
+| Role ID | Action(s) | Mechanism | Authority | Tool pack | Typed output |
 |---|---|---|---|---|---|
-| `lead` | Lead Coordinator | `MODEL` (bounded routing; Core may skip the call when the transition is unambiguous) | Route and escalate only | `core-state-read`, `handoff-emit` | `factory.routing_decision.v1` |
-| `triage` | Triage | `HYBRID` | Propose classification; Core applies floors | `intake-read`, `project-metadata-read`, `stack-inspect` | `factory.triage_decision.v1` |
-| `planner` | Planner | `MODEL` | Propose a WorkGraph; Core validates and freezes | `spec-read`, `repository-read`, `stack-read` | `factory.work_graph.v1` |
-| `spec_manager` | Spec Manager | `MODEL` | Propose a specification revision; Core freezes | `spec-read`, `evidence-read` | `factory.spec_draft.v1` |
-| `explorer` | Explorer | `MODEL`, read-only | Propose bounded evidence | `repository-read`, `search-read` | `factory.evidence_pack.v1` |
-| `librarian` | Librarian | `MODEL`, read-only | Propose ranked, sourced knowledge | `context7-read`, `source-read` | `factory.knowledge_pack.v1` |
-| `implementer` | Implementer | `MODEL` | Write only inside its WorkUnit lease | `spec-read`, `repository-read`, `repository-write`, `command-execute` | `factory.change_set.v1` |
-| `repairer` | Repairer | `MODEL` | Write only inside a repair lease bound to the rejected candidate | `spec-read`, `repository-read`, `repository-write`, `command-execute` | `factory.change_set.v1` |
-| `reviewer` | Reviewer fleet | `MODEL`, read-only | Propose a verdict for one reviewer role | `repository-read`, `evidence-read`, `gate-read` | `factory.review_receipt.v1` |
-| `supervisor` | Supervisor / Operation Manager | `HYBRID`, read-only | Diagnose and propose; Core decides and applies | `core-state-read`, `telemetry-read`, `handoff-read`, `finding-emit` | `factory.supervision_finding.v1` and `factory.intervention_proposal.v1` |
+| `lead` | `route` | `MODEL` (bounded routing; Core may skip the call when the transition is unambiguous) | Route and escalate only | `core-state-read`, `handoff-emit` | `factory.routing_decision.v1` |
+| `triage` | `assess` | `HYBRID` | Propose classification; Core applies floors | `intake-read`, `project-metadata-read`, `stack-inspect` | `factory.triage_decision.v1` |
+| `planner` | `work-graph`, `plan-consistency`, `stack-architecture`, `environment-review` | `MODEL` | Propose a WorkGraph, review plan and architecture/stack decisions; Core validates and freezes | `spec-read`, `repository-read`, `stack-read` | `factory.work_graph.v1`, `factory.plan_consistency.v1`, `factory.stack_architecture.v1`, `factory.environment_review.v1` |
+| `spec_manager` | `specify` | `MODEL` | Propose a specification revision; Core freezes | `spec-read`, `evidence-read` | `factory.spec_draft.v1` |
+| `explorer` | `explore` | `MODEL`, read-only | Propose bounded evidence | `repository-read`, `search-read` | `factory.evidence_pack.v1` |
+| `librarian` | `research`, `skill-author`, `source-license-review` | `MODEL`, read-only | Propose ranked, sourced knowledge and skill revisions; Core validates/persists | `context7-read`, `source-read` | `factory.knowledge_pack.v1`, `factory.skill_proposal.v1`, `factory.license_evidence_review.v1` |
+| `implementer` | `implement` | `MODEL` | Write only inside its WorkUnit lease | `spec-read`, `repository-read`, `repository-write`, `command-execute` | `factory.change_set.v1` |
+| `repairer` | `repair` | `MODEL` | Write only inside a repair lease bound to the rejected candidate | `spec-read`, `repository-read`, `repository-write`, `command-execute` | `factory.change_set.v1` |
+| `reviewer` | `review`, `combined-review` | `MODEL`, read-only | Propose a verdict for one specialization or one `COMBINED` review; Core aggregates receipts | `repository-read`, `evidence-read`, `gate-read` | `factory.review_receipt.v1`, `factory.combined_review_receipt.v1` |
+| `operation_manager` | `supervise` | `HYBRID`, read-only | Diagnose and propose; Core decides and applies | `core-state-read`, `telemetry-read`, `handoff-read`, `finding-emit` | `factory.supervision_finding.v1` |
+
+`lead` and `operation_manager` are mandatory roles and routes in every complete
+deployment. `semantic_reviewer`/`semanticReviewer`, the six `reviewer_*` roles
+and the agent role `supervisor` are removed from active vocabulary, code,
+configuration, UI and tests. Reviewer specializations are skills, not roles.
 
 ### 4.2 Deterministic roles
 
-| Role ID | Display name | Authority | Tool pack | Typed output |
-|---|---|---|---|---|
-| `verifier` | Verifier | Execute frozen checks; return objective results | `check-execute`, `artifact-read` | `factory.verification_receipt.v1` |
-| `integrator` | Integrator | Integrate exact candidates under Core policy | `git-integrate` | `factory.integration_receipt.v1` |
-| `spec_publisher` | Spec Publisher | Create or update authorized issue/kanban projections | `github-issue-write`, `kanban-write` | `factory.publication_receipt.v1` |
-| `delivery` | Delivery | Perform authorized PR/merge effects | `github-delivery-write` | `factory.delivery_receipt.v1` |
-| `cheap_ops` | Cheap Ops interpreter | Interpret bounded output; no authority | `artifact-read` | `factory.ops_interpretation.v1` |
+| Role ID | Authority | Tool pack | Typed output |
+|---|---|---|---|
+| `verifier` | Execute frozen checks; return objective results | `check-execute`, `artifact-read` | `factory.verification_receipt.v1` |
+| `integrator` | Integrate exact candidates under Core policy | `git-integrate` | `factory.integration_receipt.v1` |
+| `spec_publisher` | Create or update authorized issue/kanban projections | `github-issue-write`, `kanban-write` | `factory.publication_receipt.v1` |
+| `delivery` | Perform authorized PR/merge effects | `github-delivery-write` | `factory.delivery_receipt.v1` |
+| `cheap_ops` | Interpret bounded output; no authority | `artifact-read` | `factory.ops_interpretation.v1` |
+| `Quality Gate` | Deterministic acceptance decision | Core policy | Gate receipt |
+| `Core Router` | Deterministic edge/route validation and dispatch | Core policy | Handoff/routing receipt |
+| `SkillResolver` | Select a fresh, licensed, in-scope revision or emit `SkillGap` | Core policy | Skill resolution / gap receipt |
+| `KnowledgeGapDetector` | Determine whether external research is authorized | Core policy | Knowledge gap receipt |
+| `TrustGate` | Validate skill sources, license, provenance and admission | Core policy | Admission receipt |
 
 Deterministic roles never have a model route. They receive a typed Core job, not
 a `factory.handoff.v1` model handoff. They may share the durable ledger. The
@@ -130,41 +124,52 @@ a `factory.handoff.v1` model handoff. They may share the durable ledger. The
 
 - `Director` remains the owner-level portfolio projection in Office; it is not a
   separate model role. The `lead` role implements routing.
-- `Operation Manager` is the display name of the `supervisor` role. It is a
-  read-only diagnostician, not the `factory-supervisor` sandbox process.
-- `SemanticReviewer` is the current execution role/route that funds reviewer
-  model calls. It is **not** a reviewer specialization and not a canonical
-  `reviewer_role`; it remains a migration route until per-role reviewer sessions
-  replace it.
+- `Operation Manager` is the display name of the `operation_manager` role. It is
+  a read-only diagnostician, not the `factory-supervisor` sandbox process.
+- `SemanticReviewer`/`semantic_reviewer` is removed: it was a migration-era
+  execution role/route, not a reviewer specialization and not a canonical role.
 - `Semantic Assessor` is not a permanent role. Intake semantics belong to
-  `triage`; candidate semantics belong to the `reviewer` role with one of the
-  six frozen reviewer roles.
+  `triage`; candidate semantics belong to the single `reviewer` role with the
+  frozen specializations and mode.
 - `Repairer` is distinct from `Implementer`. A repair uses the exact rejected
   candidate and a repair lease.
 
-### 4.4 Reviewer roles
+### 4.4 Reviewer specializations and modes
 
-`reviewer` requires a `reviewer_role` from the frozen plan. The initial set is
-the **existing** reviewer enum, preserved as the exact wire values:
+There is one model-backed `reviewer` role. The frozen specializations are
+skills, not roles and not wire enum roles:
 
-| Wire value | Target display name |
+| Specialization | Scope |
 |---|---|
-| `FUNCTIONAL` | Functional |
-| `ARCHITECTURE` | Architecture |
-| `CODE_QUALITY` | Code Quality |
-| `SECURITY` | Security |
-| `TESTING` | Testing |
-| `OPERABILITY` | Operability |
+| `functional` | Functional acceptance, scenarios and negative cases |
+| `architecture` | Boundaries, stack/architecture decisions and dependencies |
+| `code_quality` | Maintainability, cohesion, conventions and lint/static gates |
+| `security` | Trust boundaries, injection, credentials and license risk |
+| `testing` | Test depth, determinism, coverage of acceptance/negative cases |
+| `operability` | Observability, failure handling, recovery and runbook/docs |
 
-`SemanticReviewer` is an execution role/route, not a seventh reviewer role.
-The set may expand only through a new code-owned role-definition revision; the
-Owner configuration cannot add or rename a reviewer role. Core compiles required
-reviewer roles from route, assurance, risk, candidate impact and the frozen
-reviewer fleet policy. A missing required role fails closed; it never silently
-reduces the fleet. A frozen plan migrates each reviewer role 1:1 by its exact
-wire value. An unknown or removed reviewer role is rejected, not remapped or
-dropped. A migration test must prove every one of the six roles survives a
-frozen-plan decode/encode round trip.
+The set may expand only through a new code-owned asset/role-definition revision;
+Owner configuration cannot add or rename a specialization. Planner emits
+`reviewPlan` with required specializations, rationale, evidence and requested
+mode (`COMBINED` or `INDEPENDENT`). Core computes the deterministic mandatory
+floor from lane, assurance, risk, project policy, check/quality-profile tags and
+code-owned security/schema/public-contract rules, and rejects plans below the
+floor with `REVIEW_PLAN_INCOMPLETE` or `REVIEW_MODE_INSUFFICIENT`.
+
+- `COMBINED`: one session/principal/model, the base reviewer bundle plus all
+  required specialization skills, one `factory.combined_review_receipt.v1`.
+  The receipt echoes `reviewerMode: "COMBINED"`; Core/Gate derives
+  independence from mode and identities (it is not a receipt field) and rejects
+  combined review whenever the floor requires `INDEPENDENT`.
+- `INDEPENDENT`: one session/principal/receipt per required specialization
+  (`factory.review_receipt.v1`). Sharing provider/model is allowed. Optional
+  per-specialization route overrides inherit the base `reviewer` route. The
+  Gate validates distinct identities/principals and rejects combined, duplicate
+  or mismatched receipts with `REVIEWER_INDEPENDENCE_REQUIRED` or
+  `REVIEW_RECEIPT_INVALID`.
+
+`ELEVATED`, `CRITICAL`, `FORMAL_SPEC`, security, schema and public-contract
+changes require `INDEPENDENT`. Owner policy may harden the floor only.
 
 ## 5. Identity, sessions and independence
 
@@ -175,17 +180,30 @@ Every model-backed role activation creates or binds:
 - `role_id`: canonical role;
 - `role_definition_revision`: exact code-owned authority/tool-pack/output-schema
   revision;
-- `specialization`: role-specific specialization (for example reviewer role,
-  language specialization or work-unit specialization);
+- `action`: canonical action for the role;
+- `specialization`: role-specific specialization (for example reviewer
+  specialization `functional`/`security` or a work-unit specialization);
 - `identity_id`: trusted configured identity;
 - `principal_id`: authenticated principal derived by Core from trusted
   configuration, never from model output;
 - `session_id`: Core session record;
-- `route_id` and `route_revision`: exact model route;
+- `route_id` and `route_revision`: exact model route derived from
+  `agents.routes` (with optional reviewer specialization override);
+- `prompt_bundle_revision`, `bundle_sha256` and `component_hashes`: frozen
+  code-owned prompt/asset bundle and hashes;
+- `output_schema_id` and `schema_sha256`: exact central output contract;
+- `skill_revisions`: frozen skill revision ids/hashes used (including reviewer
+  specialization skills);
+- `reviewer_mode` (`COMBINED`/`INDEPENDENT`) and reviewer specialization when
+  applicable;
 - `tool_pack_id` and `tool_pack_revision`;
 - `context_policy_revision`;
 - `lease_id` for a write role;
 - `handoff_id` when the activation answers a handoff.
+
+Every session, verdict, `role_usage` row and inference-ledger row records that
+metadata. Bundles are frozen per session; editing a Markdown asset affects only
+new sessions and is never a hot reload.
 
 A role principal is a dedicated service principal provisioned for that
 role/identity and persisted by Core. It is never the authenticated human
@@ -217,17 +235,23 @@ PENDING -> STARTING -> ACTIVE -> IDLE -> COMPLETED
 
 ### 5.3 Reviewer independence
 
-- Each required reviewer role is staffed by a distinct `identity_id`,
-  `session_id` and `principal_id`.
+- `COMBINED` uses one reviewer session/principal/model for all
+  required specializations and echoes `reviewerMode: "COMBINED"`; Core/Gate
+  computes independence from mode and identities rather than a receipt field.
+- In `INDEPENDENT` mode each required specialization is staffed by a distinct
+  `identity_id`, `session_id` and `principal_id` and returns its own receipt.
 - Same provider/model is allowed. Model diversity is recorded as a non-blocking
   observation, never as a gate.
-- Core rejects a review receipt whose `principal_id`, `role_id` or
-  `reviewer_role` does not match the frozen assignment.
+- Core rejects a review receipt whose `principal_id`, `role_id`,
+  `reviewer_mode` or `reviewer_specialization` does not match the frozen
+  assignment, or whose candidate/spec/graph identity or bundle/schema hashes do
+  not match.
 - The reviewer must not share a write lease with the implementer/repairer.
-- If any required reviewer role cannot be staffed independently, Core fails
+- If any required specialization cannot be staffed independently, Core fails
   closed with `REVIEWER_INDEPENDENCE_REQUIRED`.
 - A reviewer cannot review its own change, its own specification or its own
-  plan.
+  plan. `COMBINED` receipts are rejected when the deterministic floor requires
+  `INDEPENDENT` (`REVIEW_MODE_INSUFFICIENT` / `REVIEWER_INDEPENDENCE_REQUIRED`).
 
 ## 6. Tool packs
 
@@ -238,7 +262,7 @@ change a tool's authorization.
 
 | Pack | Typical capabilities | Roles |
 |---|---|---|
-| `core-state-read` | read Core projections and frozen identities | `lead`, `supervisor` |
+| `core-state-read` | read Core projections and frozen identities | `lead`, `operation_manager` |
 | `handoff-emit` | propose a typed handoff to Core | `lead` |
 | `intake-read` | read request intake | `triage` |
 | `project-metadata-read` | read registered Project metadata and frozen identity | `triage` |
@@ -253,9 +277,9 @@ change a tool's authorization.
 | `source-read` | read ranked external sources through the gateway | `librarian` |
 | `evidence-read` | read candidate/evidence records | `spec_manager`, `reviewer`, `explorer` |
 | `gate-read` | read deterministic Gate and check receipts | `reviewer` |
-| `telemetry-read` | read bounded role/campaign telemetry | `supervisor` |
-| `handoff-read` | read handoff ledger and receipts | `supervisor` |
-| `finding-emit` | propose a finding/intervention | `supervisor` |
+| `telemetry-read` | read bounded role/campaign telemetry | `operation_manager` |
+| `handoff-read` | read handoff ledger and receipts | `operation_manager` |
+| `finding-emit` | propose a finding/intervention | `operation_manager` |
 | `check-execute` | execute frozen checks | `verifier` |
 | `artifact-read` | read exact artifacts/digests | `verifier`, `cheap_ops` |
 | `git-integrate` | integrate exact candidates | `integrator` |
@@ -272,6 +296,7 @@ Rules:
 - The Supervisor has no write tool and no tool that mutates campaign state.
   `finding-emit` writes only a finding/proposal record through Core; it cannot
   change a campaign, candidate, lease, route or Gate.
+- The operation manager has no write tool and no tool that mutates campaign
 - `repository-write` is valid only with a live, fenced lease for the exact
   WorkUnit or repair.
 - `command-execute` is limited to the frozen check/allowlist; it is not a shell
@@ -365,6 +390,41 @@ There is no global tool list, no model-selected tool and no permanent grant.
 Owner UI for acquire/trust/approve/revoke is a separate delivery; until then,
 the Core APIs are the only surface.
 
+### 6.2 Planner needs, KnowledgeGap, SkillGap and Skill Registry
+
+- The Planner declares `requiredCapabilities`/`requiredSkills` per WorkUnit
+  with evidence (and a `reviewPlan` for review specializations/mode). It never
+  authors skill content and does not hardcode a Skill Author or skill store.
+- **KnowledgeGap**: external knowledge needed for an evidenced library or
+  capability and not already available or pinned. Only this gate authorizes
+  bounded external research. The Librarian `research` action returns a
+  `KnowledgePack` with source provenance, freshness and license evidence.
+- **SkillGap**: no `ACTIVE`, compatible, fresh, licensed, unrevoked and in-scope
+  `SkillRevision` exists for a capability/library a WorkUnit needs. A pinned
+  lockfile library can still have a SkillGap. `SkillResolver` deterministically
+  selects a revision or emits `SkillGap` with an exact reason.
+- The automatic flow is: KnowledgeGap → Librarian `research` → KnowledgePack →
+  Librarian `skill-author` → `factory.skill_proposal.v1` → Core/TrustGate
+  validation (bounds, sections, source refs/hashes, provenance, project license
+  policy, compatibility, freshness, secret/prohibited content, canonical
+  content hash) → immutable `SkillRevision` → evaluation → `ACTIVE`.
+- `factory.skill_proposal.v1` carries no tools, authority, `scopeGrant`,
+  commands, budget, merge or approve fields. Invalid proposals fail with
+  `SKILL_PROPOSAL_INVALID`, `SKILL_SOURCE_MISMATCH` or `SKILL_LICENSE_DENIED`
+  and never persist an active revision.
+- `SkillRevision` is immutable/append-only: `revisionId`, `skillId`, `status`
+  (`CANDIDATE`, `ACTIVE`, `REVOKED`, `EXPIRED`), `scope` (`RUN`, `PROJECT`,
+  `GLOBAL`), content, canonical `contentSha256`, `sourceRefs`, `provenance`,
+  `license`, `compatibility`, `reviewAfter`, `createdAt`,
+  `supersedesRevisionId`. Lifecycle is `RUN` → `PROJECT` after two verified
+  successful uses → `GLOBAL` only with Owner approval; weekly review, revocation
+  and expiry are deterministic. A refresh creates a new revision; old revisions
+  and active-session pins are untouched.
+- Every use is recorded against the exact revision. Domain skills are advisory
+  untrusted context; they never grant tools, paths, scope, budget or commands.
+  Commands run only when they match frozen ActionSpec checks/allowlist.
+  `<project>/.factory/skills/<id>/SKILL.md` is at most a read-only projection.
+
 ## 7. Per-role model routes
 
 ### 7.0 Role definition versus Owner configuration
@@ -373,8 +433,16 @@ Two records are deliberately separate:
 
 | Record | Owner | Contents | Mutability |
 |---|---|---|---|
-| Role definition | Core code/release | `role_id`, mechanism, authority, tool pack id/revision, specialization vocabulary, output schema, definition revision | Code-owned; immutable per definition revision; not writable through the configuration API |
-| Role route/configuration | Owner (or delegated operator) | provider, model, thinking, verified-capability binding, limits, fallback, enabled, default, runtime/supervisor policy revisions | Revisioned configuration; cannot change authority, tool pack or output schema |
+| Role definition | Core code/release | `role_id`, actions, mechanism, authority, tool pack id/revision, specialization vocabulary, output schema, definition revision | Code-owned; immutable per definition revision; not writable through the configuration API |
+| Role route/configuration | Owner (or delegated operator) | `agents.routes` entry (provider, model, thinking, verified-capability binding, limits, fallback, enabled, default), reviewer specialization overrides, runtime/supervision policy revisions; execution profiles are policy-only | Revisioned configuration; cannot change authority, tool pack or output schema |
+
+`agents.routes` is the only route source. Precedence is
+`env > config > defaults`; capability records come from configured provider/model
+facts and real probes, never from a static seed. Execution profiles contain only
+`name`, `description`, `category`, `operations`, `progress`, `autoStart` and
+`reviewPolicy`; they have no `roles` and no `semanticReviewer`. Portable config
+export/import round-trips this canonical shape and never imports work state or
+dynamic skills.
 
 The configuration API may select a route, policy, enabled/default state and
 fallback. It may **not** add a tool, widen authority, change the output schema or
@@ -391,6 +459,13 @@ attempt, as described in §6.1, and a pending Owner request fails closed if the
 policy revision changed.
 
 ### 7.1 Route record
+
+The canonical route configuration lives in `agents.routes` in
+`factory.example.json` / portable config, keyed by the ten role ids. A reviewer
+route may carry `specializationOverrides`; a specialization without an override
+inherits the base `reviewer` route. Applied changes are persisted as immutable
+`role_routes`/route revisions derived from that canonical source; `agents.routes`
+remains the only owner-facing route source.
 
 A `role_route` revision contains:
 
@@ -568,7 +643,8 @@ original attempt with the fallback route.
   source; a missing entry is a validation error. Defaults in
   `agent_runtime_policy` and `supervisor_policy` are persisted as
   `SEEDED_DEFAULT`; a value inherited from another policy revision is
-  `POLICY_DEFAULT`.
+  `POLICY_DEFAULT`. Supervision is always active; `supervisor_policy` has no
+  `enabled` field.
 - A read-only deployment ceiling is shown with its exact name/revision. It is
   not hidden in a log or a source file.
 - When sources conflict, the **strictest value wins**: the smallest numeric
@@ -600,8 +676,8 @@ required capabilities and fail-closed rules remain binding.
 | `librarian` | structured output, tool calls, long context | `MEDIUM` | `LARGE` | Ranked, sourced knowledge |
 | `implementer` | structured output, tool calls, long context | `MEDIUM` | `LARGE` | Coding and command execution inside a lease |
 | `repairer` | structured output, tool calls, long context | `HIGH` | `LARGE` | Exact-candidate diagnosis and bounded repair |
-| `reviewer` | structured output, long context | `HIGH` | `LARGE` | Independent candidate review |
-| `supervisor` | structured output | `MEDIUM` | `MEDIUM` | Bounded telemetry/handoff diagnosis |
+| `reviewer` | structured output, long context | `HIGH` | `LARGE` | Independent candidate review; overrides may set per-specialization route |
+| `operation_manager` | structured output | `MEDIUM` | `MEDIUM` | Bounded telemetry/handoff diagnosis |
 
 A provider/model is not eligible for a role merely because it is cheaper or
 faster. The capability check precedes any cost/latency preference. If the
@@ -666,7 +742,8 @@ rejected.
 | `repair_packet_id` | ID/null | conditional | required for repair |
 | `spec_revision` | integer/null | conditional | exact frozen revision |
 | `work_graph_revision` | integer/null | conditional | exact frozen revision |
-| `reviewer_role` | enum/null | conditional | required for reviewer; one of `FUNCTIONAL`, `ARCHITECTURE`, `CODE_QUALITY`, `SECURITY`, `TESTING`, `OPERABILITY` |
+| `reviewer_mode` | enum/null | conditional | required for reviewer: `COMBINED` or `INDEPENDENT`; must not be below the Core floor |
+| `reviewer_specialization` | enum/null | conditional | required for `INDEPENDENT` reviewer handoffs; one of `functional`, `architecture`, `code_quality`, `security`, `testing`, `operability` |
 | `acceptance_criteria` | array | no | references only; cannot replace the frozen spec |
 | `max_output_bytes` | integer | yes | within the route/policy bound |
 
@@ -677,16 +754,22 @@ No field may contain `approved`, `authorized`, `accepted`, `merge`, `deploy`,
 
 | `task` | Typical producer | Target | `expected_schema` |
 |---|---|---|---|
-| `route` | `lead` | `triage`, `planner`, `spec_manager`, `explorer`, `librarian`, `implementer`, `repairer`, `reviewer`, `supervisor` | role output schema |
+| `route` | `lead` | `triage`, `planner`, `spec_manager`, `explorer`, `librarian`, `implementer`, `repairer`, `reviewer`, `operation_manager` | role output schema |
 | `triage` | `lead` | `triage` | `factory.triage_decision.v1` |
 | `plan` | `lead` | `planner` | `factory.work_graph.v1` |
+| `plan-consistency` | `lead`/Core | `planner` | `factory.plan_consistency.v1` |
+| `stack-architecture` | `lead`/Core | `planner` | `factory.stack_architecture.v1` |
+| `environment-review` | `lead`/Core | `planner` | `factory.environment_review.v1` |
 | `specify` | `lead` | `spec_manager` | `factory.spec_draft.v1` |
 | `explore` | `lead`/Core | `explorer` | `factory.evidence_pack.v1` |
 | `research` | `lead`/Core | `librarian` | `factory.knowledge_pack.v1` |
+| `skill-author` | `lead`/Core | `librarian` | `factory.skill_proposal.v1` |
+| `source-license-review` | `lead`/Core | `librarian` | `factory.license_evidence_review.v1` |
 | `implement` | `lead` | `implementer` | `factory.change_set.v1` |
 | `repair` | `lead` | `repairer` | `factory.change_set.v1` |
-| `review` | `lead` | `reviewer` | `factory.review_receipt.v1` |
-| `supervise` | `lead`/Core | `supervisor` | `factory.supervision_finding.v1` or `factory.intervention_proposal.v1` |
+| `review` | `lead`/Core | `reviewer` | `factory.review_receipt.v1` |
+| `combined-review` | `lead`/Core | `reviewer` | `factory.combined_review_receipt.v1` |
+| `supervise` | `lead`/Core | `operation_manager` | `factory.supervision_finding.v1` |
 
 Allowed edges are compiled by Core from this map and the frozen plan. An edge
 not in the map is `HANDOFF_ROLE_EDGE_FORBIDDEN`. A role never hands off to
@@ -865,18 +948,35 @@ and performs no new model call or effect.
 
 ## 9. Typed outputs and domain validation
 
-| Role | Schema | Core validation after decode |
+The central registry in `native/src/output_contracts.rs` owns one typed schema per
+`(role, action)`. Schemas are generated from Rust types with `schemars`,
+validated with `jsonschema`, decoded with `serde(deny_unknown_fields)` and
+passed through a deterministic domain validator. The model prompt receives the
+schema from the registry, never a hand-built concatenation. Invalid output or a
+replayed/mismatched digest returns `AGENT_OUTPUT_INVALID` before any state
+mutation. Gateway sends `response_format: {"type":"json_object"}` by default and
+may use native `json_schema` only when the verified adapter capability says so;
+Core always revalidates. See the
+[prompts, skills and outputs contract](agent-prompts-skills-outputs.md).
+
+| Role / action | Schema | Core validation after decode |
 |---|---|---|
-| `lead` | `factory.routing_decision.v1` | next role is allowed by the state machine; no artifact authority field; reason bounded; escalation target is Owner |
-| `triage` | `factory.triage_decision.v1` | request kind/route/assurance within deterministic floors; StackProfile unknowns explicit; no invented project facts |
-| `planner` | `factory.work_graph.v1` | units non-empty when required; dependencies acyclic; paths inside scope; no shared write path without dependency; budget/risk valid |
-| `spec_manager` | `factory.spec_draft.v1` | observable acceptance/negative cases; requirement/assertion identities; no change to the frozen objective |
-| `explorer` | `factory.evidence_pack.v1` | refs resolve; hashes match; bounded; no unverified claim presented as fact |
-| `librarian` | `factory.knowledge_pack.v1` | source/provenance/freshness/licence; ranked; no secret/credential |
-| `implementer` | `factory.change_set.v1` | exact lease/base; paths inside lease; candidate identity; tests/commands; no self-acceptance |
-| `repairer` | `factory.change_set.v1` | exact rejected candidate/RepairPacket; only allowed paths; C+1 identity; no evidence reuse |
-| `reviewer` | `factory.review_receipt.v1` | exact candidate/plan/spec; one of the six reviewer roles; principal matches the frozen assignment; findings canonical; no approval of own work |
-| `supervisor` | `factory.supervision_finding.v1` + `factory.intervention_proposal.v1` | finding evidence resolves; decision in enum; no authority field; target role valid; policy limits respected |
+| `lead` / `route` | `factory.routing_decision.v1` | next role is allowed by the state machine; no artifact authority field; reason bounded; escalation target is Owner |
+| `triage` / `assess` | `factory.triage_decision.v1` | request kind/route/assurance within deterministic floors; StackProfile unknowns explicit; no invented project facts |
+| `planner` / `work-graph` | `factory.work_graph.v1` | units non-empty when required; dependencies acyclic; paths inside scope; no shared write path without dependency; budget/risk valid; `reviewPlan` complete against Core floor |
+| `planner` / `plan-consistency` | `factory.plan_consistency.v1` | findings bound to exact graph/spec revision; no silent spec rewrite |
+| `planner` / `stack-architecture` | `factory.stack_architecture.v1` | 2–3 options or justified single option; measured evidence; does not replace user-selected stack; no unavailable capability |
+| `planner` / `environment-review` | `factory.environment_review.v1` | deterministic capabilities/commands/license binding; no invented Nix files or authority |
+| `spec_manager` / `specify` | `factory.spec_draft.v1` | observable acceptance/negative cases; requirement/assertion identities; no change to the frozen objective |
+| `explorer` / `explore` | `factory.evidence_pack.v1` | refs resolve; hashes match; bounded; no unverified claim presented as fact |
+| `librarian` / `research` | `factory.knowledge_pack.v1` | source/provenance/freshness/licence; ranked; no secret/credential |
+| `librarian` / `skill-author` | `factory.skill_proposal.v1` | strict proposal contract; no tools/authority/scope/commands/budget/merge/approve; source hashes, provenance, license, compatibility/freshness and prohibited-content checks |
+| `librarian` / `source-license-review` | `factory.license_evidence_review.v1` | evidence bound to exact source/license; no waiver of project policy |
+| `implementer` / `implement` | `factory.change_set.v1` | exact lease/base; paths inside lease; candidate identity; tests/commands; no self-acceptance |
+| `repairer` / `repair` | `factory.change_set.v1` | exact rejected candidate/RepairPacket; only allowed paths; C+1 identity; no evidence reuse |
+| `reviewer` / `review` | `factory.review_receipt.v1` | exact candidate/plan/spec/graph identity; mode `INDEPENDENT`; exact specialization; principal matches frozen assignment; findings canonical; bundle/schema hashes match; no approval of own work |
+| `reviewer` / `combined-review` | `factory.combined_review_receipt.v1` | exact identities/hashes; `reviewerMode: "COMBINED"`; specialization coverage; Core/Gate derives independence and rejects when floor requires `INDEPENDENT` |
+| `operation_manager` / `supervise` | `factory.supervision_finding.v1` | finding evidence resolves; decision in enum; no authority field; target role valid; policy limits respected |
 | `verifier` | `factory.verification_receipt.v1` | exact candidate/check identity; exit code/timeout; no model claim |
 | `integrator` | `factory.integration_receipt.v1` | exact parent/result; no conflict or unverified merge |
 | `spec_publisher` | `factory.publication_receipt.v1` | exact spec revision; idempotent issue/board identity |
@@ -885,13 +985,20 @@ and performs no new model call or effect.
 
 Output schemas are versioned. Adding a field is a new schema revision; removing or
 changing a field requires an explicit migration and all callers updated
-atomically under ADR-0006.
+atomically under ADR-0006. `factory.intervention_proposal.v1` remains a typed
+supporting contract referenced by the supervision finding; the model-backed
+`operation_manager` action output is `factory.supervision_finding.v1`.
 
-## 10. Supervisor and `supervisor_policy`
+## 10. Operation Manager (`operation_manager`) and supervision policy
 
 ### 10.1 Role boundary
 
-The `supervisor` role:
+The `operation_manager` role is the per-operation Supervisor / Operation Manager
+and is always active in every deployment; `lead` and `operation_manager` routes
+are mandatory. The old agent role `supervisor` is removed. The sandbox process
+`factory-supervisor` keeps its name and is not this role.
+
+The `operation_manager` role:
 
 - observes bounded campaign state, handoff ledger, attempt/repair history,
   review blockers, telemetry and no-progress signals;
@@ -934,7 +1041,7 @@ actor, reason, created_at
 
 `disposition` is `APPLIED`, `REJECTED`, `DEFERRED`, `OWNER_REQUIRED` or
 `EXPIRED`. `applied_transition` names the exact Core transition, not a model
-claim. Core derives `requires_owner` from `supervisor_policy`; a model-supplied
+claim. Core derives `requires_owner` from the supervision policy; a model-supplied
 value cannot make `ESCALATE` or `ABORT` non-owner-confirmed.
 
 ### 10.3 Decision semantics
@@ -951,24 +1058,24 @@ value cannot make `ESCALATE` or `ABORT` non-owner-confirmed.
 `ACCEPT`, `MERGE`, `DEPLOY`, `GRANT`, `WIDEN_SCOPE` and similar decisions are not
 in the enum and are rejected as `SUPERVISOR_DECISION_FORBIDDEN`.
 
-### 10.4 `supervisor_policy` fields
+### 10.4 Supervision policy fields
 
-All fields are persisted in a revision. A field with a default below is persisted
-as `SEEDED_DEFAULT` (or `POLICY_DEFAULT` when inherited from an explicit policy
-revision); for example `enabled=false` is a `SEEDED_DEFAULT`. A required field
-without a default fails when absent. Office displays the effective value and its
-source; the revision records the author. A `PROJECT`
-scope requires `project_ids`; an `OPERATION` scope requires `campaign_ids`; a
-`CAMPAIGN` scope may use an empty `campaign_ids` only when the policy applies to
-every campaign in the deployment.
+All fields are persisted in an immutable revision. Supervision is always
+active; the policy object has no `enabled` field in Rust, SQL, JSON, TypeScript
+or UI. A field with a default below is persisted as `SEEDED_DEFAULT` (or
+`POLICY_DEFAULT` when inherited from an explicit policy revision). A required
+field without a default fails when absent. Office displays the effective value
+and its source; the revision records the author. A `PROJECT` scope requires
+`project_ids`; an `OPERATION` scope requires `campaign_ids`; a `CAMPAIGN` scope
+may use an empty `campaign_ids` only when the policy applies to every campaign
+in the deployment.
 
 | Field | Type | Default | Rule |
 |---|---|---|---|
 | `revision` | integer | required | immutable |
-| `enabled` | boolean | `false` | disabled means no supervisor calls |
-| `display_name` | string | `Supervisor` | UI label |
-| `role_route_id` | ID | required when enabled | must be a `supervisor` route |
-| `role_route_revision` | integer | required when enabled | exact route revision |
+| `display_name` | string | `Operation Manager` | UI label |
+| `role_route_id` | ID | required | must be an `operation_manager` route |
+| `role_route_revision` | integer | required | exact route revision |
 | `scope` | enum | `CAMPAIGN` | `CAMPAIGN`, `OPERATION`, `PROJECT` |
 | `project_ids` | array | `[]` | empty means the policy scope applies |
 | `campaign_ids` | array | `[]` | empty means all in scope |
@@ -988,7 +1095,7 @@ every campaign in the deployment.
 | `event_driven_only` | boolean | fixed `true` | no continuous polling |
 | `max_triggers_per_window` | integer | `8` | per `trigger_window_secs` |
 | `trigger_window_secs` | integer | `900` | rolling window |
-| `cooldown_secs` | integer | `300` | minimum gap between supervisor calls |
+| `cooldown_secs` | integer | `300` | minimum gap between operation_manager calls |
 | `max_interventions_per_campaign` | integer | `5` | hard bound; `0` disables interventions but not findings |
 | `max_interventions_per_operation` | integer | `3` | hard bound |
 | `max_interventions_per_window` | integer | `2` | per `intervention_window_secs` |
@@ -997,7 +1104,7 @@ every campaign in the deployment.
 | `max_findings_per_intervention` | integer | `3` | bounded |
 | `max_evidence_refs_per_finding` | integer | `8` | bounded |
 | `max_context_bytes` | integer | `65536` | bounded input; not an output cap |
-| `liveness_probe_interval_secs` | integer | `30` | probe a non-progressing supervisor call; reset on progress |
+| `liveness_probe_interval_secs` | integer | `30` | probe a non-progressing operation_manager call; reset on progress |
 | `dedupe_window_secs` | integer | `600` | identical finding suppression |
 | `proposal_ttl_secs` | integer | `300` | stale proposals expire |
 | `apply_mode` | enum | `PROPOSAL_ONLY` | `PROPOSAL_ONLY` or `CORE_APPLIES_SAFE` |
@@ -1018,7 +1125,7 @@ every campaign in the deployment.
 | `no_progress.diagnose_after_stagnant_checkpoints` | integer | `2` | must match/above the runtime value |
 | `no_progress.escalate_after_unsuccessful_replans` | integer | `1` | deterministic hard stop |
 | `no_progress.observation_probe_secs` | integer | `900` | probe/reconcile a non-progressing operation; not a call deadline |
-| `no_progress.hard_stop` | enum | `ESCALATE_OWNER` | fixed; supervisor cannot reset |
+| `no_progress.hard_stop` | enum | `ESCALATE_OWNER` | fixed; operation_manager cannot reset |
 | `no_progress.verified_evidence_only` | boolean | fixed `true` | only verified progress resets |
 | `no_progress.max_consecutive_escalations` | integer | `2` | then Owner-required |
 | `source_manifest` | object | required | field path → explicit source |
@@ -1027,14 +1134,14 @@ every campaign in the deployment.
 | `reason` | string | required | audit rationale |
 | `supersedes_revision` | integer/null | `null` | previous revision |
 
-The supervisor output bound is derived from the selected route's verified
-`max_output_tokens` and the finding/proposal schema; there is no fixed 4096
-product cap. `liveness_probe_interval_secs` probes a non-progressing supervisor
-call and resets on progress; it is not a call deadline. A non-streaming
-supervisor call follows `liveness.non_streaming_model_guard` (`TRANSPORT_ALIVE`
-or `EXPLICIT_CANCEL`), never elapsed time. The supervisor route's
-fallback is configured on the exact route (§7.6), not duplicated in this policy.
-It is disabled by default and must be visible with the route revision.
+The operation_manager output bound is derived from the selected route's verified
+`max_output_tokens` and the output schema; there is no fixed 4096 product cap.
+`liveness_probe_interval_secs` probes a non-progressing operation_manager call
+and resets on progress; it is not a call deadline. A non-streaming call follows
+`liveness.non_streaming_model_guard` (`TRANSPORT_ALIVE` or `EXPLICIT_CANCEL`),
+never elapsed time. The operation_manager route's fallback is configured on the
+exact route (§7.6), not duplicated in this policy. It is disabled by default and
+must be visible with the route revision.
 
 ### 10.5 Apply rules
 
@@ -1052,11 +1159,11 @@ It is disabled by default and must be visible with the route revision.
   make application idempotent.
 - Under `PROPOSAL_ONLY`, a decision from the `lead` principal or any non-Owner
   actor is rejected with `SUPERVISOR_OWNER_REQUIRED`; the Lead is a routing role,
-  not the supervisor's decision authority.
+  not the operation_manager's decision authority.
 - A stale proposal (`expires_at` passed, policy revision changed, campaign
   terminal, lease fenced) is `EXPIRED`/`REJECTED`, never applied.
-- A supervisor finding is evidence, not a Gate decision. It cannot change a
-  candidate's acceptance.
+- An operation_manager finding is evidence, not a Gate decision. It cannot
+  change a candidate's acceptance.
 
 ### 10.6 Pause, cooldown and no-progress
 
@@ -1069,11 +1176,11 @@ It is disabled by default and must be visible with the route revision.
   replanning.
 - Pause is not cancellation. Resume is explicit unless `auto_resume=true`, and
   `max_pause_secs` forces escalation.
-- `cooldown_secs`, `max_interventions_*` and `dedupe_window_secs` prevent a
-  supervisor loop. The supervisor cannot reset the deterministic no-progress
-  counters or the campaign hard stop.
-- The no-progress breaker remains global to the campaign and owned by Core. A
-  supervisor `CONTINUE` cannot override an open hard stop.
+- `cooldown_secs`, `max_interventions_*` and `dedupe_window_secs` prevent an
+  operation_manager loop. The operation_manager cannot reset the deterministic
+  no-progress counters or the campaign hard stop.
+- The no-progress breaker remains global to the campaign and owned by Core. An
+  operation_manager `CONTINUE` cannot override an open hard stop.
 
 ## 11. `agent_runtime_policy`
 
@@ -1121,7 +1228,7 @@ records that source. A required field without a default fails when absent. The
 | `lease_renewal_interval_secs` | integer | `120` | renewal cadence while the holder is live |
 | `heartbeat_interval_secs` | integer | `15` | liveness |
 | `cancel_grace_secs` | integer | `10` | graceful cancellation |
-| `retry_decision` | enum | `CORE_OR_OWNER` | explicit Core/Owner/supervisor `RETRY`; no automatic retry loop |
+| `retry_decision` | enum | `CORE_OR_OWNER` | explicit Core/Owner/operation_manager `RETRY`; no automatic retry loop |
 | `pause_mode` | enum | `PAUSE_NEW_DISPATCH` | same semantics as §10.6 |
 | `cooldown_secs` | integer | `300` | dispatch cooldown after a pause |
 | `no_progress.diagnose_after_stagnant_checkpoints` | integer | `2` | deterministic |
@@ -1154,7 +1261,7 @@ runtime policy cannot create a fallback or widen one.
   count. Each attempt has a new request digest and reservation inside the same
   frozen monetary authorization/envelope; a retry cannot create or widen an
   envelope. A failed attempt is never reused.
-- A transport failure is recorded. A retry is an explicit Core/Owner/supervisor
+- A transport failure is recorded. A retry is an explicit Core/Owner/operation_manager
   `RETRY` decision with a new attempt; there is no automatic retry loop.
 - A repeated identical failure does not earn progress. It advances the
   deterministic no-progress counters, which are the only automatic productivity
@@ -1200,8 +1307,17 @@ never act as a token/turn/retry productivity quota.
 
 ## 12. Persistence
 
-The implementation requires new SQLx migrations after the latest applied
-revision (the exact number is assigned at implementation). Proposed tables:
+The cutover replaces the migration-era shape with two fixed migrations:
+**0123** (canonical ten role definitions; delete legacy roles
+`semantic_reviewer`, `reviewer_*`, `supervisor`; seed/rename `operation_manager`;
+drop the `enabled` column/logic from supervisor policy and make it always
+active; canonical route/specialization-override storage; policy-only execution
+profiles; session/verdict/usage/ledger metadata columns) and **0124** (immutable
+skill revision model, supersession, uses bound to revision, sources/license/
+freshness, gaps and policy revisions). The tables below are the target logical
+persistence; see the
+[migration guide](../implementation/agent-execution-cutover-migration.md) for
+the exact 0123/0124 transformations. Proposed tables:
 
 | Table | Purpose | Key constraints |
 |---|---|---|
@@ -1213,13 +1329,14 @@ revision (the exact number is assigned at implementation). Proposed tables:
 | `handoffs` | `factory.handoff.v1` envelope and state | unique `handoff_id`; unique `(campaign_id, from_role, to_role, task, idempotency_key)`; FK campaign/operation |
 | `handoff_receipts` | receipts for `VALIDATED`/`DISPATCHED`/`ACCEPTED`/`RUNNING`/`COMPLETED`/`FAILED`/`REJECTED`/`CANCELLED`/`EXPIRED` plus replay | append-only; unique receipt per transition; `replayed` flag |
 | `role_verdicts` | decoded/domain-validated role outputs | unique session/handoff/schema; output hash |
-| `supervision_findings` | supervisor findings | FK session/campaign; bounded evidence |
+| `supervision_findings` | operation_manager findings | FK session/campaign; bounded evidence |
 | `intervention_proposals` | typed `CONTINUE`–`ABORT` proposals | FK finding; decision enum; TTL |
 | `supervision_decisions` | Core disposition and applied transition | append-only; policy revision |
 | `role_usage` | per-role/call tokens, latency, cost, outcome | telemetry only; no authority |
 | `agent_runtime_policy_revisions` | runtime policy revisions | content hash; immutable |
-| `supervisor_policy_revisions` | supervisor policy revisions | content hash; immutable |
+| `supervisor_policy_revisions` | supervision policy revisions (always active, no `enabled`) | content hash; immutable |
 | `agent_role_audit` | route/policy/session/handoff audit events | append-only |
+| skill registry tables | `skill_revisions`, `skill_uses`, `skill_gaps`, `knowledge_gaps`, `skill_policy_revisions` (migration 0124) | immutable revisions; append-only uses; exact revision/hash binding |
 
 Indexes at minimum: `agent_roles(role_id, definition_revision)` unique,
 `agent_principals(role_id, identity_id)` unique,
@@ -1252,12 +1369,14 @@ Rules:
   newer schema with silent defaults.
 - Secrets remain in provider settings/credential storage. `role_routes` stores a
   provider reference and a base-URL hash, never a credential.
-- A backfill from the current three-role profile creates explicit route rows for
-  the roles the deployment can substantiate. Any role without a substantiated
-  route remains disabled/missing and fails closed; the backfill never invents a
-  model or silently reuses the Lead route. The backfill is visible, audited and
+- `role_routes` rows are derived from the canonical `agents.routes` source and
+  reviewer specialization overrides; pre-cutover three-role rows are migrated
+  once by 0123, never dual-read. Any required role without a canonical route
+  fails closed with `ROLE_ROUTE_MISSING`; the migration never invents a model or
+  silently reuses another role's route. The migration is visible, audited and
   may use the same provider/model for multiple roles; it is not a hidden
-  default.
+  default. Execution profiles are policy-only (no `roles`, no
+  `semanticReviewer`).
 - Raw prompts, private reasoning, credentials and unnecessary personal data are
   not persisted in telemetry.
 
@@ -1275,12 +1394,16 @@ projection semantics.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/settings/agents/roles` | list code-owned role definitions and effective Owner configuration |
-| `PUT` | `/settings/agents/roles/{role}` | create an Owner route/policy/enabled/default revision; cannot change authority, tool pack, output schema or role-definition revision |
+| `PUT` | `/settings/agents/routes` | create/update canonical `agents.routes` entries and reviewer specialization overrides; cannot change authority, tool pack, output schema or role-definition revision |
 | `POST` | `/settings/agents/roles/{role}/validate` | validate provider/model and declared/verified capabilities without dispatch |
 | `GET` | `/settings/agents/runtime` | read the effective runtime policy |
 | `PUT` | `/settings/agents/runtime` | create a runtime policy revision |
-| `GET` | `/settings/agents/supervisor` | read the effective supervisor policy |
-| `PUT` | `/settings/agents/supervisor` | create a supervisor policy revision |
+| `GET` | `/settings/agents/supervision` | read the effective always-active supervision policy (no `enabled`) |
+| `PUT` | `/settings/agents/supervision` | create a supervision policy revision |
+| `GET` | `/settings/agents/skill-policy` | read skill policy revisions |
+| `PUT` | `/settings/agents/skill-policy` | create a skill policy revision |
+| `GET` | `/skills` | Skill Registry revisions, gaps, sources, license, freshness, uses, review |
+| `POST` | `/skills/{id}/review` | weekly/deterministic review or revocation action (Owner-authorized where required) |
 | `GET` | `/campaigns/{id}/handoffs` | read the handoff ledger |
 | `GET` | `/campaigns/{id}/supervision` | read findings, proposals and decisions |
 | `POST` | `/campaigns/{id}/supervision/{proposalId}/decision` | authenticated Owner decision; Lead/role principals are rejected |
@@ -1293,37 +1416,45 @@ authority.
 
 ### 13.2 Office surfaces
 
-- **Execution Profiles / Agents**: a matrix with one row per canonical role and
-  columns for the read-only code-owned authority/tool pack/output schema, the
-  Owner route, provider/model, thinking, declared/verified capabilities,
-  provider-derived output bound, liveness guards, enabled/default, revision,
-  validation state and source. A "use default" choice names the exact default
-  revision. Authority/tool pack/output schema are read-only.
+- **Execution Profiles / Agents**: a matrix with one row per canonical role
+  (ten model-backed roles plus deterministic roles) and columns for the
+  read-only code-owned authority/tool pack/output schema, the Owner
+  `agents.routes` entry, provider/model, thinking, declared/verified
+  capabilities, provider-derived output bound, liveness guards, enabled/default,
+  revision, validation state and source. Reviewer specialization overrides are
+  visible. Execution profiles are policy-only with no `roles` or
+  `semanticReviewer`. A "use default" choice names the exact default revision.
+  Authority/tool pack/output schema are read-only.
 - **Runtime policy**: concurrency, backpressure, context/compaction, liveness
   (streaming-only stream guard; non-streaming transport/process liveness;
   Provider/Worker/Core heartbeat sources; never a total model-call deadline),
   retry decision (no automatic retry loop), fallback on the role/route, lease
   TTL/renewal, handoff TTL, cancellation and no-progress.
-- **Supervisor policy**: enabled, route, triggers, thresholds, intervention
-  limits, cooldown, pause mode/scope, apply mode, owner-confirmation decisions,
-  no-progress values and escalation target.
-- **Campaign detail**: role/session graph, handoff ledger, supervision
-  findings/proposals/decisions, effective routes, fallback markers, pause state
-  and recovery.
-- **Agent detail**: identity, principal, session, context manifest, compaction
-  and handoff history, tool events, outputs, usage and decision reasons.
+- **Operation Manager / Supervision policy**: always active; route, triggers,
+  thresholds, intervention limits, cooldown, pause mode/scope, apply mode,
+  owner-confirmation decisions, no-progress values and escalation target. No
+  `enabled` field exists.
+- **Skills / Skill Registry**: revisions, gaps, sources, license, freshness,
+  uses, promotion, revocation and weekly review.
+- **Campaign detail**: role/session graph, handoff ledger, review mode and
+  specialization receipts, operational supervision findings/proposals/decisions,
+  effective routes, fallback markers, pause state and recovery.
+- **Agent detail**: identity, principal, action, session, context manifest,
+  bundle/schema/skill revision hashes, compaction and handoff history, tool
+  events, outputs, usage and decision reasons.
 
 Configuration inventory (every item is visible; a collapsed section may hide
 visual density, never the value):
 
 | Group | Required visible fields |
 |---|---|
-| Role | role id, display name, read-only mechanism, authority, tool pack and revision, output schema, definition revision, enabled/default config, revision |
-| Route | provider, model, base URL (redacted/hash where secret-bearing), thinking, thinking budget, declared/verified capabilities with `verified_at`/`verification_source`/`evidence_ref`, provider-derived input/output bounds, max in-flight, max handoff bytes, fallback route/conditions/attempts (role/route only), enabled, default, revision, validation state, source manifest |
+| Role | role id, display name, action(s), read-only mechanism, authority, tool pack and revision, output schema, definition revision, enabled/default config, revision |
+| Route | provider, model, specialization overrides, base URL (redacted/hash where secret-bearing), thinking, thinking budget, declared/verified capabilities with `verified_at`/`verification_source`/`evidence_ref`, provider-derived input/output bounds, max in-flight, max handoff bytes, fallback route/conditions/attempts (role/route only), enabled, default, revision, validation state, source manifest |
 | Runtime | total/per-project/per-campaign/per-role concurrency, queued operations, model/tool call concurrency, parallel reviewers, writers per path, open handoffs, handoff depth/bytes/TTL, context bytes, compaction threshold/consecutive limit/stable-milestone/probe, liveness probe, streaming-only stream guard, non-streaming transport/process liveness, Provider/Worker/Core heartbeat sources and interval, session/lease TTL/renewal/heartbeat/cancel bounds, retry decision (no automatic retry loop), pause mode/cooldown, no-progress thresholds/hard stop, resource high/low watermarks and worktree/disk/memory bounds, observability flags/granularity, revision, source manifest |
-| Supervisor | enabled, route/revision, scope/project ids/campaign ids, every trigger and threshold, trigger window, cooldown, max interventions per campaign/operation/window, intervention window, max concurrent sessions, findings/evidence/context limits, liveness probe, dedupe/proposal TTL, apply mode, auto-apply decisions, owner-confirmation decisions, pause mode/scope/max duration/auto-resume, escalation target, evidence/raw-prompt/secret/telemetry/handoff/finding toggles, redaction profile, no-progress values, revision, source manifest |
-| Campaign | role/session graph, handoff ledger and state, findings/proposals/Core decisions, effective route and fallback markers, pause state, cancellation/recovery, owner holds |
-| Agent | identity, principal, session, route revision, tool pack, context manifest, compaction count, handoff history, tool events, typed outputs, usage/latency/cost, decision reasons |
+| Operation Manager / supervision | route/revision, scope/project ids/campaign ids, every trigger and threshold, trigger window, cooldown, max interventions per campaign/operation/window, intervention window, max concurrent sessions, findings/evidence/context limits, liveness probe, dedupe/proposal TTL, apply mode, auto-apply decisions, owner-confirmation decisions, pause mode/scope/max duration/auto-resume, escalation target, evidence/raw-prompt/secret/telemetry/handoff/finding toggles, redaction profile, no-progress values, revision, source manifest. No `enabled` field. |
+| Skills | registry revisions, status, scope, sources, provenance, license, compatibility, freshness/`reviewAfter`, gaps, uses, weekly review, promotion and revocation |
+| Campaign | role/session graph, handoff ledger and state, reviewer mode/specialization receipts, findings/proposals/Core decisions, effective route and fallback markers, pause state, cancellation/recovery, owner holds |
+| Agent | identity, principal, action, session, route revision, tool pack, context manifest, frozen bundle/schema/skill hashes, compaction count, handoff history, tool events, typed outputs, usage/latency/cost, decision reasons |
 
 UI rules:
 
@@ -1339,9 +1470,8 @@ UI rules:
   empty, error, unauthorized, stale-revision, validation-passed,
   validation-failed, unsupported-capability, capability-unverified,
   route-unavailable, role-definition-immutable, replaying, handoff-expired,
-  lease-fenced, supervisor-disabled, proposal-pending, owner-required, applied,
-  rejected, expired, paused, no-progress-hold, cancelled, recovered,
-  internal-only and responsive.
+  lease-fenced, proposal-pending, owner-required, applied, rejected, expired,
+  paused, no-progress-hold, cancelled, recovered, internal-only and responsive.
 - Every control invokes an authenticated Core operation. A control that cannot
   act is disabled with the Core reason, not decorative.
 - Authority, tool pack, output schema and role-definition revision are read-only;
@@ -1388,7 +1518,8 @@ parity checker is a shape/reference gate, not acceptance.
   not duplicate a model call or effect.
 - Lease/generation fencing prevents a recovered worker from writing after a new
   owner exists.
-- A supervisor proposal that is stale after restart is `EXPIRED` or `REJECTED`.
+- An operation_manager proposal that is stale after restart is `EXPIRED` or
+  `REJECTED`.
 - No orphan session, handoff, lease or child process may survive reconciliation.
 
 ### 14.3 Cancellation
@@ -1434,8 +1565,8 @@ cannot produce a PASS/ACCEPTED claim.
   It does not impose a fixed campaign lifetime cap.
 - Queue priority is Core-owned and audited. A model cannot reorder work or
   reserve capacity.
-- A supervisor `PAUSE` stops new dispatch per its mode; it does not acquire
-  scheduler authority.
+- An operation_manager `PAUSE` stops new dispatch per its mode; it does not
+  acquire scheduler authority.
 - Deadlock/livelock prevention: a handoff cycle is rejected; a parent depth
   bound applies; a waiter is cancelled or escalated when its dependency is
   terminal.
@@ -1453,8 +1584,8 @@ The deterministic campaign no-progress engine remains authoritative:
 - `diagnose_after_stagnant_checkpoints` and
   `escalate_after_unsuccessful_replans` are explicit and visible;
 - the hard stop is an owner escalation/hold, not an automatic acceptance;
-- the supervisor may diagnose and propose `REPLAN`/`PAUSE`/`ESCALATE`, but
-  cannot reset counters or override the hard stop;
+- the operation_manager may diagnose and propose `REPLAN`/`PAUSE`/`ESCALATE`,
+  but cannot reset counters or override the hard stop;
 - a `CONTINUE` proposal cannot clear a hold; only a verified change or an
   authenticated owner decision can.
 - there is no fixed model-request deadline, schema/truncation retry count or
@@ -1467,10 +1598,12 @@ The deterministic campaign no-progress engine remains authoritative:
 
 Core records, per role and per handoff:
 
-- role/definition revision, specialization, identity, provisioned service
-  principal (never the human operator), session and campaign/operation;
+- role/definition revision, action, specialization, identity, provisioned
+  service principal (never the human operator), session and campaign/operation;
 - route revision, effective provider/model, thinking, adapter, declared/verified
   capability hash and `verified_at`/`verification_source`/`evidence_ref`;
+- prompt-bundle revision/hash, component hashes, output schema id/hash, skill
+  revision/hash list and reviewer mode/specialization;
 - handoff ID/parent/correlation/idempotency, state, validation result and
   `replayed` flag;
 - output schema, output hash, domain validation and verdict;
@@ -1479,7 +1612,7 @@ Core records, per role and per handoff:
 - liveness heartbeat source (Provider/Worker/Core), stall/transport outcome and
   explicit cancellation;
 - tokens, latency, cost and outcome (telemetry only);
-- supervisor trigger, finding, proposal, decision and applied transition;
+- operation_manager trigger, finding, proposal, decision and applied transition;
 - cancellation, pause, recovery, fallback and no-progress events;
 - decision reasons and Core actor.
 
@@ -1497,8 +1630,8 @@ missing state.
 - Handoff inputs/constraints are untrusted; strict schema and domain validation
   apply. Prompt injection in repository/knowledge content is untrusted data, not
   authority.
-- The supervisor sees bounded summaries and telemetry, never secrets or raw
-  prompts.
+- The operation_manager sees bounded summaries and telemetry, never secrets or
+  raw prompts.
 - A model cannot change its route, capabilities, tool pack, lease, risk,
   assurance, budget or acceptance.
 - Reviewer independence and self-review rejection are security properties.
@@ -1508,31 +1641,38 @@ missing state.
 
 ## 19. Migration and cutover
 
-### 19.1 Slices
+### 19.1 Cutover execution
 
-| Slice | Scope | Cutover evidence required |
-|---|---|---|
-| **S1** | Contract, role registry, route/runtime/supervisor policy persistence, declared/verified capability validation, effective-route ledger, read-only Office matrix skeleton | Migration/backfill; missing/unverified/incompatible route fails closed; no behavior change to existing campaigns; current three model-backed roles backfilled as explicit revisions |
-| **S2** | `triage`, `planner`, `spec_manager` become independent agents; Lead becomes pure coordinator; retire bounded Lead planning/specification calls. **Office:** role/route matrix, validation/blocker states, handoff ledger for these roles, EN/ES and 1440/834/390 browser acceptance | No Lead call site produces triage/WorkGraph/spec; each role has its own session/route/output; old path returns no artifact; old UI controls remain until the replacement surface is accepted; negative inventory |
-| **S2.5** | `supervisor` role, findings/proposals/decisions, policy, no-progress integration. **Office:** supervision panel, owner-only decision, proposal states, browser acceptance | Supervisor cannot mutate; `PROPOSAL_ONLY` rejects Lead decisions; limits/cooldown/pause tested; Core applies/rejects; owner confirmation for ESCALATE/ABORT |
-| **S3** | `explorer` and `librarian` independent read-only agents with evidence/knowledge packs and allowlists. **Office:** discovery/evidence panels and states, browser acceptance | Read-only proof; source/provenance/freshness; no write path; old discovery surface remains until replacement accepted |
-| **S4** | `implementer` and `repairer` per WorkUnit/repair lease; retire Repairer→Implementer route alias. **Office:** role/lease/repair states and browser acceptance | One writer per path; exact candidate/repair packet; old alias absent; crash/cancel tests |
-| **S5** | Reviewer fleets by role/identity; retire Reviewer→SemanticReviewer alias. **Office:** six-role fleet matrix, receipts and browser acceptance | Distinct principals; same-model independence; six frozen roles migrate without loss; missing role fails closed; fleet aggregation |
-| **S6** | Office completion, parity, docs, negative evidence, final removal of the three-role-only surface | Every role/field/state exercised; no dead route/API/type; browser evidence; surviving-revision resume and no-old-path-resume |
-| **S7** | Real authorized provider run across the topology | Real test/independent verification; no mock-only claim |
+The migration-era slice order is superseded by
+[ADR-0052](../architecture/decisions/ADR-0052-agent-execution-cutover.md) and
+the [agent execution cutover contract](agent-execution-cutover.md). Cutover is
+delivered atomically by the packages in that contract's ownership map (SA-1..SA-9);
+no dual path, alias, dual-read reader or legacy decoder is permitted. The two
+migrations are fixed as 0123 (canonical ten roles, routes/overrides,
+policy-only profiles, always-active supervision policy, session/verdict/usage/
+ledger metadata) and 0124 (immutable Skill Registry revisions, gaps, uses,
+sources/license/freshness and policy revisions); see the
+[migration guide](../implementation/agent-execution-cutover-migration.md).
 
-The order is deliberate: Triage/Planner/Spec Manager first, then the Supervisor,
-then discovery, then implementation/repair, then reviewer fleets.
+Required cutover outcomes across the packages:
 
-- S1 is **internal/read-only**: no user-facing claim and no replacement of an
-  existing control.
-- S2–S5 are **user-facing Office-first** by default: each includes its Office
-  surface, every state and real browser acceptance. A slice may instead be
-  declared **internal-only**; then it makes no user-facing claim, keeps the old
-  UI, and waits for S6. It may not remove a user-facing control early.
-- S6 is the user-facing completion/parity slice and removes the old surface only
-  after replacement acceptance.
-- S7 is the real authorized provider acceptance run.
+- Phase 0 (orchestrator): contract, ADR-0051 and ownership map.
+- SA-1..SA-3: code-owned `agents/` assets/loader and frozen bundles; central
+  structured output registry; canonical ten-role topology, `agents.routes`,
+  policy-only execution profiles, always-active supervision policy and 0123.
+- SA-4: Skill Registry, KnowledgeGap/SkillGap/SkillResolver and 0124.
+- SA-5/SA-6: Core runtime/reviewer single role with `COMBINED`/`INDEPENDENT`
+  modes and floors; Worker consumes frozen Core bundles; Reviewer process no
+  longer renders `semantic_review_prompt` or calls `/model/calls` as
+  `semantic_reviewer`.
+- SA-7: Office exposes ten roles, specialization overrides, policy-only
+  profiles, reviewer mode/independence/hashes and Skill Registry surfaces;
+  generated TypeScript types/fixtures regenerated.
+- SA-8: documentation, operator/migration docs and honest tracker.
+- SA-9: new E2E/integration/verification tests and report.
+
+No package declares `PASS` without recorded command output; unexecuted waves
+remain `PENDIENTE`/`NOT_TESTED`/`BLOCKED`.
 
 ### 19.2 Cutover rules
 
@@ -1550,8 +1690,11 @@ then discovery, then implementation/repair, then reviewer fleets.
   restart on its exact revisions; (b) a campaign that used the **old path**
   either completes before removal or is explicitly cancelled/aborted with a
   receipt and does **not** resume. A new campaign uses the new path.
-- Backfill existing three model-backed roles into explicit route revisions. The
-  backfill is visible and audited. No role is left with an implicit default.
+- Backfill existing configuration once into the canonical ten-role topology.
+  Mandatory `lead` and `operation_manager` routes must exist; any missing or
+  unverified route fails closed with `ROLE_ROUTE_MISSING` /
+  `ROLE_CAPABILITY_UNVERIFIED`. The migration is visible and audited and never
+  leaves an implicit default.
 - No dual active implementation after a slice's cutover. A temporary
   compatibility window is allowed only inside the slice and is removed before
   the slice is complete.
@@ -1593,9 +1736,11 @@ Every cutover produces candidate-bound negative evidence:
 6. **Capability verification:** a provider that declares but does not verify a
    required capability fails with `ROLE_CAPABILITY_UNVERIFIED` and performs no
    model call.
-7. **Reviewer role migration:** a frozen plan carrying all six current roles
-   (`FUNCTIONAL`, `ARCHITECTURE`, `CODE_QUALITY`, `SECURITY`, `TESTING`,
-   `OPERABILITY`) round-trips without loss; an unknown role is rejected.
+7. **Reviewer specialization migration:** a frozen plan carrying the six
+   specializations (`functional`, `architecture`, `code_quality`, `security`,
+   `testing`, `operability`) round-trips without loss; an unknown specialization
+   is rejected; removed `reviewer_*` roles and `semantic_reviewer`/`supervisor`
+   do not survive in active rows.
 8. **Role-definition escalation:** a configuration PUT that tries to add a tool,
    widen authority or change the output schema fails with
    `ROLE_DEFINITION_IMMUTABLE`.
@@ -1616,10 +1761,11 @@ Every cutover produces candidate-bound negative evidence:
 13. **No dead routes:** route inventory, parity check and a 404/negative browser
     test for removed surfaces.
 14. **No authority leak:** handoff authority/credential fields are rejected;
-    supervisor output cannot mutate; a `lead` principal cannot decide a
-    `PROPOSAL_ONLY` supervisor proposal; a model cannot select an unlisted tool.
-15. **Reviewer independence:** same model with distinct principals passes; same
-    principal/role is rejected; a missing required role fails closed.
+    operation_manager output cannot mutate; a `lead` principal cannot decide a
+    `PROPOSAL_ONLY` supervision proposal; a model cannot select an unlisted tool.
+15. **Reviewer independence:** same model with distinct principals passes in
+    `INDEPENDENT`; combined/duplicate-principal receipts are rejected where the
+    floor requires independence; a missing required specialization fails closed.
 
 The evidence must be produced by the Core lane/verifier, not by this
 documentation. A docs-only change cannot satisfy these checks.
@@ -1653,14 +1799,15 @@ documentation. A docs-only change cannot satisfy these checks.
   cannot emit explore/research; no role emits without `handoff-emit`.
 - Lead purity: no planning/spec/implementation/review output; routing only; no
   `AGENTIC_LEAD_*` truncation/repair path.
-- Supervisor: read-only tools; one decision; finding evidence; Core
+- Operation_manager: read-only tools; one decision; finding evidence; Core
   applies/rejects; `PROPOSAL_ONLY` rejects a Lead decision; `REPLAN` requires a
   Planner receipt; `ESCALATE`/`ABORT` owner-confirmed; max interventions,
   cooldown, dedupe, pause modes, no-progress hard stop.
-- Independence: same model/different principal accepted; same principal/role
-  rejected; missing reviewer role fails closed.
-- Reviewer migration: all six frozen roles round-trip without loss; unknown role
-  rejected.
+- Independence: same model/different principal accepted in `INDEPENDENT`;
+  `COMBINED` rejected when the Core floor requires independence; missing
+  required specialization fails closed.
+- Reviewer migration: all six specializations round-trip without loss; unknown
+  specialization rejected; removed legacy roles/aliases absent.
 - Concurrency: one writer/path; parallel reviewers; queue bounds; handoff depth;
   no deadlock/cycle.
 - Cancellation/recovery: operator cancel, policy revoke, immediate pause,
@@ -1673,23 +1820,23 @@ documentation. A docs-only change cannot satisfy these checks.
   strictest value; an explicit value never widens a deployment ceiling.
 - Persistence: revisions immutable; `(role_id, revision)` unique; backfill
   explicit; replay idempotent; `.sqlx` metadata current.
-- Office component tests per slice: every field/state/control; no hidden value;
-  read-only role definition; unsupported/unverified route disables start; every
-  action calls Core; owner-only supervisor decision.
+- Office component tests per package: every field/state/control; no hidden
+  value; read-only role definition; unsupported/unverified route disables start;
+  every action calls Core; owner-only supervision decision.
 
 ### 20.2 Real
 
 - A real authorized campaign uses at least `lead`, `triage`, `planner`,
-  `spec_manager`, `implementer`/`repairer`, `reviewer` and `supervisor` in
+  `spec_manager`, `implementer`/`repairer`, `reviewer` and `operation_manager` in
   distinct identities/sessions, with at least two different routes and one
   same-model independent reviewer pair.
-- The supervisor detects a seeded loop/wrong-direction repair, proposes an
-  intervention, and Core applies or escalates it without granting authority; a
+- The operation_manager detects a seeded loop/wrong-direction repair, proposes
+  an intervention, and Core applies or escalates it without granting authority; a
   `PROPOSAL_ONLY` decision by the Lead principal is rejected.
 - A route/capability failure or declared-but-unverified capability is shown and
   fails closed; no fallback is silently used.
-- Office browser journeys for each S2–S5 slice at 1440, 834 and 390 px in EN and
-  ES cover the complete state set in §13.2, including loading, empty, error,
+- Office browser journeys for each cutover package at 1440, 834 and 390 px in
+  EN and ES cover the complete state set in §13.2, including loading, empty, error,
   unauthorized, stale revision, validation, unsupported/unverified capability,
   route unavailable, role-definition immutable, replay, handoff expiry,
   lease fencing, proposal/owner decision, applied/rejected/expired, pause,
@@ -1712,7 +1859,7 @@ documentation. A docs-only change cannot satisfy these checks.
   old-path campaign resumes after draining.
 - A configuration PUT cannot escalate authority/tool pack/output schema or
   definition revision.
-- A `REPLAN` without a Planner WorkGraph receipt is rejected; Core/supervisor
+- A `REPLAN` without a Planner WorkGraph receipt is rejected; Core/operation_manager
   cannot author or persist a WorkGraph.
 - A declared-but-unverified capability cannot dispatch.
 - A long non-streaming call/transport-alive or long no-output build/process-alive
@@ -1722,8 +1869,8 @@ documentation. A docs-only change cannot satisfy these checks.
   new model call.
 - No hidden default, silent fallback, dead route, decorative action or
   model-granted authority remains.
-- A reviewer cannot approve its own work; a supervisor cannot mutate state; the
-  Lead cannot decide a `PROPOSAL_ONLY` proposal.
+- A reviewer cannot approve its own work; the operation_manager cannot mutate
+  state; the Lead cannot decide a `PROPOSAL_ONLY` proposal.
 
 ## 21. References
 
@@ -1733,6 +1880,9 @@ documentation. A docs-only change cannot satisfy these checks.
 - [ADR-0038](../architecture/decisions/ADR-0038-owner-charter-and-delegated-autonomy.md)
 - [ADR-0044](../architecture/decisions/ADR-0044-core-mediated-mcp-tool-gateway.md)
 - [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
+- [ADR-0052](../architecture/decisions/ADR-0052-agent-execution-cutover.md)
+- [Agent execution cutover contract](agent-execution-cutover.md)
+- [Prompts, skills and outputs contract](agent-prompts-skills-outputs.md)
 - [Agentic flow contract](agentic-flow.md)
 - [Office parity matrix](../product/office-parity.json)
 - [Capability registry](../product/capabilities.yaml)

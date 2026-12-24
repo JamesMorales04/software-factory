@@ -2,8 +2,8 @@
 //!
 //! Stack selection is a Core policy decision, not a model privilege. An
 //! existing repository stack is preserved. For a greenfield request, one
-//! bounded Lead-route model call may select one of the deterministic
-//! suggestions or any other bounded language/framework identifier; Core
+//! bounded `planner/stack-architecture` model call may select one of the
+//! deterministic suggestions or any other bounded language/framework identifier; Core
 //! validates the concrete environment proposal and records
 //! `StackSource::Model`. The suggestion catalog is advisory, not an allowlist;
 //! there is no per-language default. A stack change that exceeds the R0
@@ -539,9 +539,10 @@ fn catalog_option(candidate: &StackSelectionOption, selected_id: &str) -> StackO
         time_to_value: 4,
         exit_cost: 3,
         pros: vec![if selected {
-            "Selected by the bounded Lead planner model and validated by Core.".into()
+            "Selected by the bounded Planner stack-architecture action and validated by Core."
+                .into()
         } else {
-            "Deterministic Core candidate considered by the Lead planner.".into()
+            "Deterministic Core candidate considered by the Planner action.".into()
         }],
         cons: Vec::new(),
         evidence_refs,
@@ -575,7 +576,7 @@ pub fn build_model_stack_decision(
         options,
         selected: selected.id.clone(),
         reason: format!(
-            "The semantic triage and deterministic stack were empty. The bounded Lead planner selected {} / {}; Core validated the concrete environment proposal. Model output granted no capabilities or paths.",
+            "The semantic triage and deterministic stack were empty. The canonical planner/stack-architecture action selected {} / {}; Core validated the concrete environment proposal. Model output granted no capabilities or paths.",
             selected.language, selected.framework
         ),
         confidence: "model-selected".into(),

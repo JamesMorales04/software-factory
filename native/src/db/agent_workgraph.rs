@@ -1980,11 +1980,15 @@ mod tests {
             read_only: true,
             hint: "{\"query\": string}".into(),
         };
+        let skill_content =
+            "Advisory review guidance only; no tool or authority grant.".to_string();
+        let skill_content_sha256 = super::super::sha256_hex(skill_content.as_bytes());
         let skill = crate::db::AssignmentSkill {
-            id: "skill-1".into(),
+            revision_id: "rev-skill-1".into(),
+            skill_id: "review".into(),
             name: "review".into(),
-            instructions: "Review the change.".into(),
-            tools: vec!["write_file".into()],
+            content: skill_content,
+            content_sha256: skill_content_sha256.clone(),
         };
         let pack = db
             .record_agent_v3_tool_pack(AgentV3ToolPackWrite {
@@ -2004,8 +2008,9 @@ mod tests {
             .unwrap();
         assert_eq!(pack.gateway_tools, vec![gateway]);
         assert_eq!(pack.skills.len(), 1);
-        assert_eq!(pack.skills[0].id, "skill-1");
-        assert_eq!(pack.skills[0].tools, vec!["write_file".to_string()]);
+        assert_eq!(pack.skills[0].revision_id, "rev-skill-1");
+        assert_eq!(pack.skills[0].skill_id, "review");
+        assert_eq!(pack.skills[0].content_sha256, skill_content_sha256);
         assert!(pack.allowed_tools.contains(&"gateway_call".into()));
         let _ = std::fs::remove_file(path);
     }
@@ -2378,12 +2383,15 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_materialize_claim_and_candidate_use_the_new_frozen_graph() {
+        use crate::agent_roles::ReviewerSpecialization;
         use crate::agent_runtime::campaign::{CampaignPreparationConfig, prepare_campaign_roles};
         use crate::agent_runtime::provider::FakeAgentProvider;
         use crate::agentic::{
-            AgenticTriageModel, Assurance, ChangeRoute, RequestKind, SpecDraftModel,
-            SpecRequirementDraft, StackProfile, TriageSignals, WorkGraphModel,
+            AgenticTriageModel, Assurance, ChangeRoute, PlannerWorkGraphModel, RequestKind,
+            SpecDraftModel, SpecRequirementDraft, StackProfile, TriageSignals,
         };
+        use crate::execution_profile::ReviewMode;
+        use crate::planning::{ReviewPlan, ReviewPlanSpecialization};
         let path = std::env::temp_dir().join(format!(
             "factory-agent-workgraph-e2e-{}.sqlite",
             uuid::Uuid::new_v4()
@@ -2419,7 +2427,28 @@ mod tests {
             unknowns: Vec::new(),
         })
         .unwrap();
-        let graph = serde_json::to_string(&WorkGraphModel {
+        let review_plan = ReviewPlan {
+            required_specializations: [
+                ReviewerSpecialization::Functional,
+                ReviewerSpecialization::Architecture,
+                ReviewerSpecialization::CodeQuality,
+                ReviewerSpecialization::Security,
+                ReviewerSpecialization::Testing,
+                ReviewerSpecialization::Operability,
+            ]
+            .into_iter()
+            .map(|specialization| ReviewPlanSpecialization {
+                specialization,
+                rationale: format!(
+                    "{} review is required for the frozen change.",
+                    specialization.as_str()
+                ),
+                evidence_refs: vec![format!("spec:{}", specialization.as_str())],
+            })
+            .collect(),
+            requested_mode: ReviewMode::Independent,
+        };
+        let graph = serde_json::to_string(&PlannerWorkGraphModel {
             units: vec![PlannedWorkUnit {
                 id: "unit-1".into(),
                 title: "bounded change".into(),
@@ -2430,6 +2459,7 @@ mod tests {
             }],
             assumptions: Vec::new(),
             risks: Vec::new(),
+            review_plan,
         })
         .unwrap();
         let spec = serde_json::to_string(&SpecDraftModel {

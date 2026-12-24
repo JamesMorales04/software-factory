@@ -33,6 +33,32 @@ fn bwrap_available() -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
+/// The Worker/Compose images pin `opencode-ai@1.18.32` and invoke
+/// `opencode serve --pure`. A host binary from another release (for example
+/// OpenCode 2.x, whose `serve` command does not expose `--pure`) is not a
+/// valid target for these acceptance probes. CI uses the pinned image; local
+/// runs skip explicitly instead of reporting a false failure or degrading the
+/// production flag.
+fn opencode_supports_pinned_serve(binary: &str) -> bool {
+    if let Ok(output) = std::process::Command::new(binary)
+        .args(["serve", "--help"])
+        .output()
+    {
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        if text.contains("--pure") {
+            return true;
+        }
+    }
+    std::process::Command::new(binary)
+        .arg("--version")
+        .output()
+        .ok()
+        .is_some_and(|output| {
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1.18.32")
+        })
+}
+
 #[tokio::test]
 async fn sandbox_identity_supports_confirmed_termination() {
     if !bwrap_available() {
@@ -164,6 +190,12 @@ async fn actual_opencode_executable_uses_the_egress_broker() {
         eprintln!("skipping actual OpenCode test: OPENCODE_BIN not available");
         return;
     };
+    if !opencode_supports_pinned_serve(&opencode) {
+        eprintln!(
+            "skipping actual OpenCode test: host OpenCode does not support the pinned `serve --pure` contract (set OPENCODE_BIN to opencode-ai 1.18.32 or run in the Compose image)"
+        );
+        return;
+    }
     #[derive(Clone)]
     struct Upstream {
         seen: Arc<Mutex<Vec<String>>>,
@@ -541,6 +573,12 @@ async fn confined_opencode_reaches_the_pinned_egress_broker_without_a_host_crede
         eprintln!("skipping confined OpenCode test: OPENCODE_BIN not available");
         return;
     };
+    if !opencode_supports_pinned_serve(&opencode) {
+        eprintln!(
+            "skipping confined OpenCode test: host OpenCode does not support the pinned `serve --pure` contract (set OPENCODE_BIN to opencode-ai 1.18.32 or run in the Compose image)"
+        );
+        return;
+    }
 
     #[derive(Clone)]
     struct Upstream {

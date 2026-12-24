@@ -189,7 +189,7 @@ const entries = [
     schemaJson: { type: "object" },
     schemaSha256: "c".repeat(64),
     defaultScope: EMPTY_SCOPE,
-    roles: ["implementer", "reviewer_functional"],
+    roles: ["implementer", "reviewer"],
     enabled: true,
     registeredBy: "core-migration",
     registeredAt: NOW,

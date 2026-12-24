@@ -221,6 +221,19 @@ async fn migrations_0091_0092_0093_clear_legacy_verification_and_preserve_failed
     let _ = std::fs::remove_dir_all(&root);
     let (migrations, pool) = apply_through(&root, 90).await;
     sqlx::query::query(
+        "INSERT INTO provider_settings
+         (provider,kind,model,base_url,auth_mode,credential_ciphertext,credential_nonce,
+          credential_fingerprint,enabled,is_default,max_turns,max_input_tokens,
+          max_output_tokens,max_cost_micros,input_micros_per_million,
+          output_micros_per_million,revision,updated_at)
+         VALUES ('opencode-go','opencode','deepseek-v4.1-flash','https://provider.example/v1',
+                 'api_key','ciphertext','nonce','fingerprint',1,1,4,100000,32768,
+                 500000,1000,2000,1,'2026-11-25T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query::query(
         "UPDATE agent_model_capabilities
          SET verified_supports_structured_output=1,
              verified_supports_tool_calls=1,

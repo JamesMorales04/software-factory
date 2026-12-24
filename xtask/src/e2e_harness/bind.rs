@@ -163,19 +163,16 @@ fn value(args: &[String], index: &mut usize, name: &str) -> Result<String> {
 }
 
 pub fn canonical_profile(name: &str, description: &str, provider: &str, model: &str) -> Value {
-    let role = json!({
-        "provider": provider,
-        "model": model,
-        "reasoning": "medium",
-    });
+    // Routes come only from `agents.routes`; an execution profile is
+    // policy-only and carries no `roles`, `semanticReviewer` or route fields.
+    let _ = (provider, model);
     json!({
         "name": name,
         "description": description,
         "category": "BALANCED",
-        "roles": {
-            "lead": role.clone(),
-            "implementer": role.clone(),
-            "semanticReviewer": role,
+        "review_policy": {
+            "minimumMode": "COMBINED",
+            "requiredSpecializations": [],
         },
         "operations": {
             "modelRequestTimeoutSecs": 300,
@@ -197,26 +194,39 @@ pub fn canonical_profile(name: &str, description: &str, provider: &str, model: &
 
 pub fn profile_mismatches(profile: &Value, provider: &str, model: &str) -> Vec<String> {
     let expected = canonical_profile("", "", provider, model);
-    let observed_roles_value = observed_roles(profile);
-    let expected_roles_value = observed_roles(&expected);
+    let expected_review_policy = json!({
+        "minimumMode": "COMBINED",
+        "requiredSpecializations": [],
+    });
     let observed = json!({
         "category": profile.get("category").cloned().unwrap_or(Value::Null),
-        "roles": observed_roles_value,
+        "reviewPolicy": observed_review_policy(profile),
         "operations": observed_operations(profile),
         "progress": observed_progress(profile),
         "autoStart": observed_auto_start(profile),
     });
     let expected = json!({
         "category": expected.get("category").cloned().unwrap_or(Value::Null),
-        "roles": expected_roles_value,
+        "reviewPolicy": expected_review_policy,
         "operations": expected.get("operations").cloned().unwrap_or(Value::Null),
         "progress": expected.get("progress").cloned().unwrap_or(Value::Null),
         "autoStart": {"enabled": true, "riskClasses": ["R0"]},
     });
     let mut problems = Vec::new();
-    for field in ["category", "roles", "operations", "progress", "autoStart"] {
+    for field in [
+        "category",
+        "reviewPolicy",
+        "operations",
+        "progress",
+        "autoStart",
+    ] {
         if observed.get(field) != expected.get(field) {
             problems.push(field.to_string());
+        }
+    }
+    for legacy in ["roles", "semanticReviewer", "semantic_reviewer"] {
+        if profile.get(legacy).is_some() {
+            problems.push(legacy.to_string());
         }
     }
     if profile.get("executable").and_then(Value::as_bool) != Some(true) {
@@ -225,29 +235,17 @@ pub fn profile_mismatches(profile: &Value, provider: &str, model: &str) -> Vec<S
     problems
 }
 
-fn observed_roles(profile: &Value) -> Value {
-    let roles = profile
-        .get("roles")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let mut observed = serde_json::Map::new();
-    for name in ["lead", "implementer", "semanticReviewer"] {
-        let route = roles
-            .get(name)
-            .and_then(Value::as_object)
+fn observed_review_policy(profile: &Value) -> Value {
+    let Some(policy) = profile.get("reviewPolicy").and_then(Value::as_object) else {
+        return Value::Null;
+    };
+    json!({
+        "minimumMode": policy.get("minimumMode").cloned().unwrap_or(Value::Null),
+        "requiredSpecializations": policy
+            .get("requiredSpecializations")
             .cloned()
-            .unwrap_or_default();
-        observed.insert(
-            name.to_string(),
-            json!({
-                "provider": route.get("provider").cloned().unwrap_or(Value::Null),
-                "model": route.get("model").cloned().unwrap_or(Value::Null),
-                "reasoning": route.get("reasoning").cloned().unwrap_or(Value::Null),
-            }),
-        );
-    }
-    Value::Object(observed)
+            .unwrap_or(Value::Null),
+    })
 }
 
 fn observed_operations(profile: &Value) -> Value {
@@ -872,11 +870,29 @@ mod tests {
     #[test]
     fn canonical_profile_is_exact_and_mismatches_are_named() {
         let mut profile = canonical_profile("p", "d", DEFAULT_PROVIDER, DEFAULT_MODEL);
+        let review_policy = profile
+            .as_object_mut()
+            .unwrap()
+            .remove("review_policy")
+            .unwrap();
+        profile["reviewPolicy"] = review_policy;
         profile["executable"] = Value::Bool(true);
         let problems = profile_mismatches(&profile, DEFAULT_PROVIDER, DEFAULT_MODEL);
         assert!(problems.is_empty(), "{problems:?}");
+        let mut policy = profile.clone();
+        policy["reviewPolicy"] = json!({
+            "minimumMode": "INDEPENDENT",
+            "requiredSpecializations": ["security"],
+        });
         assert!(
-            profile_mismatches(&profile, DEFAULT_PROVIDER, "other").contains(&"roles".to_string())
+            profile_mismatches(&policy, DEFAULT_PROVIDER, DEFAULT_MODEL)
+                .contains(&"reviewPolicy".to_string())
+        );
+        let mut legacy = profile.clone();
+        legacy["roles"] = json!({"lead": {"provider": "opencode-go", "model": "x"}});
+        assert!(
+            profile_mismatches(&legacy, DEFAULT_PROVIDER, DEFAULT_MODEL)
+                .contains(&"roles".to_string())
         );
         let mut inexact = profile.clone();
         inexact["executable"] = Value::Bool(false);
@@ -1070,6 +1086,12 @@ mod apply_tests {
         let mut post_projection = profile.clone();
         post_projection["id"] = json!("profile-1");
         let mut get_projection = profile.clone();
+        let review_policy = get_projection
+            .as_object_mut()
+            .unwrap()
+            .remove("review_policy")
+            .unwrap();
+        get_projection["reviewPolicy"] = review_policy;
         get_projection["id"] = json!("profile-1");
         get_projection["revision"] = json!(1);
         get_projection["revisionId"] = json!("revision-1");

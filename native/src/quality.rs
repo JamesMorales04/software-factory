@@ -3,6 +3,12 @@
 //! This module evaluates recorded evidence only. It does not execute verification,
 //! review, or policy checks, and an `ACCEPTED` result is not itself proof that the
 //! receipts were cryptographically authenticated.
+//!
+//! Reviewer mode is single-source per candidate: canonical Core-issued
+//! `role_verdicts` validated by `agent_runtime::review_fleet` are authoritative
+//! once present, while legacy deterministic `quality_receipts` remain readable
+//! for pre-cutover candidates. The persistence Gate ignores legacy reviewer rows
+//! when canonical evidence exists.
 
 use serde::{Deserialize, Serialize};
 
@@ -75,7 +81,8 @@ pub struct VerifierReceipt {
     pub evidence: EvidenceKind,
 }
 
-/// An independent reviewer receipt bound to the same frozen candidate.
+/// An independent legacy reviewer receipt bound to the same frozen candidate.
+/// Canonical reviewers are persisted as role verdicts, not this type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReviewerReceipt {

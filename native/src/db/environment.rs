@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use sqlx_sqlite::SqliteConnection;
 use uuid::Uuid;
 
-use super::{Database, Error};
+use super::{Database, Error, record_event};
 use crate::planning::environment::{
     EnvironmentBuildReceipt, EnvironmentPlan, EnvironmentPlanReview, EnvironmentSpec,
     LicenseInventory,
@@ -1504,6 +1504,78 @@ impl Database {
         .await?;
         transaction.commit().await?;
         Ok(())
+    }
+
+    /// Populate the frozen ActionSpec checks from Core-derived environment
+    /// commands when the fresh-intake assessment deferred them. Existing
+    /// checks are never replaced, and a Campaign/bound execution cannot be
+    /// mutated.
+    pub async fn seed_deferred_action_spec_checks(
+        &self,
+        action_id: &str,
+        checks: &[crate::lead::SpecCheck],
+    ) -> Result<bool, Error> {
+        if checks.is_empty() {
+            return Ok(false);
+        }
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let campaigns: (i64,) =
+            sqlx::query_as::query_as("SELECT COUNT(*) FROM campaigns WHERE action_id=?1")
+                .bind(action_id)
+                .fetch_one(&mut *transaction)
+                .await?;
+        if campaigns.0 != 0 {
+            return Ok(false);
+        }
+        let row: Option<(String, String)> = sqlx::query_as::query_as(
+            "SELECT spec_json,spec_sha256 FROM action_specs WHERE action_id=?1",
+        )
+        .bind(action_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((spec_json, saved_sha256)) = row else {
+            return Ok(false);
+        };
+        if sha256_hex(spec_json.as_bytes()) != saved_sha256 {
+            return Err(Error::Invalid("frozen ActionSpec digest mismatch"));
+        }
+        let mut spec: crate::db::ActionSpec = serde_json::from_str(&spec_json)
+            .map_err(|_| Error::Invalid("frozen ActionSpec encoding"))?;
+        if !spec.checks.is_empty() {
+            return Ok(false);
+        }
+        let mut derived = checks.to_vec();
+        if let (Some(plan_id), Some(spec_sha256)) = (
+            spec.environment_plan_id.clone(),
+            spec.environment_spec_sha256.clone(),
+        ) {
+            for check in &mut derived {
+                check.environment_plan_id = Some(plan_id.clone());
+                check.environment_spec_sha256 = Some(spec_sha256.clone());
+            }
+        }
+        spec.checks = derived;
+        let spec_json = serde_json::to_string(&spec)
+            .map_err(|_| Error::Invalid("frozen ActionSpec encoding"))?;
+        let spec_sha256 = sha256_hex(spec_json.as_bytes());
+        sqlx::query::query(
+            "UPDATE action_specs SET spec_json=?1,spec_sha256=?2 WHERE action_id=?3",
+        )
+        .bind(&spec_json)
+        .bind(&spec_sha256)
+        .bind(action_id)
+        .execute(&mut *transaction)
+        .await?;
+        record_event(
+            &mut transaction,
+            action_id,
+            "action.spec_checks_derived",
+            &spec_sha256,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(true)
     }
 
     /// Load the exact plan/spec/receipt set bound to a Campaign. A missing,

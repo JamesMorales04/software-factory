@@ -87,7 +87,7 @@ never replaces a Core response.
 - `node e2e-browser/agent-roles-acceptance.mjs` — PASS, 24 checks, stateful
   fixture `/core-api`, real Chromium, 1440/834/390/320 px, EN/ES, axe at
   1440/834/390/320.
-  Manifest: [agent-roles-office-2026-11-26/manifest.json](agent-roles-office-2026-11-26/manifest.json).
+  Manifest: [agent-roles-office-2026-11-26/manifest.json](../evidence/agent-roles-office-2026-11-26/manifest.json).
 
 The fixture follows `migrations/0089_agent_roles.sql`: every role requires tool
 calls, `explorer`/`librarian`/`implementer`/`repairer` do not require structured

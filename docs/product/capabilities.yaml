@@ -556,9 +556,10 @@ capabilities:
   limitations:
   - OpenCode and Codex App Server adapters support bounded multi-turn tool events and frozen-check execution through
     the Supervisor. OpenCode has managed live acceptance; Codex has deterministic real-executable coverage and a
-    test-only GPT-6 Luna proxy record. A reviewer-only native Codex App Server `review/start` transport and
-    dedicated ChatGPT credential volume are implemented behind `FACTORY_ENABLE_CODEX_REVIEW=1`; real ChatGPT
-    login, live Luna review and ISOLATED dispatch remain NOT_TESTED.
+    test-only GPT-6 Luna proxy record. The historical reviewer-only native Codex App Server `review/start` design and
+    dedicated ChatGPT credential volume are NOT_IMPLEMENTED in Compose (protocol-only host modules/tests remain);
+    `factory-reviewer` is the deterministic reviewer process and does not implement login/status subcommands. Real
+    ChatGPT login, live Luna review and ISOLATED dispatch remain NOT_TESTED.
   - WP5 adds bounded SSE reconnect with `Last-Event-ID`, a nonconsecutive duplicate window, no hidden turn deadline,
     exclusive reservation settlement/release and no candidate on provider failure or reconnect exhaustion. The
     deterministic offline fault matrix passes; a live long-turn/SSE-cut UAT remains NOT_TESTED. See
@@ -1302,11 +1303,14 @@ capabilities:
     contract:
     - docs/contracts/semantic-review-s4c.md
     source:
-    - native/src/semantic_review.rs
+    - native/src/review_roles.rs
+    - native/src/reviewer_identity.rs
     - native/src/bin/reviewer.rs
     - native/src/db/quality.rs
     test:
-    - native/src/semantic_review.rs
+    - native/src/review_roles.rs
+    - native/src/reviewer_identity.rs
+    - native/tests/agent_execution_cutover.rs
     - native/tests/e2e_fixture_dispatch.rs
   acceptance:
     deterministic: Applicable independent semantic reviewer contract, negative and regression checks pass on an
@@ -2668,6 +2672,8 @@ capabilities:
   - Connection testing reads the provider model list; it does not prove coding inference or pricing.
   - Codex ChatGPT authentication is a reviewer-only CLI/Compose flow backed by the dedicated `factory-codex-home`
     volume; Office does not yet expose Codex auth status, and no live OAuth or Codex inference is claimed.
+    **Cutover correction 2026-12-24:** that Compose flow is NOT_IMPLEMENTED/protocol-only; no `factory-codex-home`
+    volume or `codex-auth`/`codex-status` profiles exist in `compose.yaml`.
   - The UI does not expose arbitrary provider payloads or credential values.
   - Base URL, manual model IDs, pricing metadata and connection details remain in explicit advanced configuration; fixed token, model-time, retry and subscription-cost caps are no longer active controls under ADR-0034. Technical liveness, byte/connection, argv, memory and lease guards remain Core safety bounds, not productivity budgets.
   - Provider `maxInputTokens`/`maxOutputTokens` are the technical capability bounds Core already enforces in its Lead structured-output preflight, not ADR-0034 productivity caps. Office exposes both in advanced provider configuration, validates a positive integer without calling Core on invalid input, and omits a blank field so Core preserves the stored value; it never writes pricing quotes, authorizations or envelopes. Core `4c13de0b` projects the stored bounds when a settings row exists and the exact `leadOutputTokens`/`leadRetryOutputTokens` requirement; Office shows the requirement as read-only context, states that saving accepts a positive value even below the requirement and only the later preflight blocks the call, and submits only the bound that changed so an unchanged concurrent value is not overwritten. A provider without a settings row still reports no bound and is shown as `Not reported by Core`. Component tests only; real Compose/browser acceptance remains NOT_TESTED.
@@ -2817,7 +2823,7 @@ capabilities:
     - native/src/bin/core.rs
     - office/src/views/ExecutionProfiles.test.tsx
   acceptance:
-    deterministic: 'The frozen profile semanticReviewer route selects chat or native review transport; a first-time frozen-check PASS is progress; critical findings, R2/R3 and exhausted budgets are human stops; repair authorization and the no-progress breaker are append-only Core evidence; disabled autonomy preserves historical policy hashes.'
+    deterministic: 'The single reviewer route in agents.routes (with optional specialization overrides) selects chat or native review transport; Planner emits reviewPlan and Core enforces the deterministic COMBINED/INDEPENDENT floor; a first-time frozen-check PASS is progress; critical findings, R2/R3 and exhausted budgets are human stops; repair authorization and the no-progress breaker are append-only Core evidence; disabled autonomy preserves historical policy hashes.'
     real: 'A fresh Compose Campaign selects the Codex reviewer through the profile, receives an exact-candidate PASS with measured usage and an ACCEPTED gate, and Office renders the selected transport, findings points/rationale and repair authorization without inventing state.'
   evidence:
     deterministic:

@@ -8,6 +8,7 @@
 
 use super::*;
 
+pub use crate::execution_policy::ModelCallExecutionMetadata;
 use crate::execution_policy::{
     InferenceRole, InferenceSettlement, ReserveInferenceInput, SubscriptionFundingRefusal,
     UsdMicros, check_model_call_technical_ceilings,
@@ -39,7 +40,6 @@ fn model_call_settlement_digest(
 fn model_call_ledger_role(role: ModelCallRole) -> InferenceRole {
     match role {
         ModelCallRole::Lead => InferenceRole::Lead,
-        ModelCallRole::SemanticReviewer => InferenceRole::SemanticReviewer,
         ModelCallRole::Evaluation => InferenceRole::Evaluation,
         // Per-role agent calls are auxiliary consumers of the same campaign
         // envelope. The role identity is retained in `purpose` and `role_usage`.
@@ -126,21 +126,6 @@ async fn model_call_funding(
             }
             Ok(ModelCallFunding::Metered)
         }
-        ModelCallRole::SemanticReviewer => {
-            let campaign: Option<(String,)> = sqlx::query_as::query_as(
-                "SELECT r.campaign_id FROM candidates cd
-                 JOIN attempts a ON a.id=cd.attempt_id
-                 JOIN runs r ON r.id=a.run_id
-                 WHERE cd.id=?1",
-            )
-            .bind(objective_id)
-            .fetch_optional(&mut *connection)
-            .await?;
-            let Some((campaign_id,)) = campaign else {
-                return Err(Error::NotFound);
-            };
-            campaign_requirement_to_funding(connection, &campaign_id, provider, model).await
-        }
         ModelCallRole::Evaluation => {
             let campaign: Option<(String,)> = sqlx::query_as::query_as(
                 "SELECT r.campaign_id FROM candidates cd
@@ -214,10 +199,10 @@ async fn campaign_requirement_to_funding(
 #[serde(rename_all = "snake_case")]
 pub enum ModelCallRole {
     Lead,
-    SemanticReviewer,
     Evaluation,
-    /// A per-role agent call (triage, planner, spec manager, supervisor). The
-    /// exact role is recorded in `purpose` and `role_usage`.
+    /// A per-role agent call (triage, planner, spec manager, reviewer,
+    /// operation manager, implementer, repairer). The exact role is recorded in
+    /// `purpose` and `role_usage`.
     Agent,
 }
 
@@ -225,7 +210,6 @@ impl ModelCallRole {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Lead => "LEAD",
-            Self::SemanticReviewer => "SEMANTIC_REVIEWER",
             Self::Evaluation => "EVALUATION",
             Self::Agent => "AGENT",
         }
@@ -234,7 +218,6 @@ impl ModelCallRole {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "LEAD" => Some(Self::Lead),
-            "SEMANTIC_REVIEWER" => Some(Self::SemanticReviewer),
             "EVALUATION" => Some(Self::Evaluation),
             "AGENT" => Some(Self::Agent),
             _ => None,
@@ -268,6 +251,8 @@ pub struct NewModelCallAuthorization {
     pub policy: ModelCallPolicy,
     #[serde(default)]
     pub global_policy: Option<ModelCallPolicy>,
+    #[serde(default)]
+    pub execution_metadata: ModelCallExecutionMetadata,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -740,6 +725,7 @@ impl Database {
                     scope_sha256,
                     worker_id: None,
                     generation: None,
+                    execution_metadata: input.execution_metadata.clone(),
                 };
                 let reserved = super::inference_ledger::reserve_inference_in_tx(
                     &mut transaction,
@@ -1662,7 +1648,7 @@ impl Database {
                 .bind(&input.objective_id)
                 .fetch_optional(&mut *transaction)
                 .await?;
-                let Some((project_id, delegation_id, state, action_id)) = row else {
+                let Some((project_id, delegation_id, state, _action_id)) = row else {
                     return Err(Error::NotFound);
                 };
                 if super::lead::withdrawal_in_tx(transaction, &input.objective_id).await? {
@@ -1695,72 +1681,33 @@ impl Database {
                         "Lead model call requires an assessing request".into(),
                     ));
                 }
-                // An intake request freezes an execution-profile revision whose
-                // Lead route may differ from the Implementer route used by the
-                // Action and the delegation. The old Action/delegation route
-                // equality check made such profiles executable but unusable.
-                let frozen_lead_route =
-                    match super::intake::load_execution_context(transaction, &input.objective_id)
-                        .await?
-                    {
-                        Some(context) => Some(
-                            // The context is immutable; loading the exact
-                            // revision here also rechecks its stored hash.
-                            super::intake::load_frozen_profile_content(transaction, &context)
-                                .await?,
-                        ),
-                        None => None,
-                    };
                 if input.purpose == "agentic_plan_consistency_review" {
-                    // The consistency review is a bounded Planner call. It
-                    // must use the active, enabled Planner agent-role route,
-                    // never a caller-selected or Lead route substitution.
-                    let planner_route: Option<(String, String, i64)> = sqlx::query_as::query_as(
-                        "SELECT r.provider,r.model,r.enabled
-                             FROM agent_role_route_heads h
-                             JOIN agent_role_route_revisions r
-                               ON r.role=h.role AND r.revision=h.current_revision
-                             WHERE h.role='planner'",
-                    )
-                    .fetch_optional(&mut *transaction)
-                    .await?;
-                    let Some((provider, model, enabled)) = planner_route else {
+                    let Some(route) =
+                        super::agent_roles::load_current_role_route(transaction, "planner").await?
+                    else {
                         return Err(Error::Forbidden(
                             "plan consistency review has no Planner role route".into(),
                         ));
                     };
-                    if enabled == 0
-                        || provider.trim().is_empty()
-                        || model.trim().is_empty()
-                        || provider != input.provider
-                        || model != input.model
+                    if !route.enabled
+                        || route.provider.trim().is_empty()
+                        || route.model.trim().is_empty()
+                        || route.provider != input.provider
+                        || route.model != input.model
                     {
                         return Err(Error::Forbidden(
                             "plan consistency review route differs from the active Planner role route"
                                 .into(),
                         ));
                     }
-                } else if let Some(content) = &frozen_lead_route {
-                    let route = &content.roles.lead;
-                    if route.provider != input.provider || route.model != input.model {
-                        return Err(Error::Forbidden(
-                            "Lead model call differs from the frozen Lead route".into(),
-                        ));
-                    }
-                } else {
-                    let action: Option<(String, String)> =
-                        sqlx::query_as::query_as("SELECT provider,model FROM actions WHERE id=?1")
-                            .bind(&action_id)
-                            .fetch_optional(&mut *transaction)
-                            .await?;
-                    let Some((provider, model)) = action else {
-                        return Err(Error::NotFound);
-                    };
-                    if provider != input.provider || model != input.model {
-                        return Err(Error::Forbidden(
-                            "Lead model call route differs from the Action".into(),
-                        ));
-                    }
+                } else if let Some(route) =
+                    super::agent_roles::load_current_role_route(transaction, "lead").await?
+                    && !route.provider.is_empty()
+                    && (route.provider != input.provider || route.model != input.model)
+                {
+                    return Err(Error::Forbidden(
+                        "Lead model call differs from the configured Lead route".into(),
+                    ));
                 }
                 let delegation_version: i64 = sqlx::query_scalar::query_scalar(
                     "SELECT schema_version FROM standing_delegations WHERE id=?1",
@@ -1780,7 +1727,7 @@ impl Database {
                             "Lead model call differs from the active V2 delegation".into(),
                         ));
                     }
-                    if frozen_lead_route.is_none()
+                    if input.purpose != "agentic_plan_consistency_review"
                         && (grant.route.provider != input.provider
                             || grant.route.model != input.model)
                     {
@@ -1799,7 +1746,7 @@ impl Database {
                             "Lead model call differs from the active delegation".into(),
                         ));
                     }
-                    if frozen_lead_route.is_none()
+                    if input.purpose != "agentic_plan_consistency_review"
                         && (grant.route.provider != input.provider
                             || grant.route.model != input.model)
                     {
@@ -1807,87 +1754,6 @@ impl Database {
                             "Lead model call differs from the active delegation".into(),
                         ));
                     }
-                }
-            }
-            ModelCallRole::SemanticReviewer => {
-                let row: Option<(String, String, String, Option<String>, String)> =
-                    sqlx::query_as::query_as(
-                        "SELECT ac.project_id,cd.implementer_id,c.status,e.profile_revision_id,
-                                COALESCE(ca.provider,'') || '|' || COALESCE(ca.model,'')
-                         FROM candidates cd
-                         JOIN attempts a ON a.id=cd.attempt_id
-                         JOIN runs r ON r.id=a.run_id
-                         JOIN campaigns c ON c.id=r.campaign_id
-                         JOIN actions ac ON ac.id=c.action_id
-                         LEFT JOIN campaign_authorizations ca ON ca.campaign_id=c.id
-                         LEFT JOIN lead_start_evidence e ON e.campaign_id=c.id
-                         WHERE cd.id=?1",
-                    )
-                    .bind(&input.objective_id)
-                    .fetch_optional(&mut *transaction)
-                    .await?;
-                let Some((
-                    project_id,
-                    implementer_id,
-                    campaign_status,
-                    profile_revision_id,
-                    legacy_route,
-                )) = row
-                else {
-                    return Err(Error::NotFound);
-                };
-                if project_id != input.project_id
-                    || input.scope_id != input.objective_id
-                    || campaign_status != "AUTHORIZED"
-                {
-                    return Err(Error::Forbidden(
-                        "review model call is not bound to an authorized candidate campaign".into(),
-                    ));
-                }
-                if input.principal_id == implementer_id {
-                    return Err(Error::Forbidden(
-                        "implementer cannot request an independent review".into(),
-                    ));
-                }
-                // A Campaign started from a frozen Execution Profile must use
-                // the exact semanticReviewer route declared by that immutable
-                // revision. The Campaign authorization only carries the
-                // implementer route and is a legacy fallback, never a
-                // substitute for a frozen profile.
-                let route = match profile_revision_id {
-                    Some(revision_id) => {
-                        let row: Option<(String,)> = sqlx::query_as::query_as(
-                            "SELECT content_json FROM execution_profile_revisions
-                             WHERE revision_id=?1",
-                        )
-                        .bind(&revision_id)
-                        .fetch_optional(&mut *transaction)
-                        .await?;
-                        let Some((content_json,)) = row else {
-                            return Err(Error::Forbidden(
-                                "frozen execution profile revision is missing".into(),
-                            ));
-                        };
-                        let content: crate::execution_profile::ExecutionProfileContent =
-                            serde_json::from_str(&content_json).map_err(|_| {
-                                Error::Conflict("stored execution profile content is invalid")
-                            })?;
-                        (
-                            content.roles.semantic_reviewer.provider,
-                            content.roles.semantic_reviewer.model,
-                        )
-                    }
-                    None => {
-                        let (provider, model) = legacy_route.split_once('|').ok_or(
-                            Error::Forbidden("review model call has no frozen route".into()),
-                        )?;
-                        (provider.to_owned(), model.to_owned())
-                    }
-                };
-                if !route.0.is_empty() && (route.0 != input.provider || route.1 != input.model) {
-                    return Err(Error::Forbidden(
-                        "review model call route differs from the frozen reviewer route".into(),
-                    ));
                 }
             }
             ModelCallRole::Evaluation => {
@@ -1949,6 +1815,10 @@ fn validate_model_call_authorization(input: &NewModelCallAuthorization) -> Resul
     if !is_sha256(&input.request_sha256) {
         return Err(Error::Invalid("model call request digest"));
     }
+    input
+        .execution_metadata
+        .validate()
+        .map_err(|error| Error::Validation(error.to_string()))?;
     if input.estimated_input_tokens == 0 || input.estimated_cost_micros == 0 {
         return Err(Error::Invalid("model call budget request"));
     }
@@ -2319,6 +2189,7 @@ mod tests {
                 max_cost_micros: 1_000,
             },
             global_policy: None,
+            execution_metadata: ModelCallExecutionMetadata::default(),
         }
     }
 
@@ -2340,8 +2211,8 @@ mod tests {
     fn every_model_call_role_uses_the_same_technical_ceiling() {
         for role in [
             ModelCallRole::Lead,
-            ModelCallRole::SemanticReviewer,
             ModelCallRole::Evaluation,
+            ModelCallRole::Agent,
         ] {
             let mut input = evaluation_input("ceiling-scope");
             input.role = role;

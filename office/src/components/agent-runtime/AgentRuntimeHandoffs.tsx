@@ -22,7 +22,7 @@ export interface HandoffBusy {
 }
 
 function HandoffDetail({ detail }: { detail: AgentHandoffDetailDto }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const handoff = detail.handoff;
   return (
     <section
@@ -88,6 +88,16 @@ function HandoffDetail({ detail }: { detail: AgentHandoffDetailDto }) {
           <dt>{t("agentRuntime.handoffs.expectedSchema")}</dt>
           <dd>
             <code>{handoff.expectedSchema}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>{t("agentRuntime.handoffs.reviewerMode")}</dt>
+          <dd>
+            {handoff.reviewerRole ? (
+              <code>{handoff.reviewerRole}</code>
+            ) : (
+              t("agentRuntime.value.notRecorded")
+            )}
           </dd>
         </div>
       </dl>
@@ -170,7 +180,7 @@ function HandoffDetail({ detail }: { detail: AgentHandoffDetailDto }) {
                     className="muted"
                     data-label={t("agentRuntime.handoffs.receiptCreated")}
                   >
-                    {formatTimestamp(receipt.createdAt)}
+                    {formatTimestamp(receipt.createdAt, locale)}
                   </td>
                 </tr>
               ))}
@@ -219,7 +229,7 @@ export function AgentRuntimeHandoffs({
   onConfirmCancel: () => void;
   onDismissCancel: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   useEffect(() => {
     if (!cancelTarget) return;
@@ -359,13 +369,16 @@ export function AgentRuntimeHandoffs({
                                 : handoff.workGraphRevision,
                           })}
                         </span>
-                        {handoff.reviewerRole && (
+                        {handoff.reviewerRole ? (
                           <span className="agent-runtime-note">
-                            {t("agentRuntime.handoffs.reviewerRole", {
-                              role: handoff.reviewerRole,
-                            })}
+                            {t("agentRuntime.handoffs.reviewerMode")}:{" "}
+                            <code>{handoff.reviewerRole}</code>
                           </span>
-                        )}
+                        ) : handoff.toRole === "reviewer" ? (
+                          <span className="agent-runtime-note">
+                            {t("agentRuntime.handoffs.reviewerModeMissing")}
+                          </span>
+                        ) : null}
                       </td>
                       <td data-label={t("agentRuntime.handoffs.lease")}>
                         {handoff.leaseId ? (
@@ -389,17 +402,17 @@ export function AgentRuntimeHandoffs({
                       >
                         <span className="agent-runtime-note">
                           {t("agentRuntime.handoffs.created", {
-                            date: formatTimestamp(handoff.createdAt),
+                            date: formatTimestamp(handoff.createdAt, locale),
                           })}
                         </span>
                         <span className="agent-runtime-note">
                           {t("agentRuntime.handoffs.updated", {
-                            date: formatTimestamp(handoff.updatedAt),
+                            date: formatTimestamp(handoff.updatedAt, locale),
                           })}
                         </span>
                         <span className="agent-runtime-note">
                           {t("agentRuntime.handoffs.expires", {
-                            date: formatTimestamp(handoff.expiresAt),
+                            date: formatTimestamp(handoff.expiresAt, locale),
                           })}
                         </span>
                       </td>

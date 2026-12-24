@@ -538,7 +538,6 @@
         "GET /model/calls/unresolved",
         "POST /model/calls/{id}/resolve",
         "GET /observability",
-        "GET /settings/runtime",
         "GET /tool_gateway/status"
       ],
       "user_actions": [
@@ -582,9 +581,7 @@
         "POST /settings/providers/{provider}/test",
         "GET /settings/providers/{provider}/models",
         "DELETE /settings/providers/{provider}/credential",
-        "GET /settings/providers/{provider}/audit",
-        "GET /settings/runtime",
-        "PUT /settings/runtime"
+        "GET /settings/providers/{provider}/audit"
       ],
       "user_actions": [
         "select a discovered provider model from a searchable selector while keeping connection details in explicit advanced configuration",

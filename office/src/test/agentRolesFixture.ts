@@ -275,8 +275,8 @@ const implementations: Array<{
     capability: verifiedCapability,
   },
   {
-    role: "semantic_reviewer",
-    displayName: "Semantic Reviewer",
+    role: "reviewer",
+    displayName: "Reviewer",
     roleClass: "REVIEW",
     pack: "REVIEW",
     route: route({ toolPack: "REVIEW", maxConcurrency: 8 }),
@@ -284,67 +284,8 @@ const implementations: Array<{
     capability: verifiedCapability,
   },
   {
-    role: "reviewer_functional",
-    displayName: "Functional Reviewer",
-    roleClass: "REVIEW",
-    pack: "REVIEW",
-    route: route({ toolPack: "REVIEW", maxConcurrency: 8 }),
-    source: "EXPLICIT",
-    capability: verifiedCapability,
-  },
-  {
-    role: "reviewer_architecture",
-    displayName: "Architecture Reviewer",
-    roleClass: "REVIEW",
-    pack: "REVIEW",
-    route: seededRoute("REVIEW"),
-    source: "SEEDED_DEFAULT",
-    isDefault: true,
-    capability: null,
-  },
-  {
-    role: "reviewer_code_quality",
-    displayName: "Code Quality Reviewer",
-    roleClass: "REVIEW",
-    pack: "REVIEW",
-    route: seededRoute("REVIEW"),
-    source: "SEEDED_DEFAULT",
-    isDefault: true,
-    capability: null,
-  },
-  {
-    role: "reviewer_security",
-    displayName: "Security Reviewer",
-    roleClass: "REVIEW",
-    pack: "REVIEW",
-    route: seededRoute("REVIEW"),
-    source: "SEEDED_DEFAULT",
-    isDefault: true,
-    capability: null,
-  },
-  {
-    role: "reviewer_testing",
-    displayName: "Testing Reviewer",
-    roleClass: "REVIEW",
-    pack: "REVIEW",
-    route: seededRoute("REVIEW"),
-    source: "SEEDED_DEFAULT",
-    isDefault: true,
-    capability: null,
-  },
-  {
-    role: "reviewer_operability",
-    displayName: "Operability Reviewer",
-    roleClass: "REVIEW",
-    pack: "REVIEW",
-    route: seededRoute("REVIEW"),
-    source: "SEEDED_DEFAULT",
-    isDefault: true,
-    capability: null,
-  },
-  {
-    role: "supervisor",
-    displayName: "Supervisor",
+    role: "operation_manager",
+    displayName: "Operation Manager",
     roleClass: "SUPERVISION",
     pack: "SUPERVISION",
     route: seededRoute("SUPERVISION"),
@@ -376,7 +317,7 @@ export const rolesFixture: AgentRoleConfigView[] = implementations.map(
               }
             : {}),
         });
-    return roleView(
+    const view = roleView(
       entry.role,
       entry.displayName,
       entry.roleClass,
@@ -426,6 +367,22 @@ export const rolesFixture: AgentRoleConfigView[] = implementations.map(
         revision: entry.isDefault ? 1 : 3,
       },
     );
+    return entry.role === "reviewer"
+      ? {
+          ...view,
+          reviewerSpecializationOverrides: [
+            {
+              specialization: "security",
+              provider: "codex",
+              model: "gpt-6-luna",
+              thinking: "high",
+              revision: 1,
+              source: "EXPLICIT",
+              updatedAt: NOW,
+            },
+          ],
+        }
+      : view;
   },
 );
 
@@ -456,16 +413,14 @@ export const runtimePolicyFixture: AgentRuntimePolicyView = {
   defaultUpdatedAt: "2026-11-25T09:00:00Z",
 };
 
-// Migration 0089 seeds the supervisor role disabled/unconfigured with head
-// source SEEDED_DEFAULT (the default revision), so the route is not owned by an
-// explicit operator revision and no capability is bound until one is probed.
-const supervisorRole =
-  rolesFixture.find((role) => role.role === "supervisor") ??
+// Migration 0123 renames the legacy supervisor role to the canonical
+// operation_manager role and makes supervision always active.
+const operationManagerRole =
+  rolesFixture.find((role) => role.role === "operation_manager") ??
   (rolesFixture[0] as AgentRoleConfigView);
 
 export const supervisorPolicyFixture: AgentSupervisorPolicyView = {
   effectivePolicy: {
-    enabled: false,
     triggers: {
       stageTransition: true,
       failedAttemptsThreshold: 3,
@@ -485,7 +440,6 @@ export const supervisorPolicyFixture: AgentSupervisorPolicyView = {
     escalateToOwner: true,
   },
   defaultPolicy: {
-    enabled: false,
     triggers: {
       stageTransition: true,
       failedAttemptsThreshold: 3,
@@ -510,7 +464,7 @@ export const supervisorPolicyFixture: AgentSupervisorPolicyView = {
   currentUpdatedAt: "2026-11-25T09:00:00Z",
   defaultRevision: 1,
   defaultUpdatedAt: "2026-11-25T09:00:00Z",
-  route: supervisorRole,
+  route: operationManagerRole,
 };
 
 export const roleAuditFixture: AgentConfigAuditEntry[] = [

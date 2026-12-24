@@ -1127,7 +1127,11 @@ impl LeadPlanProposal {
         let required_sessions = 1usize
             .checked_add(implementer_attempts)
             .ok_or_else(|| LeadError::Budget("session count overflow".into()))?;
-        if required_sessions > self.max_sessions as usize {
+        // `maxSessions` is an advisory legacy field and is not serialized into
+        // a V2 proposal. A reloaded V2 proposal therefore has `0` (unset) and
+        // must not block a validated Planner WorkGraph; an explicit positive
+        // ceiling is still enforced.
+        if self.max_sessions > 0 && required_sessions > self.max_sessions as usize {
             return Err(LeadError::Budget(
                 "resolved WorkGraph exceeds the Campaign session ceiling".into(),
             ));
@@ -1233,17 +1237,27 @@ impl LeadPlanProposal {
         }
         validate_checks(&self.acceptance_criteria, false)?;
         validate_checks(&self.negative_cases, true)?;
-        if self.acceptance_criteria.is_empty() || self.negative_cases.is_empty() {
+        let checks_deferred = self.acceptance_criteria.is_empty() && self.negative_cases.is_empty();
+        if self.acceptance_criteria.is_empty() != self.negative_cases.is_empty() {
             return Err(LeadError::Proposal(
-                "at least one acceptance criterion and one negative case are required".into(),
+                "acceptance criteria and negative cases must both be present or both be deferred to Core".into(),
             ));
         }
-        require_check_requirements(
-            self.acceptance_criteria
-                .iter()
-                .chain(self.negative_cases.iter()),
-            &self.quality_profile,
-        )?;
+        if checks_deferred {
+            if !self.work_units.is_empty() {
+                return Err(LeadError::Proposal(
+                    "lead-authored WorkUnits require explicit acceptance and negative checks"
+                        .into(),
+                ));
+            }
+        } else {
+            require_check_requirements(
+                self.acceptance_criteria
+                    .iter()
+                    .chain(self.negative_cases.iter()),
+                &self.quality_profile,
+            )?;
+        }
         if !grant.risk_classes.contains(&self.risk_class) {
             return Err(LeadError::Proposal(
                 "risk class is outside the delegation".into(),
@@ -1381,17 +1395,27 @@ impl LeadPlanProposal {
         }
         validate_checks(&self.acceptance_criteria, false)?;
         validate_checks(&self.negative_cases, true)?;
-        if self.acceptance_criteria.is_empty() || self.negative_cases.is_empty() {
+        let checks_deferred = self.acceptance_criteria.is_empty() && self.negative_cases.is_empty();
+        if self.acceptance_criteria.is_empty() != self.negative_cases.is_empty() {
             return Err(LeadError::Proposal(
-                "at least one acceptance criterion and one negative case are required".into(),
+                "acceptance criteria and negative cases must both be present or both be deferred to Core".into(),
             ));
         }
-        require_check_requirements(
-            self.acceptance_criteria
-                .iter()
-                .chain(self.negative_cases.iter()),
-            &self.quality_profile,
-        )?;
+        if checks_deferred {
+            if !self.work_units.is_empty() {
+                return Err(LeadError::Proposal(
+                    "lead-authored WorkUnits require explicit acceptance and negative checks"
+                        .into(),
+                ));
+            }
+        } else {
+            require_check_requirements(
+                self.acceptance_criteria
+                    .iter()
+                    .chain(self.negative_cases.iter()),
+                &self.quality_profile,
+            )?;
+        }
         if !grant.risk_classes.contains(&self.risk_class) {
             return Err(LeadError::Proposal(
                 "risk class is outside the delegation".into(),

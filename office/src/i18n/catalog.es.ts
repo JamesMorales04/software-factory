@@ -52,19 +52,14 @@ export const es: Catalog = {
   "common.notRecorded": "sin registrar",
   "common.notSet": "sin definir",
   "common.dash": "—",
-  "common.actions": "Acciones",
-
   "nav.group.workspace": "Espacio de trabajo",
   "nav.director": "Director",
   "nav.newRequest": "Nueva solicitud",
-  "nav.home": "Inicio",
-  "nav.decisionInbox": "Bandeja de decisiones",
   "nav.decisions": "Decisiones",
   "nav.projects": "Proyectos",
   "nav.campaigns": "Campañas",
   "nav.requests": "Solicitudes",
   "nav.issues": "Incidencias",
-  "nav.agents": "Agentes",
   "nav.agentOffice": "Oficina de agentes",
   "nav.runtime": "Actividad y telemetría",
   "nav.settings": "Configuración",
@@ -74,19 +69,8 @@ export const es: Catalog = {
   "nav.campaignDetail": "Detalle de la campaña",
   "nav.agentParticipant": "Participante de la oficina de agentes",
   "nav.factoryOffice": "Factory Office",
-
   "shell.openSettings": "Abrir configuración",
   "shell.owner": "Propietario",
-  "workspace.context": "Contexto del espacio de trabajo",
-  "workspace.project": "Proyecto",
-  "workspace.quality": "Perfil de calidad",
-  "workspace.projectAria": "Proyecto del espacio de trabajo",
-  "workspace.qualityAria": "Perfil de calidad del espacio de trabajo",
-  "workspace.selectProject": "Selecciona un proyecto",
-  "workspace.selectProfile": "Selecciona un perfil de ejecución",
-  "workspace.default": "predeterminado",
-  "workspace.loading": "Cargando…",
-  "workspace.unavailable": "No disponible",
   "shell.skipToMain": "Saltar al contenido principal",
   "shell.preferences": "Preferencias de visualización",
   "shell.primaryNavigation": "Navegación principal",
@@ -99,8 +83,6 @@ export const es: Catalog = {
   "shell.commandTriggerAria":
     "{search} {shortcut}: abrir la navegación por comandos",
   "shell.search": "Buscar",
-  "shell.mainHeading": "Centro de mando de Factory Office",
-  "shell.unknownRoute": "Ruta desconocida.",
   "shell.language.label": "Idioma de visualización",
   "shell.theme.system": "Tema del sistema",
   "shell.theme.light": "Tema claro",
@@ -123,7 +105,6 @@ export const es: Catalog = {
   "shell.command.empty": "Ninguna página implementada coincide.",
   "shell.command.hint":
     "Solo navegación. Las acciones de Office permanecen en su página autenticada.",
-
   "home.title": "Inicio",
   "home.projects.error": "No se pudieron cargar los Proyectos desde Core.",
   "home.projects.retry": "Reintentar Proyectos",
@@ -143,9 +124,9 @@ export const es: Catalog = {
   "home.objective.placeholder":
     "Describe qué quieres construir, corregir o mejorar…",
   "home.profile.label": "Perfil de ejecución",
-  "home.profile.routes": "Detalle de rutas",
+  "home.profile.routes": "Detalle de la política de ejecución",
   "home.profile.routesHint":
-    "Estas rutas forman parte de la revisión del perfil que Core congela para esta solicitud.",
+    "Las rutas de modelo vienen de Agentes → agents.routes. Los perfiles solo contienen política.",
   "home.profile.coreDefaultUnavailable":
     "Perfil predeterminado (lista no disponible)",
   "home.profile.loading": "Cargando perfiles…",
@@ -243,7 +224,6 @@ export const es: Catalog = {
   "home.status.needsReview": "Requieren revisión: {count}",
   "home.status.updated": "Actualizado {date}",
   "home.status.openRuntime": "Abrir Entorno",
-  "home.status.openOverview": "Abrir Resumen",
   "home.active.unavailable":
     "No disponible hasta que cargue el estado de Core.",
   "home.decisions.title": "Requiere tu atención",
@@ -251,7 +231,6 @@ export const es: Catalog = {
   "home.decisions.noneTitle": "Nada requiere una decisión",
   "home.decisions.noneDescription":
     "Las aprobaciones, reparaciones de la Puerta y el uso sin resolver aparecen cuando Core los registra.",
-
   "request.state.SUBMITTED": "Enviada",
   "request.state.ASSESSING": "Evaluando",
   "request.state.PLAN_READY": "Plan listo",
@@ -522,9 +501,6 @@ export const es: Catalog = {
   "request.details.project": "Proyecto",
   "request.details.profile": "Perfil",
   "request.details.revision": "Revisión {revision}",
-  "request.details.action": "Acción",
-  "request.details.delegation": "Delegación",
-  "request.details.leadRequest": "Solicitud de Lead",
   "request.details.created": "Creada",
   "request.details.updated": "Actualizada",
   "request.cancel.title": "Cancelar solicitud",
@@ -554,7 +530,6 @@ export const es: Catalog = {
   "request.assessment.footnote":
     "La evaluación es un juicio asistido por modelo. La política de Core, el plan congelado y la autorización siguen siendo autoritativos.",
   "request.values.noneRecorded": "Ninguno registrado",
-
   "environment.title": "Plan de entorno",
   "environment.none": "Sin plan de entorno",
   "environment.required": "Requerido para ejecutar",
@@ -658,19 +633,11 @@ export const es: Catalog = {
     "La decisión de planificación del Lead es evidencia registrada. La validación, licencias y congelación de Core siguen siendo autoritativas, y esta decisión no concede autoridad de ejecución, credenciales ni entrega.",
   "environment.review.pending":
     "Aún no hay una decisión de planificación del Lead.",
-  "environment.review.rationale": "Motivo de la revisión del Lead",
-  "environment.review.rationaleHelp":
-    "Al menos 8 caracteres. La decisión vincula el hash y la revisión exactos mostrados arriba.",
   "environment.review.trigger": "Solicitar revisión del entorno al Lead",
-  "environment.review.approve": "Aprobar plan de entorno",
-  "environment.review.requestChanges": "Solicitar cambios",
-  "environment.review.reject": "Rechazar plan de entorno",
   "environment.review.actionHelp":
     "Core pide a la ruta Lead congelada que revise esta revisión exacta del plan. El operador desencadena la llamada pero no elige la decisión; se registra la decisión tipada del modelo Lead y Core sigue validando y congelando.",
   "environment.review.success": "La revisión de entorno del Lead terminó.",
   "environment.review.error": "No se pudo registrar la decisión de entorno.",
-  "environment.review.rationaleRequired":
-    "Introduce primero un motivo acotado.",
   "environment.spec.title": "Especificación de entorno congelada",
   "environment.spec.hash": "SHA-256 de la especificación",
   "environment.spec.frozenAt": "Congelada",
@@ -687,7 +654,6 @@ export const es: Catalog = {
   "environment.status.rejected": "Rechazado",
   "environment.status.missing": "Ausente",
   "environment.status.draft": "Borrador",
-
   "request.plan.title": "Plan",
   "request.plan.frozen": "Congelado",
   "request.plan.notFrozen": "Sin congelar",
@@ -714,7 +680,6 @@ export const es: Catalog = {
   "request.plan.qualityProfile": "Perfil de calidad",
   "request.plan.qualityProfileValue": "Tipos: {kinds} · Etiquetas: {tags}",
   "request.plan.route": "Ruta",
-  "request.plan.bounds": "Límites de ejecución",
   "request.plan.checks": "Comprobaciones",
   "request.plan.assumptions": "Supuestos",
   "request.plan.risks": "Riesgos",
@@ -722,8 +687,6 @@ export const es: Catalog = {
   "request.plan.dependsOn": "Depende de",
   "request.plan.allowedPaths": "Rutas permitidas",
   "request.plan.capabilities": "Capacidades",
-  "request.plan.boundsValue":
-    "{sessions} sesiones · {parallel} en paralelo · {wallClock}s de tiempo real · {repairCycles} ciclos de reparación",
   "request.plan.checksValue":
     "{acceptance} de aceptación · {negative} negativas",
   "request.plan.noWorkUnits": "No hay unidades de trabajo registradas.",
@@ -733,7 +696,6 @@ export const es: Catalog = {
   "request.plan.plannerPendingTitle": "Planner pendiente.",
   "request.plan.plannerPendingDescription":
     "El Lead coordina y ya no redacta unidades ejecutables. Core espera un WorkGraph validado del Planner, así que todavía no existe unidad, Campaign ni start.",
-
   "stageTelemetry.title": "Telemetría de etapas",
   "stageTelemetry.description":
     "Observado en registros durables de Core. Los tiempos y el uso desconocidos no se estiman.",
@@ -864,7 +826,6 @@ export const es: Catalog = {
   "stageTelemetry.duration.ms": "{value} ms",
   "stageTelemetry.duration.seconds": "{value} s",
   "stageTelemetry.duration.minutes": "{value} min",
-
   "request.trace.title": "Traza del flujo de trabajo",
   "request.trace.description":
     "Eventos duraderos acotados y redactados, junto con la proyección determinista de repetición de la última ejecución de este flujo. Los eventos se ordenan por secuencia duradera.",
@@ -949,97 +910,7 @@ export const es: Catalog = {
     "La repetición alcanzó un estado terminal del flujo.",
   "request.trace.alert.nonTerminalDetail":
     "La repetición no alcanzó un estado terminal del flujo.",
-
-  "actions.title": "Acciones",
-  "actions.description":
-    "Una Acción congela el objetivo, la ruta del proveedor, las rutas permitidas y las comprobaciones exactas a las que se vinculan las Ejecuciones posteriores y la verificación independiente. La ruta del proveedor debe configurarse en Configuración para la ejecución real.",
-  "actions.error.load": "No se pudieron cargar las Acciones.",
-  "actions.error.emptyCommand":
-    "Cada comprobación necesita un comando no vacío.",
-  "actions.error.checkRequired":
-    "Se requiere al menos una comprobación congelada para la verificación independiente.",
-  "actions.error.create": "No se pudo crear la Acción.",
-  "actions.notice.created": "Acción {id} creada con especificación {spec}.",
-  "actions.needProject": "Registra un Proyecto antes de crear una Acción.",
-  "actions.openProjects": "Abrir Proyectos",
-  "actions.new.title": "Nueva Acción",
-  "actions.project": "Proyecto",
-  "actions.objective": "Objetivo",
-  "actions.objective.placeholder": "¿Qué debe hacer la Factory?",
-  "actions.provider": "Proveedor",
-  "actions.model": "Modelo",
-  "actions.paths": "Rutas permitidas del repositorio (separadas por comas)",
-  "actions.paths.placeholder": "src, tests",
-  "actions.defaultCheck.functional": "el contenido del candidato está presente",
-  "actions.defaultCheck.negative": "el contenido ausente se rechaza",
-  "actions.checks.title": "Comprobaciones congeladas",
-  "actions.checks.help":
-    "Los comandos se ejecutan con un entorno limpio en un contenedor hijo sin red. Entrecomilla los argumentos que contengan espacios. La verificación requiere al menos una comprobación ejecutable.",
-  "actions.check.legend": "Comprobación {index}",
-  "actions.check.id": "ID",
-  "actions.check.kind": "Tipo",
-  "actions.check.description": "Descripción",
-  "actions.check.command": "Comando",
-  "actions.check.expectExit": "Código de salida esperado",
-  "actions.check.timeout": "Tiempo límite (segundos)",
-  "actions.check.preview": "Vista previa:",
-  "actions.removeCheck": "Quitar comprobación",
-  "actions.addCheck": "Añadir comprobación",
-  "actions.create": "Crear Acción",
-  "actions.creating": "Creando…",
-  "actions.all": "Todas las Acciones ({count})",
-  "actions.empty": "Aún no hay Acciones.",
-  "actions.table.label": "Acciones",
-  "actions.table.id": "ID",
-  "actions.table.project": "Proyecto",
-  "actions.table.objective": "Objetivo",
-  "actions.table.route": "Ruta",
-  "actions.table.risk": "Riesgo",
-  "actions.table.status": "Estado",
-  "actions.table.checks": "Comprobaciones",
-  "actions.table.spec": "Especificación",
-  "actions.table.created": "Creada",
-  "actions.table.paths": "rutas {paths}",
-
-  "actionDetail.error.load": "No se pudo cargar la Acción.",
-  "actionDetail.notFoundTitle": "Acción no encontrada",
-  "actionDetail.notFoundDescription":
-    "No hay ninguna Acción {id} registrada en Core.",
-  "actionDetail.back": "Volver a Acciones",
-  "actionDetail.loading": "Cargando la Acción…",
-  "actionDetail.title": "Acción {id}",
-  "actionDetail.risk": "Riesgo {risk}",
-  "actionDetail.specTitle": "Especificación congelada",
-  "actionDetail.specHash": "espec. {id}",
-  "actionDetail.project": "Proyecto",
-  "actionDetail.route": "Ruta",
-  "actionDetail.baseCommit": "Commit base",
-  "actionDetail.riskClass": "Clase de riesgo",
-  "actionDetail.allowedPaths": "Rutas permitidas",
-  "actionDetail.relationships": "Relaciones",
-  "actionDetail.relationshipsHint": "Proyecciones de Core de solo lectura",
-  "actionDetail.campaigns": "Campañas",
-  "actionDetail.leadRequests": "Solicitudes de Lead",
-  "actionDetail.delegations": "Delegaciones del proyecto",
-  "actionDetail.campaignLinked": "Campaña {id}",
-  "actionDetail.noCampaign": "No hay Campaña vinculada",
-  "actionDetail.delegationsList": "Delegaciones del proyecto:",
-  "actionDetail.checks": "Comprobaciones congeladas ({count})",
-  "actionDetail.checksHint": "Vinculadas a cada candidato",
-  "actionDetail.noChecksTitle": "No hay comprobaciones",
-  "actionDetail.noChecksDescription":
-    "Esta Acción no puede producir un candidato aceptado sin comprobaciones independientes.",
-  "actionDetail.table.label": "Comprobaciones congeladas",
-  "actionDetail.table.id": "ID",
-  "actionDetail.table.kind": "Tipo",
-  "actionDetail.table.command": "Comando",
-  "actionDetail.table.expect": "Esperado",
-  "actionDetail.table.timeout": "Tiempo límite",
-  "actionDetail.timeoutValue": "{seconds}s",
-
   "campaigns.title": "Campañas",
-  "campaigns.description":
-    "Una Campaña comienza bloqueada, requiere autorización explícita del fixture R0 y después admite una Ejecución y un Intento.",
   "campaigns.error.load": "No se pudieron cargar las Campañas.",
   "campaigns.descriptionSimplified":
     "Trabajo iniciado por el Lead. Abre una Campaña para ver su plan, cambios, evidencia de revisión y Puerta.",
@@ -1063,47 +934,6 @@ export const es: Catalog = {
   "campaigns.state.cancelled": "Cancelada",
   "campaigns.state.failed": "Fallida",
   "campaigns.state.unknown": "Desconocida",
-  "campaigns.error.create": "No se pudo crear la Campaña.",
-  "campaigns.error.authorize": "No se pudo autorizar el fixture.",
-  "campaigns.error.queueRun": "No se pudo encolar la Ejecución.",
-  "campaigns.error.refresh":
-    "No se pudieron actualizar las Campañas tras la cancelación.",
-  "campaigns.notice.created": "Campaña {id} creada ({status}).",
-  "campaigns.notice.authorized": "Campaña {id} autorizada como {risk} {mode}.",
-  "campaigns.notice.queued":
-    "Ejecución {id} encolada. Abre Ejecuciones para encolar su Intento.",
-  "campaigns.notice.cancelled":
-    "La Campaña {id} está {status}. Core registra la cancelación; la terminación del proveedor puede quedar sin confirmar.",
-  "campaigns.needAction": "Crea una Acción antes de iniciar una Campaña.",
-  "campaigns.openActions": "Abrir Acciones",
-  "campaigns.create.title": "Crear una Campaña",
-  "campaigns.action": "Acción",
-  "campaigns.create": "Crear Campaña",
-  "campaigns.creating": "Creando…",
-  "campaigns.all": "Todas las Campañas ({count})",
-  "campaigns.empty": "Aún no hay Campañas.",
-  "campaigns.table.label": "Campañas",
-  "campaigns.table.campaign": "Campaña",
-  "campaigns.table.action": "Acción",
-  "campaigns.table.status": "Estado",
-  "campaigns.table.run": "Ejecución",
-  "campaigns.table.created": "Creada",
-  "campaigns.table.control": "Control",
-  "campaigns.authorize": "Autorizar fixture R0",
-  "campaigns.queueRun": "Encolar Ejecución",
-  "campaigns.runStatus": "ejecución {status}",
-  "campaigns.candidates.title": "Candidatos y puertas de calidad ({count})",
-  "campaigns.candidates.description":
-    "Las decisiones de Gate son propiedad de Core y solo aparecen cuando existen recibos del verificador y del revisor. Sin Gate significa que el candidato sigue pendiente.",
-  "campaigns.candidates.empty": "No hay candidatos registrados.",
-  "campaigns.table.candidate": "Candidato",
-  "campaigns.table.commit": "Commit",
-  "campaigns.table.attempt": "Intento",
-  "campaigns.table.implementer": "Implementador",
-  "campaigns.table.gate": "Gate",
-  "campaigns.table.reasons": "Motivos",
-  "campaigns.table.recorded": "Registrado",
-
   "cancelCampaign.button": "Cancelar Campaña",
   "cancelCampaign.aria": "Confirmar la cancelación de la Campaña {id}",
   "cancelCampaign.confirm":
@@ -1113,152 +943,7 @@ export const es: Catalog = {
   "cancelCampaign.confirmButton": "Confirmar cancelación",
   "cancelCampaign.cancelling": "Cancelando…",
   "cancelCampaign.keep": "Mantener Campaña",
-
   "common.none": "ninguno",
-  "lead.title": "Lead",
-  "lead.description.start":
-    "Lead es una proyección del estado propiedad de Core. La evaluación es MODEL cuando Core tiene una pasarela de modelo autorizada; el evaluador FIXTURE determinista solo está disponible cuando Core lo habilita explícitamente sin pasarela. Un plan FIXTURE se inicia con su autorización determinista. Un plan MODEL requiere una autorización explícita",
-  "lead.description.end": "aquí antes de que Core cree una Campaña.",
-  "lead.error.load": "No se pudieron cargar los datos de Lead.",
-  "lead.error.selectProject": "Selecciona un Proyecto.",
-  "lead.error.submit": "No se pudo enviar la solicitud de Lead.",
-  "lead.error.assess": "No se pudo evaluar.",
-  "lead.error.freeze": "No se pudo congelar.",
-  "lead.error.view": "No se pudo cargar la solicitud de Lead.",
-  "lead.error.start": "No se pudo iniciar el Lead.",
-  "lead.error.proposalUnavailable":
-    "La propuesta congelada no está disponible.",
-  "lead.error.pathsEmpty": "Las rutas autorizadas no deben estar vacías.",
-  "lead.error.authorizationIncomplete":
-    "La autorización explícita está incompleta.",
-  "lead.notice.submitted": "Solicitud de Lead {id} enviada.",
-  "lead.notice.assessed": "Evaluación determinista del fixture registrada.",
-  "lead.notice.frozen":
-    "Plan congelado y marcado como listo. El inicio sigue siendo una acción explícita.",
-  "lead.notice.started": "Campaña {id} iniciada ({status}).",
-  "lead.form.title": "Enviar una solicitud de Lead",
-  "lead.form.project": "Proyecto",
-  "lead.form.selectProject": "Selecciona un Proyecto",
-  "lead.form.action": "Acción congelada",
-  "lead.form.selectAction": "Selecciona una Acción",
-  "lead.form.delegation": "Delegación activa",
-  "lead.form.selectDelegation": "Selecciona una delegación",
-  "lead.form.objective": "Objetivo",
-  "lead.form.objectivePlaceholder": "Describe el resultado previsto",
-  "lead.form.submit": "Enviar solicitud de Lead",
-  "lead.form.submitting": "Enviando…",
-  "lead.list.title": "Solicitudes de Lead ({count})",
-  "lead.list.empty": "No hay solicitudes de Lead.",
-  "lead.table.id": "ID",
-  "lead.table.state": "Estado",
-  "lead.table.assessment": "Evaluación",
-  "lead.table.objective": "Objetivo",
-  "lead.table.campaign": "Campaña",
-  "lead.table.updated": "Actualizada",
-  "lead.table.actions": "Acciones",
-  "lead.view": "Ver",
-  "lead.assess": "Evaluar",
-  "lead.assessHint":
-    "Core selecciona MODEL cuando hay una pasarela de modelo configurada; de lo contrario solo se usa un evaluador FIXTURE determinista habilitado explícitamente.",
-  "lead.freezePlan": "Congelar plan",
-  "lead.startCampaign": "Iniciar Campaña",
-  "lead.authorizeStart": "Autorizar inicio…",
-  "lead.selected.title": "Solicitud seleccionada",
-  "lead.selected.stateLabel": "Estado:",
-  "lead.selected.meta": "Creada {created} · Actualizada {updated}",
-  "lead.openCampaign": "Abrir Campaña {id}",
-  "lead.fact.request": "Solicitud",
-  "lead.fact.project": "Proyecto",
-  "lead.fact.action": "Acción",
-  "lead.fact.delegation": "Delegación",
-  "lead.fact.configHash": "Hash de configuración",
-  "lead.assessment.title": "Evaluación",
-  "lead.assessment.meta": "Mecanismo {mechanism} · registrada {date} · esquema",
-  "lead.assessment.modelWarning":
-    "Evaluación MODEL. El inicio requiere una autorización explícita",
-  "lead.assessment.modelWarningEnd":
-    "que coincida con la ruta, la delegación, las rutas permitidas y los presupuestos congelados.",
-  "lead.assessment.fixtureNote":
-    "Evaluación determinista del fixture. No es evidencia de calidad del modelo ni semántica.",
-  "lead.assessment.effort": "Esfuerzo",
-  "lead.assessment.evidenceRefs": "Referencias de evidencia",
-  "lead.assessment.changeImpact": "Impacto del cambio",
-  "lead.assessment.validationNeeds": "Necesidades de validación",
-  "lead.assessment.knowledgeGaps": "Lagunas de conocimiento",
-  "lead.assessment.assumptions": "Supuestos",
-  "lead.assessment.uncertainty": "Incertidumbre",
-  "lead.assessment.suggestedNextAction": "Siguiente acción sugerida",
-  "lead.assessment.decodeError":
-    "No se pudo decodificar el JSON de evaluación registrado.",
-  "lead.assessment.none": "No hay evaluación registrada.",
-  "lead.modelCalls.title": "Procedencia de las llamadas de modelo de Lead",
-  "lead.modelCalls.none":
-    "No hay ninguna llamada de modelo de Lead registrada.",
-  "lead.modelCalls.providerModel": "Proveedor / modelo",
-  "lead.modelCalls.reservation": "Reserva",
-  "lead.modelCalls.state": "Estado",
-  "lead.modelCalls.usage": "Uso",
-  "lead.modelCalls.purpose": "Propósito",
-  "lead.modelCalls.recorded": "Registrada",
-  "lead.proposal.title": "Propuesta",
-  "lead.proposal.metaLabel": "Propuesta",
-  "lead.proposal.metaHash": "hash",
-  "lead.proposal.metaRecorded": "registrada {date}",
-  "lead.proposal.classRisk": "Clase / riesgo",
-  "lead.proposal.qualityProfile": "Perfil de calidad",
-  "lead.proposal.route": "Ruta",
-  "lead.proposal.baseRevision": "Revisión base",
-  "lead.proposal.parallel": "Paralelismo / tiempo real",
-  "lead.proposal.parallelValue":
-    "{parallel} en paralelo · {wallClock}s de tiempo real",
-  "lead.proposal.assumptions": "Supuestos",
-  "lead.proposal.risks": "Riesgos",
-  "lead.proposal.workUnits": "Unidades de trabajo ({count})",
-  "lead.proposal.table.index": "#",
-  "lead.proposal.table.unit": "Unidad",
-  "lead.proposal.table.kind": "Tipo",
-  "lead.proposal.table.dependsOn": "Depende de",
-  "lead.proposal.table.paths": "Rutas",
-  "lead.proposal.table.checks": "Comprobaciones",
-  "lead.proposal.capabilities": "capacidades",
-  "lead.proposal.decodeError":
-    "No se pudo decodificar el JSON de propuesta registrado.",
-  "lead.proposal.none": "No hay propuesta registrada.",
-  "lead.plan.title": "Plan congelado",
-  "lead.plan.plan": "Plan",
-  "lead.plan.planHash": "Hash del plan",
-  "lead.plan.configHash": "Hash de configuración",
-  "lead.plan.delegationHash": "Hash de delegación",
-  "lead.plan.proposal": "Propuesta",
-  "lead.plan.frozen": "Congelado",
-  "lead.plan.none": "No hay plan congelado registrado.",
-  "lead.start.title": "Iniciar Campaña",
-  "lead.start.policyNote":
-    "Core también debe tener activada su política de inicio autónomo; de lo contrario se rechaza el inicio sin crear filas de Campaña.",
-  "lead.start.fixtureNote":
-    "El plan congelado tiene una evaluación FIXTURE determinista. Core registra la autorización FIXTURE predeterminada; no se usa ninguna ruta de proveedor ni llamada de modelo.",
-  "lead.start.starting": "Iniciando…",
-  "lead.start.modelWarning":
-    "Se requiere una autorización explícita TRUSTED_LOCAL_PROVIDER. Core rechaza una autorización ausente, no coincidente o más amplia antes de crear cualquier fila de Campaña.",
-  "lead.start.authorizationId": "ID de autorización",
-  "lead.start.actor": "Actor",
-  "lead.start.rationale": "Justificación",
-  "lead.start.paths": "Rutas autorizadas (separadas por comas)",
-  "lead.start.routeNote": "Ruta {route} · Delegación {delegation} · Riesgo R0",
-  "lead.start.risk": "Riesgo",
-  "lead.start.technicalLimits":
-    "Core aplica límites técnicos de operación V2 y supervisión determinista del progreso. No son topes de turnos, intentos, sesiones, tokens, coste ni fecha límite de Campaña; la envolvente de la solicitud sigue siendo autoritativa para el gasto.",
-  "lead.start.tools": "Herramientas permitidas (separadas por comas)",
-  "lead.start.authorize": "Autorizar e iniciar Campaña",
-  "lead.start.authorizing": "Autorizando…",
-  "lead.start.loading": "Cargando los campos de autorización…",
-  "lead.start.mechanismUnavailable":
-    "El mecanismo de evaluación no está disponible; el inicio está bloqueado.",
-  "lead.rawAssessment": "JSON de evaluación sin procesar",
-  "lead.rawProposal": "JSON de propuesta sin procesar",
-  "lead.footnote":
-    "El inicio es una operación explícita de Core. Un plan MODEL requiere la autorización proporcionada por el operador arriba; el modelo nunca se inicia ni se autoriza a sí mismo. La ampliación de presupuesto, la entrega y las decisiones de calidad quedan fuera de esta vista.",
-
   "agentOffice.title": "Oficina de agentes",
   "agentOffice.description":
     "Participantes de ingeniería registrados, proyectados desde sesiones de Core, solicitudes de Lead, recibos independientes y registros de Trabajadores. Sin movimiento, razonamiento ni actividad de herramientas simulados.",
@@ -1273,7 +958,6 @@ export const es: Catalog = {
     "No se pudo cargar la proyección de la Oficina de agentes.",
   "agentOffice.error.refresh": "Falló la actualización de Core.",
   "agentOffice.loading": "Cargando la Oficina de agentes…",
-
   "agentOffice.error.refreshBody":
     "Se muestra la última instantánea autoritativa{from}. Una vista desconectada no significa que un participante se haya detenido.",
   "agentOffice.error.from": " de {date}",
@@ -1491,11 +1175,7 @@ export const es: Catalog = {
   "inspector.toolEvents.table.detail": "Detalle",
   "inspector.toolEvents.table.callRef": "Ref. de llamada",
   "inspector.toolEvents.digest": "resumen {id}",
-
   "issues.title": "Incidencias",
-  "issues.description":
-    "Instantáneas sincronizadas de incidencias de GitHub para un Proyecto vinculado. El texto de la incidencia no es de confianza y se muestra como texto plano; Core nunca lo trata como instrucciones.",
-  "issues.meta.snapshots": "Instantáneas propiedad de Core",
   "issues.descriptionSimplified":
     "Incidencias de GitHub en un solo tablero. La sincronización es automática y puedes iniciar una solicitud gobernada desde cualquier incidencia lista.",
   "issues.loading": "Cargando incidencias de GitHub…",
@@ -1564,361 +1244,42 @@ export const es: Catalog = {
   "issues.github.binding": "Vinculando…",
   "issues.intake.defaultReason":
     "Habilitar la admisión automática de incidencias",
-  "issues.meta.manual": "Sincronización manual",
-  "issues.meta.noExecution": "Sin ejecución de agentes",
-  "issues.refresh": "Actualizar",
   "issues.refreshAction": "Actualizar incidencias",
   "issues.refreshing": "Actualizando…",
   "issues.refresh.done": "Incidencias sincronizadas desde GitHub.",
-  "issues.sync": "Sincronizar incidencias",
-  "issues.syncing": "Sincronizando…",
-  "issues.syncBackoffTitle": "Espera por límite de tasa de GitHub hasta {date}",
-  "issues.syncBindFirst": "Vincula primero un repositorio de GitHub",
-  "issues.syncConnectFirst": "Conecta GitHub primero",
-  "issues.error.integrationUnavailable": "Integración con GitHub no disponible",
   "issues.error.loadState":
     "No se pudo cargar el estado de la integración con GitHub.",
-  "issues.error.issueNumber": "El número de incidencia no es válido.",
-  "issues.error.issueGone":
-    "La incidencia ya no está en la instantánea sincronizada.",
-  "issues.error.detail": "No se pudo cargar el detalle de la incidencia.",
-  "issues.error.snapshot":
-    "No se pudo cargar la instantánea sincronizada de incidencias.",
   "issues.error.connect": "No se pudo verificar la credencial de GitHub.",
-  "issues.error.disconnect": "No se pudo desconectar GitHub.",
   "issues.error.repositories":
     "No se pudieron cargar los repositorios de GitHub.",
   "issues.error.bind": "No se pudo vincular el repositorio de GitHub.",
   "issues.error.sync": "No se pudo sincronizar las incidencias de GitHub.",
-  "issues.notice.connected":
-    "Credencial de GitHub verificada para {login}. No se implica acceso a repositorios ni inferencia.",
-  "issues.notice.disconnected":
-    "Conexión de GitHub revocada. La credencial local se borró y la sincronización está deshabilitada.",
-  "issues.notice.rateLimited":
-    "Se alcanzó el límite de tasa de GitHub. Reintenta después de {date}.",
-  "issues.notice.noRepositories":
-    "GitHub no devolvió repositorios visibles para esta credencial.",
-  "issues.notice.bound":
-    "Se vinculó {repo} en la rama {branch}. Ejecuta una sincronización para importar las incidencias.",
-  "issues.notice.syncCompleted":
-    "Sincronización completada: {fetched} obtenidas, {created} creadas, {updated} actualizadas, {removed} eliminadas.",
-  "issues.notice.syncStatus": "La sincronización terminó con {status}.",
-  "issues.connection.title": "Conexión con GitHub",
-  "issues.connection.loading": "Cargando la conexión con GitHub…",
-  "issues.connection.detailFallback":
-    "Core guarda el token de GitHub como secreto local de un solo propietario y nunca lo devuelve a Office.",
-  "issues.connection.login": "Inicio de sesión autenticado",
-  "issues.connection.scopes": "Alcances del token",
-  "issues.connection.noneReported": "ninguno informado",
-  "issues.connection.scopesUnreported": "no informado por este tipo de token",
-  "issues.connection.verifiedAt": "Verificado el",
-  "issues.connection.fingerprint": "Huella de la credencial",
-  "issues.connection.revision": "Revisión",
-  "issues.connection.note":
-    "Un token verificado solo demuestra autenticación. No demuestra acceso a repositorios, inferencia, cuota ni autoridad de entrega.",
-  "issues.connection.replace": "Sustituir token",
-  "issues.connection.token": "Token de GitHub",
-  "issues.connection.replaceHelp":
-    "Core lo guarda localmente como secreto de un solo propietario. Nunca se escribe en el almacenamiento del navegador ni lo devuelve Core.",
-  "issues.connection.connectHelp":
-    "Usa un token de grano fino o clásico con acceso de lectura a las Incidencias del repositorio. Core lo verifica con GitHub, lo guarda localmente y nunca lo devuelve.",
-  "issues.connection.verifying": "Verificando…",
-  "issues.connection.verify": "Verificar y guardar",
-  "issues.connection.disconnectLegend": "Confirmar la desconexión de GitHub",
-  "issues.connection.disconnectDescription":
-    "Desconectar borra la credencial local, deshabilita la conexión y detiene toda sincronización.",
-  "issues.connection.disconnecting": "Desconectando…",
-  "issues.connection.confirmDisconnect": "Confirmar desconexión",
-  "issues.connection.disconnect": "Desconectar GitHub",
-  "issues.connection.cancel": "Cancelar",
-  "issues.connection.audit": "Auditoría de la conexión ({count})",
-  "issues.connection.auditEntry": "revisión {revision} por {actor} — {date}",
-  "issues.project.title": "Proyecto y repositorio",
-  "issues.project.loading": "Cargando Proyectos…",
-  "issues.project.noneTitle": "No hay Proyectos registrados",
-  "issues.project.noneDescription":
-    "Registra un Proyecto antes de vincular un repositorio de GitHub.",
-  "issues.project.label": "Proyecto",
-  "issues.project.select": "Selecciona un Proyecto",
-  "issues.repository.name": "Repositorio",
-  "issues.repository.branch": "Rama predeterminada",
-  "issues.repository.boundAt": "Vinculado el",
-  "issues.repository.unbound":
-    "Este Proyecto no tiene ningún repositorio de GitHub vinculado. Vincular no importa incidencias hasta que se ejecute una sincronización.",
-  "issues.repository.change": "Cambiar vinculación",
-  "issues.repository.browse": "Explorar repositorios de GitHub",
-  "issues.repository.browsing": "Cargando repositorios…",
-  "issues.repository.visible": "Repositorio visible",
-  "issues.repository.visiblePlaceholder": "Selecciona un repositorio…",
-  "issues.repository.visibleHelp":
-    "Los repositorios privados solo se muestran cuando el token puede acceder a ellos.",
-  "issues.repository.private": " (privado)",
-  "issues.repository.owner": "Propietario",
-  "issues.repository.ownerPlaceholder": "propietario",
-  "issues.repository.repoPlaceholder": "repositorio",
-  "issues.repository.branchPlaceholder": "main",
-  "issues.repository.binding": "Vinculando…",
-  "issues.repository.bind": "Vincular repositorio",
-  "issues.repository.connectFirst": "Conecta GitHub para explorar repositorios",
-  "issues.list.title": "Incidencias sincronizadas",
-  "issues.list.lastSync": "Última sincronización correcta {date}",
-  "issues.list.neverSynced": "Nunca sincronizado",
-  "issues.list.retryAfter": "Reintento por límite de tasa después de {date}",
-  "issues.list.lastRun":
-    "Última ejecución: {fetched} obtenidas, {created} creadas, {updated} actualizadas, {removed} eliminadas",
-  "issues.list.backoffNotice":
-    "La espera por límite de tasa de GitHub está activa hasta {date}. La sincronización está deshabilitada para todos los Proyectos que comparten esta credencial.",
-  "issues.list.truncatedNotice":
-    "Solo se sincronizan las primeras páginas acotadas de incidencias. Las incidencias adicionales de GitHub no se muestran y la reconciliación de eliminaciones está suspendida para esta instantánea.",
-  "issues.list.selectProjectTitle": "Selecciona un Proyecto",
-  "issues.list.selectProjectDescription":
-    "Elige un Proyecto para inspeccionar su instantánea de incidencias de GitHub.",
-  "issues.filters.state": "Estado",
-  "issues.filters.open": "Abiertas",
-  "issues.filters.closed": "Cerradas",
-  "issues.filters.allStates": "Todos los estados",
-  "issues.filters.label": "Etiqueta",
-  "issues.filters.labelPlaceholder": "etiqueta exacta",
-  "issues.filters.search": "Buscar en el título o el cuerpo",
-  "issues.filters.searchPlaceholder": "texto",
-  "issues.filters.apply": "Aplicar filtros",
-  "issues.filters.clear": "Limpiar",
-  "issues.list.loading": "Cargando incidencias sincronizadas…",
-  "issues.list.unavailableTitle": "Instantánea de incidencias no disponible",
-  "issues.list.unboundTitle": "No hay ningún repositorio vinculado",
-  "issues.list.unboundDescription":
-    "Vincula arriba un repositorio de GitHub y ejecuta una sincronización para importar sus incidencias.",
-  "issues.list.emptyNeverTitle": "No se ha sincronizado ninguna incidencia",
-  "issues.list.emptyNeverDescription":
-    "Ejecuta Sincronizar incidencias para obtener la primera instantánea acotada de este repositorio.",
-  "issues.list.emptyFilteredTitle":
-    "Ninguna incidencia coincide con estos filtros",
-  "issues.list.emptyFilteredDescription":
-    "Ajusta el estado, la etiqueta o el filtro de búsqueda.",
-  "issues.list.emptyRepoTitle": "GitHub no informó de incidencias",
-  "issues.list.emptyRepoDescription":
-    "La última sincronización correcta no encontró incidencias en este repositorio.",
-  "issues.table.label": "Incidencias sincronizadas",
-  "issues.intake.select": "Seleccionar",
-  "issues.intake.selectIssue": "Seleccionar incidencia n.º {number}",
-  "issues.table.number": "#",
-  "issues.table.title": "Título",
-  "issues.table.state": "Estado",
-  "issues.table.labels": "Etiquetas",
-  "issues.table.author": "Autor",
-  "issues.table.updated": "Actualizada",
-  "issues.pagination.showing": "Mostrando {from}–{to} de {total}",
-  "issues.pagination.previous": "Anterior",
-  "issues.pagination.next": "Siguiente",
-  "issues.detail.title": "Detalle de la incidencia",
   "issues.start.started": "Trabajo iniciado desde la incidencia #{number}.",
   "issues.autoStart.label": "Iniciar automáticamente incidencias listas",
   "issues.autoStart.help":
     "Mientras Office esté abierto, inicia una incidencia lista a la vez. La revisión ocurre antes de implementar.",
   "issues.detail.close": "Cerrar",
-  "issues.detail.loading": "Cargando la incidencia…",
-  "issues.detail.unavailableTitle": "Incidencia no disponible",
-  "issues.detail.author": "Autor: {author}",
-  "issues.detail.updated": "Actualizada {date}",
-  "issues.detail.closed": "Cerrada {date}",
-  "issues.detail.comments": "{count} comentarios en GitHub (sin sincronizar)",
-  "issues.detail.truncated":
-    "El cuerpo almacenado se truncó en el límite de Core. Lee la incidencia completa en GitHub.",
-  "issues.detail.noDescription": "No se proporcionó ninguna descripción.",
-  "issues.detail.untrusted":
-    "Contenido de GitHub no confiable mostrado como texto plano. No es una instrucción para los agentes de Factory y no concede autoridad.",
-  "issues.detail.open": "Abrir la incidencia en GitHub",
-
-  "issues.intake.loading": "Cargando la política de admisión de incidencias…",
-  "issues.intake.unavailableTitle": "Admisión de incidencias no disponible",
-  "issues.intake.title": "Admisión de incidencias gobernada",
-  "issues.intake.badge.enabled": "HABILITADA",
-  "issues.intake.badge.off": "DESACTIVADA",
-  "issues.intake.description":
-    "Desactivada por defecto. Elige el repositorio y el perfil; las etiquetas deciden qué incidencias entran. Los límites técnicos quedan en Opciones avanzadas. Nada se ejecuta hasta que apruebes un plan.",
-  "issues.intake.advanced": "Opciones avanzadas",
-  "issues.intake.advancedHint":
-    "Autoría, rutas, capacidades, límites técnicos y caducidad. Los valores predeterminados son seguros para la mayoría de los Proyectos.",
-  "issues.intake.cancel": "Cancelar",
-  "issues.intake.error.load":
-    "No se pudo cargar la política de admisión de incidencias.",
-  "issues.intake.editPolicy": "Editar y volver a reconocer",
-  "issues.intake.disable": "Deshabilitar la admisión de incidencias",
-  "issues.intake.disableReason": "Motivo de deshabilitación",
-  "issues.intake.disableReasonPlaceholder":
-    "por qué se deshabilita la admisión de incidencias",
-  "issues.intake.disabling": "Deshabilitando…",
-  "issues.intake.confirmDisable": "Confirmar deshabilitación",
-  "issues.intake.notice.disabled":
-    "La admisión de incidencias está deshabilitada. Los lotes activos y sus delegaciones fueron revocados.",
-  "issues.intake.error.disable":
-    "No se pudo deshabilitar la admisión de incidencias.",
-  "issues.intake.defaultDisableReason":
-    "el operador deshabilitó la admisión de incidencias",
-
-  "issues.intake.error.noBinding":
-    "Vincula un repositorio de GitHub antes de habilitar la admisión de incidencias.",
-  "issues.intake.error.legacyBinding":
-    "Esta vinculación es anterior a la identidad inmutable del repositorio. Vuelve a vincular desde Explorar repositorios de GitHub. Las etiquetas por sí solas nunca autorizan la admisión.",
-  "issues.intake.error.noConnection":
-    "GitHub no está conectado. Conecta una credencial antes de habilitar la admisión de incidencias.",
-  "issues.intake.error.profile":
-    "Selecciona un perfil de ejecución ejecutable.",
   "issues.intake.error.acknowledgePolicy":
     "Reconoce la política exacta antes de habilitar la admisión de incidencias.",
   "issues.intake.error.repositoryIdentity":
     "La vinculación del Proyecto no tiene un ID inmutable de repositorio. Vuelve a vincular desde Explorar repositorios de GitHub.",
   "issues.intake.error.configUnavailable":
     "La configuración del Proyecto no está disponible.",
-  "issues.intake.error.reason":
-    "Se requiere un motivo para el registro de auditoría.",
-
-  "issues.intake.fact.policyRevision": "Revisión de la política",
-  "issues.intake.fact.repository": "Repositorio",
-  "issues.intake.fact.repositoryValue": "{name} (ID {id})",
-  "issues.intake.fact.requiredLabels": "Etiquetas obligatorias",
-  "issues.intake.fact.excludedLabels": "Etiquetas excluidas",
-  "issues.intake.fact.authorIds": "ID de autor",
-  "issues.intake.fact.authorAssociation": "Asociación del autor",
-  "issues.intake.fact.profile": "Perfil",
-  "issues.intake.fact.profileValue": "{id} rev. {revision}",
-  "issues.intake.fact.riskCeiling": "Techo de riesgo",
-  "issues.intake.fact.paths": "Rutas",
-  "issues.intake.fact.capabilities": "Capacidades",
-  "issues.intake.fact.maxIssues": "Máx. incidencias / concurrencia",
-  "issues.intake.fact.costValue": "{perIssue} / {perBatch} micros",
-  "issues.intake.fact.expires": "Caduca",
-  "issues.intake.fact.autoStart": "Inicio automático",
-  "issues.intake.fact.autoStartValue": "no concedido por esta política",
-  "issues.intake.fact.autoStartNote":
-    "El inicio automático del perfil se ignora para la admisión de incidencias. Esta política solo permite la conciliación determinista en propuestas ordinarias.",
-
-  "issues.intake.field.repository": "Repositorio vinculado",
-  "issues.intake.field.repositoryHelp":
-    "Repositorio vinculado; se requiere el ID inmutable del repositorio de GitHub.",
-  "issues.intake.field.profile": "Perfil de ejecución",
-  "issues.intake.field.profileHelp":
-    "Solo se pueden reconocer revisiones exactas ejecutables.",
-  "issues.intake.field.profileSelect": "Selecciona un perfil…",
-  "issues.intake.field.profileOption": "{name} rev. {revision}",
-  "issues.intake.field.notExecutable": " (no ejecutable)",
   "issues.intake.field.requiredLabels":
     "Etiquetas obligatorias (separadas por comas)",
   "issues.intake.field.requiredLabelsHelp":
     "Todas las etiquetas indicadas deben estar presentes. Las etiquetas por sí solas nunca autorizan nada.",
-  "issues.intake.field.excludedLabels": "Etiquetas excluidas",
-  "issues.intake.field.authorIds":
-    "ID de autor (ID inmutables de usuario de GitHub)",
-  "issues.intake.field.authorIdsHelp":
-    "Los nombres de usuario no son identidad. Los ID de autor desconocidos fallan de forma cerrada.",
-  "issues.intake.field.associations": "Asociaciones permitidas",
-  "issues.intake.field.paths": "Rutas permitidas (separadas por comas)",
-  "issues.intake.field.pathsHelp":
-    "Deben estar dentro de la configuración del Proyecto. Se rechazan las rutas protegidas de política, entrega, credenciales y migraciones.",
-  "issues.intake.field.capabilities": "Capacidades",
-  "issues.intake.field.capabilitiesHelp":
-    "Capacidades en kebab-case ya presentes en la configuración del Proyecto.",
   "issues.intake.field.maxIssues": "Máx. incidencias por lote",
   "issues.intake.field.policyExpiry": "Caducidad de la política",
   "issues.intake.field.reason": "Motivo del reconocimiento",
-  "issues.intake.field.reasonHelp":
-    "Se guarda en la auditoría inmutable. No incluyas secretos ni cuerpos de incidencias.",
-  "issues.intake.field.acknowledge":
-    "Reconozco esta política exacta de repositorio, autoría, etiquetas, perfil, rutas, R0 y presupuesto. Esto no inicia ninguna Campaña.",
-  "issues.intake.acknowledging": "Reconociendo…",
-  "issues.intake.saveRevision": "Guardar nueva revisión de la política",
-  "issues.intake.enable": "Habilitar la admisión de incidencias",
-  "issues.intake.notice.policySaved":
-    "Revisión de la política de admisión reconocida. La ejecución sigue deshabilitada; cada lote y propuesta siguen siendo explícitos.",
   "issues.intake.error.savePolicy":
     "No se pudo guardar la política de admisión de incidencias.",
-  "issues.intake.notice.autoStart":
-    "Este perfil tiene el inicio automático habilitado. La admisión de incidencias lo ignora: siguen siendo necesarios una política, un lote y una aprobación explícita, y este panel no permite iniciar una Campaña de forma autónoma.",
-
-  "issues.intake.selection.title": "Selección exacta de instantáneas",
-  "issues.intake.selection.empty":
-    "Selecciona incidencias con las casillas de la tabla de incidencias sincronizadas. La selección es solo manual; no hay suscripción a incidencias futuras.",
-  "issues.intake.selection.selected":
-    "{count} instantánea(s) seleccionada(s). Coste máximo reconocido: {cost} micros.",
-  "issues.intake.selection.badge": "{count} SELECCIONADAS",
-  "issues.intake.field.batchBudgetHelp":
-    "Debe cubrir {count} instantánea(s) seleccionada(s): al menos {minimum} micros.",
-  "issues.intake.field.batchExpiry": "Caducidad del lote",
-  "issues.intake.field.batchReason": "Motivo del lote",
-  "issues.intake.field.batchReasonHelp":
-    "Ningún cuerpo de incidencia se copia en la auditoría ni en la telemetría.",
-  "issues.intake.field.batchAcknowledge":
-    "Reconozco estos ID de incidencia y resúmenes de contenido exactos. Una edición posterior o una incidencia nueva requiere un nuevo reconocimiento.",
-  "issues.intake.acknowledgingBatch": "Reconociendo el lote…",
-  "issues.intake.acknowledgeBatch": "Reconocer lote finito",
-  "issues.intake.error.noSelection":
-    "Selecciona al menos una instantánea exacta de incidencia.",
-  "issues.intake.error.acknowledgeBatch":
-    "Reconoce las instantáneas exactas seleccionadas antes de crear un lote.",
-  "issues.intake.error.batchReason":
-    "Se requiere un motivo para el reconocimiento del lote.",
-  "issues.intake.error.batchBudget":
-    "El presupuesto del lote debe cubrir las instantáneas seleccionadas (mínimo {minimum} micros).",
-  "issues.intake.notice.batchCreated":
-    "Reconocimiento registrado: {count} instantánea(s) exacta(s). La conciliación sigue requiriendo una acción independiente del operador y nunca inicia una Campaña.",
-  "issues.intake.error.batch": "Falló el reconocimiento del lote.",
-  "issues.intake.error.withCode": "{message} ({code})",
-
-  "issues.intake.batches.title": "Lotes y cola duradera",
-  "issues.intake.batches.emptyTitle": "No hay ningún lote activo",
-  "issues.intake.batches.emptyDescription":
-    "Un lote es el reconocimiento finito de instantáneas exactas de incidencias. No autoriza una Campaña.",
-  "issues.intake.field.revokeReason": "Motivo de revocación",
-  "issues.intake.field.revokeReasonPlaceholder":
-    "opcional; por defecto, el operador revocó el lote de incidencias",
-  "issues.intake.batch.meta":
-    "revisión de política {revision} · {count} incidencia(s) · caduca {date}",
-  "issues.intake.batch.remaining":
-    "Incidencias restantes: {issues}; coste restante: {cost} micros. El reconocimiento no concede autoridad de ejecución ni de fusión.",
-  "issues.intake.batch.proposalIntake": "Admisión de propuesta",
-  "issues.intake.batch.proposalRecorded":
-    "registrada. El inicio de Campaña sigue siendo independiente.",
-  "issues.intake.revokingBatch": "Revocando…",
-  "issues.intake.revokeBatch": "Revocar lote",
-  "issues.intake.notice.batchRevoked":
-    "Lote revocado. Se conservan las reservas existentes.",
-  "issues.intake.error.revoke": "No se pudo revocar el lote.",
-  "issues.intake.defaultRevokeReason":
-    "el operador revocó el lote de incidencias",
-  "issues.intake.item.meta": "autor {author} (ID {id}, {association})",
-  "issues.intake.item.digest": "resumen",
-  "issues.intake.eligibility.eligible": "ELEGIBLE",
-  "issues.intake.eligibility.blocked": "BLOQUEADA",
-
-  "issues.intake.queue.title": "Cola de conciliación duradera",
-  "issues.intake.queue.description":
-    "Un despacho comprueba directamente en GitHub que la instantánea siga vigente y puede crear una propuesta autónoma ordinaria. La ejecución sigue deshabilitada; una Campaña sigue requiriendo una aprobación explícita independiente.",
-  "issues.intake.queue.attempt": "intento {attempts}/{max}",
-  "issues.intake.queue.next": " · próximo {date}",
-  "issues.intake.queue.proposal": "Propuesta",
-  "issues.intake.queue.lead": "Lead",
-  "issues.intake.queue.noCampaign": "no se inició ninguna Campaña.",
-  "issues.intake.checkingFreshness": "Comprobando vigencia…",
-  "issues.intake.createProposal": "Crear propuesta",
-  "issues.intake.notice.proposalCreated":
-    "Propuesta {id} creada como {mode}. No se inició ninguna Campaña y no se realizó ninguna llamada al proveedor.",
-  "issues.intake.notice.proposalReplayed":
-    "Elemento de la cola reproducido desde su propuesta confirmada. No se inició ninguna Campaña.",
-  "issues.intake.error.reconciliation": "Conciliación {status}",
-  "issues.intake.error.reconciliationReasons":
-    "Conciliación {status}: {reasons}",
-  "issues.intake.error.dispatch":
-    "La conciliación de incidencias falló antes de crear una propuesta.",
-  "issues.intake.audit.title": "Auditoría de admisión de incidencias ({count})",
-  "issues.intake.audit.by": "por {actor}",
-
   "settings.language.title": "Idioma",
   "settings.language.description":
     "Elige el idioma de los controles, etiquetas y mensajes de Office. Los identificadores de Core, los códigos de estado, las rutas de proveedores y el contenido de los repositorios nunca se traducen.",
   "settings.language.label": "Idioma de la interfaz",
   "settings.language.note":
     "La preferencia se guarda en este dispositivo y se aplica de inmediato.",
-
   "access.loading": "Cargando estado de acceso…",
   "access.error.load": "El estado de acceso no está disponible.",
   "access.error.unknownTitle": "Estado de acceso desconocido",
@@ -1969,7 +1330,6 @@ export const es: Catalog = {
     "No hay trabajo en segundo plano sin resolver",
   "decisions.emptyAwarenessDescription":
     "Las sesiones de proveedor activas o huérfanas, las ejecuciones fallidas y las acciones que requieren intervención humana aparecen aquí.",
-  "decisions.target.campaigns": "Abrir campañas",
   "decisions.target.lead": "Abrir Lead",
   "decisions.target.campaign": "Abrir campaña",
   "decisions.target.runtime": "Abrir el entorno de ejecución",
@@ -2083,29 +1443,17 @@ export const es: Catalog = {
   "decisions.action.modelResolved": "Core liberó la reserva del modelo.",
   "decisions.action.unsupported":
     "Este tipo de acción de Core no está disponible en esta revisión de Office:",
-
   "projects.title": "Proyectos",
   "projects.description":
     "Conecta un repositorio autorizado de GitHub, importa un repositorio local de la raíz gestionada aprobada o registra una URL Git pública. Core realiza la importación y congela el commit base actual; el registro no concede autoridad de ejecución.",
   "projects.error.load": "No se pudieron cargar los proyectos.",
   "projects.error.register": "Falló el registro del proyecto.",
-  "projects.error.configLoad":
-    "No se pudo cargar la configuración del proyecto.",
-  "projects.error.configSave":
-    "Falló la actualización de la configuración del proyecto.",
-  "projects.register.title": "Registrar un proyecto Git",
-  "projects.register.label":
-    "URL del repositorio Git HTTPS (o ruta gestionada)",
   "projects.register.submit": "Registrar proyecto",
   "projects.register.busy": "Registrando…",
   "projects.register.notice": "Se registró {id} en el commit base {commit}.",
   "projects.list.title": "Proyectos registrados ({count})",
   "projects.list.empty": "No hay proyectos registrados.",
   "projects.table.label": "Proyectos registrados",
-  "projects.table.id": "ID",
-  "projects.table.repository": "Repositorio",
-  "projects.table.baseCommit": "Commit base",
-  "projects.table.created": "Creado",
   "projects.table.actions": "Acciones",
   "projects.browseFiles": "Explorar archivos",
   "projects.configure": "Configurar",
@@ -2273,9 +1621,6 @@ export const es: Catalog = {
   "projects.computer.tooLarge":
     "La carpeta supera el límite de 512 MB / 20.000 archivos.",
   "projects.computer.emptyFolder": "La carpeta seleccionada está vacía.",
-  "projects.import.local.path": "Ruta absoluta del repositorio local",
-  "projects.import.local.submit": "Importar repositorio local",
-  "projects.import.local.busy": "Importando…",
   "projects.import.url.label": "URL HTTPS de repositorio Git público",
   "projects.import.url.help":
     "Úsala para un host Git público sin credenciales. Un repositorio privado de GitHub debe importarse desde la pestaña GitHub para que Core reutilice su conexión de GitHub.",
@@ -2343,10 +1688,6 @@ export const es: Catalog = {
   "projects.detail.toolingTitle": "Descubrimiento de toolchain",
   "projects.detail.toolingDescription":
     "Un escaneo acotado lee manifiestos conocidos del commit base congelado. El resultado es evidencia orientativa, no prueba de que un comando funcione ni una concesión de capacidad.",
-  "projects.detail.scan": "Escanear repositorio",
-  "projects.detail.rescan": "Volver a escanear",
-  "projects.detail.scanning": "Escaneando…",
-  "projects.detail.scanNotice": "El escaneo registró {count} toolchain(s).",
   "projects.detail.noDiscovery":
     "No hay un escaneo registrado. Ejecuta uno para inspeccionar la evidencia de manifiestos en el commit base.",
   "projects.detail.discoveryMeta": "Escaneado {commit} el {date}.",
@@ -2359,7 +1700,6 @@ export const es: Catalog = {
   "projects.detail.suggestedChecks": "Comprobaciones seguras sugeridas",
   "projects.detail.noSuggestedChecks":
     "No se dedujo ningún comando de comprobación a partir de la evidencia disponible.",
-  "projects.detail.errorScan": "Falló el descubrimiento de toolchain.",
   "projects.detail.checkId": "Comprobación",
   "projects.detail.checkKind": "Tipo",
   "projects.detail.checkCommand": "Comando",
@@ -2369,41 +1709,6 @@ export const es: Catalog = {
   "projects.detail.identity": "Identidad del repositorio",
   "projects.detail.sourceKey": "Clave de identidad del origen",
   "projects.detail.configHash": "Hash de configuración",
-
-  "runs.title": "Ejecuciones",
-  "runs.description":
-    "Las ejecuciones se crean desde una campaña autorizada. Pon en cola un intento por cada ejecución en cola; el arrendamiento y la ejecución del Worker se observan aquí y la Office no los activa.",
-  "runs.error.load": "No se pudieron cargar las ejecuciones.",
-  "runs.error.queue": "Falló la puesta en cola del intento.",
-  "runs.section.allRuns": "Todas las ejecuciones ({count})",
-  "runs.list.empty":
-    "Aún no hay ejecuciones. Autoriza una campaña y pon una ejecución en cola primero.",
-  "runs.table.label": "Ejecuciones",
-  "runs.table.run": "Ejecución",
-  "runs.table.campaign": "Campaña",
-  "runs.table.status": "Estado",
-  "runs.table.attempts": "Intentos",
-  "runs.table.created": "Creada",
-  "runs.table.control": "Control",
-  "runs.queue": "Poner intento en cola",
-  "runs.queueing": "Poniendo en cola…",
-  "runs.attemptQueued": "intento en cola",
-  "runs.section.allAttempts": "Todos los intentos ({count})",
-  "runs.attempts.empty": "No hay intentos en cola.",
-  "runs.table.attempt": "Intento",
-  "runs.notice.queued":
-    "Intento {attempt} puesto en cola para la ejecución {run}.",
-
-  "workers.title": "Trabajadores",
-  "workers.description":
-    "Solo credenciales de Worker registradas. Esta vista no inventa estado de actividad, latido ni ejecución.",
-  "workers.error.load": "No se pudieron cargar los trabajadores.",
-  "workers.section.registered": "Trabajadores registrados ({count})",
-  "workers.list.empty": "No hay trabajadores registrados.",
-  "workers.table.label": "Trabajadores registrados",
-  "workers.table.worker": "Trabajador",
-  "workers.table.credentialUpdated": "Credencial actualizada",
-
   "runtime.title": "Actividad y telemetría",
   "runtime.description":
     "Proyecciones duraderas de Core para sesiones de proveedor, reservas de llamadas a modelos, limpieza y telemetría. Un registro ausente no demuestra que la limpieza haya tenido éxito.",
@@ -2493,7 +1798,6 @@ export const es: Catalog = {
   "runtime.filters.role": "Rol",
   "runtime.filters.allRoles": "Todos los roles",
   "runtime.filters.roleLead": "Lead",
-  "runtime.filters.roleSemanticReviewer": "Revisor semántico",
   "runtime.filters.roleEvaluation": "Evaluación",
   "runtime.calls.emptyTitle": "No hay llamadas a modelos coincidentes",
   "runtime.calls.emptyDescription":
@@ -2555,9 +1859,6 @@ export const es: Catalog = {
     "Cada llamada se filtra por el catálogo de roles de Core y se persiste con un digest de argumentos. Los endpoints, credenciales y argumentos crudos nunca se muestran.",
   "runtime.policy.title": "Política del entorno de ejecución",
   "runtime.policy.openSettings": "Abrir configuración",
-  "runtime.policy.semanticReview": "Revisión semántica",
-  "runtime.policy.modelReceipts": "Recibos MODEL autorizados",
-  "runtime.policy.deterministicReceipts": "Solo recibos DETERMINISTIC",
   "runtime.policy.storage": "Política de almacenamiento",
   "runtime.policy.storageSummary":
     "Página de eventos {pageSize}; payload máximo {payloadBytes} bytes; retención {retention}.",
@@ -2587,7 +1888,6 @@ export const es: Catalog = {
   "runtime.boundaries.notExposed": "No expuesto por la API actual de Core",
   "runtime.boundaries.note":
     "Los registros de Compose siguen siendo la fuente de diagnóstico para los componentes sin proyección en Core. Office no infiere detenido, saludable o limpio a partir de un registro ausente en el navegador.",
-
   "sessions.table.label": "Sesiones de proveedor",
   "sessions.table.session": "Sesión",
   "sessions.table.attempt": "Intento",
@@ -2606,7 +1906,6 @@ export const es: Catalog = {
   "sessions.emptyTitle": "No hay sesiones de proveedor",
   "sessions.emptyDescription":
     "No hay ninguna sesión de proveedor registrada para este ámbito.",
-
   "modelResolution.operator": "Operador",
   "modelResolution.reason": "Motivo de liberación",
   "modelResolution.reasonPlaceholder": "¿Por qué liberas esta reserva?",
@@ -2616,107 +1915,6 @@ export const es: Catalog = {
   "modelResolution.error": "No se pudo liberar la reserva del modelo.",
   "modelResolution.refreshError":
     "La reserva se liberó, pero falló la actualización. Recarga para confirmar.",
-  "overview.title": "Resumen",
-  "overview.description":
-    "Estado operativo a partir de registros duraderos de Core. Los valores desconocidos y no medidos se muestran como tales.",
-  "overview.meta.coreSnapshot": "Instantánea de Core {date}",
-  "overview.meta.workers": "Trabajadores registrados: {count}",
-  "overview.actions.openAgents": "Abrir Oficina de agentes",
-  "overview.actions.openDecisions": "Abrir Bandeja de decisiones",
-  "overview.actions.runtime": "Entorno de ejecución",
-  "overview.error.load": "No se pudo cargar el resumen de Core.",
-  "overview.loading": "Cargando resumen de Core…",
-  "overview.summary.aria": "Resumen operativo",
-  "overview.metric.authorizedCampaigns": "Campañas autorizadas",
-  "overview.metric.authorizedCampaignsDetail":
-    "{count} en espera de autorización",
-  "overview.metric.runningAgents": "Agentes en ejecución",
-  "overview.metric.runningAgentsDetail": "{count} sesiones sin resolver",
-  "overview.metric.runningAgentsDetailOne": "1 sesión sin resolver",
-  "overview.metric.pendingDecisions": "Decisiones pendientes",
-  "overview.metric.pendingDecisionsDetail":
-    "Elementos accionables respaldados por Core",
-  "overview.metric.blockedSignals": "Señales bloqueadas",
-  "overview.metric.blockedSignalsDetail":
-    "Acciones, Ejecuciones, Campañas o Puertas",
-  "overview.metric.acceptedCandidates": "Candidatos aceptados",
-  "overview.footnote.telemetry":
-    "Los tokens, tiempos, reintentos y costes de suscripción son telemetría, no topes de productividad. Las cifras no son una factura.",
-
-  "overview.metric.acceptedDetail": "{count} registrados",
-  "overview.metric.measuredTokensLabel": "Tokens medidos",
-  "overview.metric.measuredTokensDetail": "Sesiones sin medición: {unmeasured}",
-  "overview.metric.open": "Abrir",
-  "overview.metric.openAria": "Abrir {label}",
-  "overview.gate.title": "Resultados de la Puerta de calidad",
-  "overview.gate.all": "Todos los candidatos",
-  "overview.gate.emptyTitle": "Sin decisiones de Puerta",
-  "overview.gate.emptyDescription":
-    "Un candidato aparece aquí después de registrar la evidencia independiente del verificador y del revisor.",
-  "overview.facts.unmeasuredSessions": "Sesiones no medidas",
-  "overview.facts.unmeasuredModelCalls": "Llamadas a modelo no medidas",
-  "overview.facts.core": "Core",
-  "overview.decisions.title": "Bandeja de decisiones",
-  "overview.decisions.open": "Abrir Bandeja",
-  "overview.decisions.emptyTitle": "No hay decisiones en espera",
-  "overview.decisions.emptyDescription":
-    "Las nuevas aprobaciones o intervenciones aparecen aquí cuando Core las registra.",
-  "overview.accepted.title": "Candidatos aceptados recientes",
-  "overview.accepted.campaigns": "Campañas",
-  "overview.accepted.emptyTitle": "No hay candidatos aceptados",
-  "overview.accepted.emptyDescription":
-    "La aceptación solo se muestra cuando Core registra una Puerta de calidad ACCEPTED.",
-  "overview.runtime.title": "Salud del entorno de ejecución",
-  "overview.runtime.inspect": "Inspeccionar entorno",
-  "overview.runtime.activeAgents": "Agentes activos",
-  "overview.runtime.unresolvedSessions": "Sesiones sin resolver",
-  "overview.runtime.unresolvedModelCalls": "Llamadas a modelo sin resolver",
-  "overview.runtime.telemetry": "Exportación de telemetría",
-  "overview.recentEvents.title": "Eventos recientes",
-  "overview.recentEvents.shown": "{count} mostrados",
-  "overview.recentEvents.emptyTitle": "Sin eventos",
-  "overview.recentEvents.emptyDescription":
-    "Core registra un evento cuando cambia el estado de Proyecto, Acción, Ejecución o calidad.",
-
-  "delegations.title": "Delegaciones",
-  "delegations.description":
-    "Evidencia de solo lectura de delegaciones V1. El trabajo nuevo usa el perfil de ejecución congelado y el alcance validado por Core propuesto por el planificador/supervisor.",
-  "delegations.error.load": "No se pudieron cargar las delegaciones.",
-  "delegations.error.create": "No se pudo crear la delegación.",
-  "delegations.error.revoke": "No se pudo revocar.",
-  "delegations.validation.project": "Selecciona un Proyecto.",
-  "delegations.validation.paths": "Se requiere al menos una ruta.",
-  "delegations.form.title": "Nueva delegación",
-  "delegations.form.project": "Proyecto",
-  "delegations.form.id": "ID de delegación (vacío para generar)",
-  "delegations.form.idPlaceholder": "se genera si queda vacío",
-  "delegations.form.provider": "Proveedor",
-  "delegations.form.model": "Modelo",
-  "delegations.form.mode": "Modo",
-  "delegations.form.paths": "Rutas permitidas (separadas por comas)",
-  "delegations.form.limits":
-    "Evidencia histórica de delegaciones V1. El trabajo nuevo usa el perfil de ejecución congelado y el alcance propuesto por el agente.",
-  "delegations.form.creating": "Creando…",
-  "delegations.form.create": "Crear delegación",
-  "delegations.notice.created":
-    "Delegación {id} creada con revisión {revision}.",
-  "delegations.notice.revoked": "Delegación {id} revocada.",
-  "delegations.confirm.revoke": "¿Revocar la delegación {id}?",
-  "delegations.list.title": "Delegaciones ({count})",
-  "delegations.list.empty": "No hay delegaciones.",
-  "delegations.table.id": "ID",
-  "delegations.table.project": "Proyecto",
-  "delegations.table.route": "Ruta",
-  "delegations.table.paths": "Rutas",
-  "delegations.table.state": "Estado",
-  "delegations.table.usage": "Uso",
-  "delegations.table.expires": "Caduca",
-  "delegations.table.actions": "Acciones",
-  "delegations.table.autonomous": "autónoma",
-  "delegations.table.revoke": "Revocar",
-  "delegations.table.usageValue":
-    "{requests} sol · {sessions} ses · {attempts} int",
-
   "campaignPulse.aria": "Pulso de la campaña",
   "campaignPulse.progress": "Progreso general",
   "campaignPulse.completed": "{done} de {total} completados",
@@ -2728,7 +1926,7 @@ export const es: Catalog = {
   "campaignPulse.agent.assessorDetail": "Analizando contexto",
   "campaignPulse.agent.implementer": "Implementador",
   "campaignPulse.agent.implementerDetail": "Implementando cambios",
-  "campaignPulse.agent.reviewer": "Revisor semántico",
+  "campaignPulse.agent.reviewer": "Revisor",
   "campaignPulse.agent.reviewerDetail": "Revisión independiente",
   "campaignPulse.agent.verifier": "Verificador",
   "campaignPulse.agent.verifierDetail": "Ejecutando pruebas",
@@ -2737,13 +1935,9 @@ export const es: Catalog = {
   "campaignPulse.gatePending": "Aún no hay una decisión de puerta registrada.",
   "campaignPulse.activity": "Actividad reciente",
   "campaignPulse.noActivity": "No hay actividad registrada en esta campaña.",
-  "campaignDetail.subtitle":
-    "Campaña {id} · plan, agentes, cambios y evidencia",
   "campaignDetail.subtitleSimplified":
     "Plan, ejecución, evidencia y Puerta de esta Campaña.",
   "campaignDetail.title": "Campaña {id}",
-  "campaignDetail.descriptionFallback":
-    "El objetivo congelado de la Acción no está disponible.",
   "campaignDetail.loading": "Cargando Campaña…",
   "campaignDetail.error.load": "No se pudo cargar la Campaña.",
   "campaignDetail.error.refresh":
@@ -2754,7 +1948,6 @@ export const es: Catalog = {
   "campaignDetail.back": "Volver a Campañas",
   "campaignDetail.notice.cancelled":
     "La Campaña {id} está {status}. Core registra la cancelación; la terminación del proveedor puede quedar sin confirmar.",
-  "campaignDetail.meta.action": "Acción",
   "campaignDetail.meta.authorizationMissing": "Autorización no registrada",
   "campaignDetail.meta.latestGate": "Última Puerta:",
   "campaignDetail.meta.fetched": "Obtenido {date}",
@@ -2764,7 +1957,6 @@ export const es: Catalog = {
   "campaignDetail.summary.attention": "{count} señales de atención",
   "campaignDetail.summary.attentionOne": "1 señal de atención",
   "campaignDetail.summary.project": "Proyecto",
-  "campaignDetail.summary.action": "Acción",
   "campaignDetail.summary.frozenPlan": "Plan congelado",
   "campaignDetail.summary.frozen": "Congelado",
   "campaignDetail.summary.candidateReady": "Candidato listo",
@@ -2795,8 +1987,6 @@ export const es: Catalog = {
     "La limpieza de sesiones del proveedor no se ha resuelto",
   "campaignDetail.attention.termination":
     "La terminación del proveedor no está confirmada",
-  "campaignDetail.attention.overBudget":
-    "El uso medido supera la autorización para {items}",
   "campaignDetail.waitingCandidate": "en espera de un Candidato",
   "campaignDetail.receiptsRecorded": "{recorded}/{total} registrados{detail}",
   "campaignDetail.gatesDecided": "{decided}/{total} decididas{detail}",
@@ -2914,17 +2104,6 @@ export const es: Catalog = {
   "campaignDetail.budget.turnRecordsObserved":
     "{count} registros con id de turno",
   "campaignDetail.budget.tokensMeasured": "{count} medidos",
-  "campaignDetail.budget.costMeasured": "{amount} medido",
-  "campaignDetail.budget.operationsAria": "Límites técnicos de operación V2",
-  "campaignDetail.budget.operationsTitle": "Límites técnicos de operación (V2)",
-  "campaignDetail.budget.modelRequestTimeout":
-    "Tiempo máximo de solicitud de modelo",
-  "campaignDetail.budget.toolCallTimeout":
-    "Tiempo máximo de llamada a herramienta",
-  "campaignDetail.budget.maxRequestBytes": "Bytes máximos de solicitud",
-  "campaignDetail.budget.maxResponseBytes": "Bytes máximos de respuesta",
-  "campaignDetail.budget.maxGenerationTokens": "Tokens máximos de generación",
-  "campaignDetail.budget.maxInFlight": "Operaciones simultáneas máximas",
   "campaignDetail.budget.progressTitle": "Supervisión del progreso",
   "campaignDetail.budget.progressEnabled": "Corte activado",
   "campaignDetail.budget.identicalFailure": "Umbral de fallo idéntico",
@@ -2935,42 +2114,17 @@ export const es: Catalog = {
   "campaignDetail.budget.autonomyDisabled": "Desactivada",
   "campaignDetail.budget.autonomyR0": "R0: {points} puntos / {cycles} ciclos",
   "campaignDetail.budget.autonomyR1": "R1: {points} puntos / {cycles} ciclos",
-  "campaignDetail.budget.seconds": "{count} s",
-  "campaignDetail.budget.bytes": "{count} bytes",
-  "campaignDetail.budget.legacyAria": "Evidencia histórica de topes V1",
-  "campaignDetail.budget.legacyTitle": "Evidencia histórica de topes V1",
-  "campaignDetail.budget.legacyHint":
-    "Estos campos son procedencia histórica de una autorización V1. La política de ejecución V2 no los aplica y Office no puede ampliarlos.",
-  "campaignDetail.budget.legacyTurns": "Máximo de turnos (V1)",
-  "campaignDetail.budget.legacyInputTokens": "Tokens máximos de entrada (V1)",
-  "campaignDetail.budget.legacyOutputTokens": "Tokens máximos de salida (V1)",
-  "campaignDetail.budget.legacyCost": "Coste máximo (V1)",
   "campaignDetail.budget.missingPolicy":
     "Esta autorización V2 no contiene su política de ejecución. Los datos de Core están incompletos; Office no inventará límites de operación.",
   "campaignDetail.budget.attempts": "Intentos",
   "campaignDetail.budget.sessions": "Sesiones",
-  "campaignDetail.budget.observedAuthorized":
-    "{observed} observados / {authorized} autorizados",
   "campaignDetail.budget.turnRecords": "Registros de turno",
-  "campaignDetail.budget.turnRecordsValue":
-    "{count} con id de turno / {authorized} autorizados",
   "campaignDetail.budget.inputTokens": "Tokens de entrada",
   "campaignDetail.budget.outputTokens": "Tokens de salida",
-  "campaignDetail.budget.tokensValue":
-    "{measured} medidos / {authorized} autorizados",
-  "campaignDetail.budget.cost": "Coste",
-  "campaignDetail.budget.costValue":
-    "{measured} medido / {authorized} autorizado",
   "campaignDetail.budget.unmeasuredSessions": "Sesiones no medidas",
   "campaignDetail.budget.unmeasuredOf": "{count} de {total}",
-  "campaignDetail.budget.unmeasuredBound": "Límite no medido de sesiones",
-  "campaignDetail.budget.unmeasuredBoundValue":
-    "{amount} techo de sesiones observadas, no gasto observado",
-  "campaignDetail.budget.deadline": "Fecha límite",
   "campaignDetail.budget.note":
     "Los totales medidos excluyen sesiones con uso desconocido. Las sesiones no medidas aportan un importe de reserva acotado, nunca un total observado de tokens o coste. Las observaciones de tokens, tiempo, reintentos y coste de suscripción son telemetría, no topes de productividad. Son registros de Core, no una factura.",
-  "campaignDetail.budget.overBudget":
-    "El uso medido supera la autorización registrada para {items}.",
   "campaignDetail.budget.noAuthorization":
     "No hay autorización de Campaña registrada, por lo que no hay presupuesto de ejecución vigente.",
   "campaignDetail.budget.leadReservationsTitle":
@@ -3007,7 +2161,6 @@ export const es: Catalog = {
   "campaignDetail.events.emptyTitle": "Sin eventos de Campaña",
   "campaignDetail.events.emptyDescription":
     "Core registra un evento cuando cambia la Campaña o el trabajo relacionado.",
-
   "workgraph.emptyTitle": "Sin unidades de WorkGraph",
   "workgraph.emptyDescription":
     "Esta Campaña no tiene ninguna unidad de WorkGraph registrada. Core no sintetiza un plan en el navegador.",
@@ -3131,7 +2284,6 @@ export const es: Catalog = {
     "La unidad de trabajo {unit} (secuencia {sequence}) depende de {dependency} (secuencia {dependencySequence}); la secuencia registrada no sigue la dependencia.",
   "workgraph.issue.unknownStatus":
     "La unidad de trabajo {unit} tiene un estado registrado no reconocido {status}.",
-
   "diff.loading": "Cargando el diff de archivos del candidato…",
   "diff.error.title": "Diff no disponible.",
   "diff.error.fallback": "No se pudo cargar el diff del candidato.",
@@ -3199,7 +2351,6 @@ export const es: Catalog = {
   "diff.unifiedAria": "Diff unificado de {path}",
   "diff.provenance.omitted":
     "Archivos que omitieron el cuerpo del parche: {count}",
-
   "pr.title": "Pull request de GitHub",
   "pr.description":
     "Core usa su conexión de GitHub. Los tokens nunca llegan a esta página; la protección de ramas y las comprobaciones requeridas siguen siendo autoritativas en GitHub.",
@@ -3316,7 +2467,6 @@ export const es: Catalog = {
   "pr.open.draft": "Abrir como borrador",
   "pr.open.opening": "Abriendo…",
   "pr.open.submit": "Abrir pull request",
-
   "evidence.receipts.role": "Rol",
   "evidence.receipts.result": "Resultado",
   "evidence.receipts.evidence": "Evidencia",
@@ -3352,7 +2502,6 @@ export const es: Catalog = {
   "evidence.finalSource.salvageDetail":
     "Finalización determinista tras el diagnóstico de estancamiento del Core; el bucle del modelo ya se había detenido.",
   "evidence.gate.finalSource": "Origen final del candidato:",
-
   "projectFiles.title": "Archivos del Proyecto",
   "projectFiles.description":
     "Proyección de solo lectura del repositorio registrado del Proyecto. Office lee objetos Git exactos; nunca escribe archivos, sigue enlaces simbólicos ni guarda una segunda copia de la documentación.",
@@ -3448,12 +2597,11 @@ export const es: Catalog = {
   "projectFiles.codeTruncated":
     "Mostrando las primeras {shown} de {total} líneas. El archivo completo no se representa en Office.",
   "projectFiles.selectedNote": "{path} seleccionado de la revisión {revision}.",
-
   "settings.title": "Configuración",
   "settings.description.access":
     "Revisa el acceso local por loopback y el estado opcional de Tailscale privado. No se requiere inscripción ni inicio de sesión de Factory.",
   "settings.description.profiles":
-    "Crea perfiles de ejecución versionados y propiedad de Core para los roles Lead, Implementador y Revisor semántico. Un perfil es configuración, no una autorización.",
+    "Crea perfiles de ejecución versionados y propiedad de Core, solo-política, para operaciones, progreso, autoStart y política de revisión. Un perfil es configuración, no autorización; las rutas de modelo viven en Agentes.",
   "settings.description.providers":
     "Configura las rutas de proveedor y la política de revisión propiedad de Core. Las credenciales nunca se devuelven tras el envío. Una ruta configurada no prueba inferencia de código en vivo.",
   "settings.loading": "Cargando configuración…",
@@ -3487,9 +2635,6 @@ export const es: Catalog = {
   "settings.provider.revision": "Revisión",
   "settings.provider.updated": "Actualizado",
   "settings.provider.verification.aria": "Ruta de verificación",
-  "settings.provider.verification.route": "Ruta configurada",
-  "settings.provider.verification.routeDetail":
-    "Una ruta y una credencial guardadas son configuración, no prueba de acceso.",
   "settings.provider.verification.catalog": "Catálogo de modelos",
   "settings.provider.verification.catalogNotRun":
     "No descubierto en este proceso de Core. No se ha evaluado ningún endpoint de catálogo.",
@@ -3500,15 +2645,9 @@ export const es: Catalog = {
     "El endpoint del catálogo rechazó la credencial guardada. Es una señal de permiso para ese endpoint, no prueba sobre la inferencia.",
   "settings.provider.verification.credentialPresent":
     "Hay una credencial guardada. La presencia es configuración; una respuesta del catálogo no valida el acceso de inferencia.",
-  "settings.provider.verification.test": "Prueba de conexión",
-  "settings.provider.verification.testDetail": "{detail}; modelo {model}",
-  "settings.provider.verification.testNotRun":
-    "No se ejecutó en esta carga de página. Una lista de modelos no es inferencia de código.",
   "settings.provider.verification.inference": "Inferencia de código",
   "settings.provider.verification.inferenceDetail":
     "Ninguna inferencia de pago está autorizada ni demostrada por una respuesta de /models.",
-  "settings.provider.listed": "en la lista",
-  "settings.provider.notListed": "no está en la lista",
   "settings.provider.catalog.aria": "Catálogo de modelos",
   "settings.provider.catalog.title": "Catálogo de modelos",
   "settings.provider.catalog.description":
@@ -3562,8 +2701,6 @@ export const es: Catalog = {
     "Ruta predeterminada para las llamadas a modelo de Core",
   "settings.provider.saving": "Guardando…",
   "settings.provider.save": "Guardar configuración",
-  "settings.provider.working": "Procesando…",
-  "settings.provider.test": "Probar conexión",
   "settings.provider.revoke": "Revocar credencial",
   "settings.provider.revokeConfirm":
     "¿Revocar la credencial guardada de {provider}? Core deshabilitará esta ruta de proveedor. Los vínculos de Campaña ya congelados conservan su ruta registrada; ninguna nueva llamada a modelo de Core podrá usar la credencial.",
@@ -3574,16 +2711,10 @@ export const es: Catalog = {
     "Configuración guardada. La credencial no se devolvió a esta página.",
   "settings.provider.saveFailed": "No se pudo guardar el proveedor.",
   "settings.provider.discoveryFailed": "No se pudo descubrir los modelos.",
-  "settings.provider.testFailed": "La prueba de conexión falló.",
   "settings.provider.revoked": "Credencial revocada y proveedor deshabilitado.",
   "settings.provider.revokeFailed": "No se pudo revocar la credencial.",
   "settings.provider.auditError":
     "No se pudo cargar la auditoría de configuración.",
-  "settings.provider.testTitle": "Prueba de conexión:",
-  "settings.provider.testModel": "modelo",
-  "settings.provider.models": "Modelos: {models}",
-  "settings.provider.testNote":
-    "Una lista de modelos no certifica acceso, precios ni inferencia de código.",
   "settings.provider.audit.title": "Auditoría de configuración ({count})",
   "settings.provider.audit.error":
     "{error} El historial de auditoría es desconocido, no vacío.",
@@ -3600,17 +2731,9 @@ export const es: Catalog = {
   "settings.runtime.hint":
     "Esta política es independiente de una ruta de proveedor o de la autorización de una Campaña",
   "settings.runtime.description":
-    "Las llamadas a modelo del Revisor semántico están deshabilitadas por defecto. Habilitarlas autoriza llamadas a modelo acotadas y propiedad de Core para cada revisión de candidato; pueden generar cargos del proveedor. El verificador siempre ejecuta las comprobaciones congeladas de forma independiente.",
-  "settings.runtime.enable":
-    "Habilitar llamadas a modelo del Revisor semántico (ruta de proveedor de pago)",
+    "Esta política describe el comportamiento de las llamadas al modelo revisor. Las llamadas al revisor pueden incurrir en cargos del proveedor; el verificador siempre ejecuta los checks congelados de forma independiente.",
   "settings.runtime.alwaysOn":
-    "Las llamadas al Reviewer semántico con modelo están siempre activas para cada candidato; no existe un interruptor para apagarlas. Si la ruta del reviewer no está disponible, los candidatos fallan cerrados y nunca se aceptan sin evidencia semántica.",
-  "settings.runtime.current": "Actual: {mechanism} · actualizado {date}",
-  "settings.runtime.notLoaded": "Política del entorno no cargada.",
-  "settings.runtime.save": "Guardar política del entorno",
-  "settings.runtime.saved": "Política de revisión del entorno guardada.",
-  "settings.runtime.saveFailed":
-    "No se pudo actualizar la política del entorno.",
+    "Las llamadas al modelo revisor están siempre habilitadas para cada candidato; no hay interruptor de apagado. Si la ruta del revisor no está disponible, los candidatos fallan cerrado y nunca se aceptan sin evidencia de revisión.",
   "settings.boundaries.title": "Límites de configuración",
   "settings.boundaries.openRuntime": "Abrir diagnóstico del entorno",
   "settings.boundaries.credentials": "Credenciales del proveedor",
@@ -3628,19 +2751,16 @@ export const es: Catalog = {
   "settings.boundaries.fingerprint": "Huella de la credencial",
   "settings.boundaries.fingerprintDetail":
     "Las filas de configuración incluyen una huella no secreta; el valor de la credencial nunca se muestra.",
-
   "execProfiles.title": "Perfiles de ejecución ({count})",
   "execProfiles.description":
-    "Configuración versionada del operador para los roles respaldados por modelos. Elige un perfil, revisa sus rutas y mantén los límites técnicos de operación en Avanzado. Un perfil no es una autorización ni una concesión de capacidades.",
+    "Configuración de operador versionada solo-política. Las rutas de modelo viven en Agentes → agents.routes; un perfil solo define operations, progress, autoStart y reviewPolicy.",
   "execProfiles.newProfile": "Nuevo perfil",
   "execProfiles.refresh": "Actualizar",
   "execProfiles.meta":
-    "Obtenido {date} · {routes} rutas base probadas · {providers} conexiones de proveedor",
+    "Obtenido {date} · {projects} contexto(s) de proyecto con política",
   "execProfiles.loading": "Cargando perfiles de ejecución…",
   "execProfiles.unavailableTitle": "Perfiles de ejecución no disponibles",
   "execProfiles.error.load": "No se pudieron cargar los perfiles de ejecución.",
-  "execProfiles.error.discovery":
-    "No se pudo descubrir los modelos del proveedor.",
   "execProfiles.error.resolution":
     "La resolución del perfil del Proyecto no está disponible.",
   "execProfiles.error.reload": "No se pudo recargar la revisión actual.",
@@ -3653,7 +2773,7 @@ export const es: Catalog = {
     "{error} Los perfiles mostrados pueden estar desactualizados.",
   "execProfiles.emptyTitle": "Sin perfiles de ejecución",
   "execProfiles.emptyDescription":
-    "Crea un perfil a partir de las rutas admitidas por Core. Un borrador con un proveedor no configurado se guarda como no ejecutable y no puede convertirse en predeterminado.",
+    "Crea un perfil solo-política con límites técnicos, supervisión de progreso, autoStart y reviewPolicy. Las rutas de modelo se configuran en Agentes.",
   "execProfiles.emptyAction": "Crear perfil de ejecución",
   "execProfiles.table.profile": "Perfil",
   "execProfiles.table.category": "Categoría",
@@ -3683,15 +2803,6 @@ export const es: Catalog = {
   "execProfiles.category.BALANCED": "Equilibrado",
   "execProfiles.category.QUALITY": "Máxima calidad",
   "execProfiles.category.CUSTOM": "Personalizado",
-  "execProfiles.role.lead": "Lead",
-  "execProfiles.role.leadResponsibility":
-    "Evaluación semántica y propuesta de plan",
-  "execProfiles.role.implementer": "Implementador",
-  "execProfiles.role.implementerResponsibility":
-    "Ruta de sesión de implementación de la Campaña",
-  "execProfiles.role.semanticReviewer": "Revisor semántico",
-  "execProfiles.role.semanticReviewerResponsibility":
-    "Llamada a modelo de revisión semántica, cuando está habilitada",
   "execProfiles.validation.nameRequired": "El nombre es obligatorio.",
   "execProfiles.validation.nameTooLong":
     "El nombre debe tener como máximo 80 caracteres.",
@@ -3699,23 +2810,10 @@ export const es: Catalog = {
     "La descripción debe tener como máximo 500 caracteres.",
   "execProfiles.validation.riskRequired":
     "Selecciona al menos una clase de riesgo cuando el inicio autónomo está habilitado.",
-  "execProfiles.validation.providerRequired":
-    "Selecciona un proveedor configurado para el rol {role}.",
-  "execProfiles.validation.modelRequired": "El ID de modelo es obligatorio.",
-  "execProfiles.validation.modelTooLong":
-    "El ID de modelo debe tener como máximo 128 caracteres.",
-  "execProfiles.validation.modelWhitespace":
-    "El ID de modelo no debe contener espacios en blanco.",
   "execProfiles.validation.operationRange":
     "{field} debe estar entre {min} y {max}.",
   "execProfiles.validation.progressRange":
     "{field} debe estar entre {min} y {max}.",
-  "execProfiles.warning.unknownProvider":
-    "El proveedor de {role} no es una conexión configurada de Core; este perfil sigue siendo un borrador no ejecutable.",
-  "execProfiles.warning.unconfiguredProvider":
-    "El proveedor de {role} {provider} no tiene credencial guardada; este perfil sigue siendo un borrador no ejecutable.",
-  "execProfiles.warning.disabledProvider":
-    "El proveedor de {role} {provider} está deshabilitado; este perfil sigue siendo un borrador no ejecutable.",
   "execProfiles.progress.autonomyEnabled":
     "Activar diagnóstico autónomo y reparación acotada",
   "execProfiles.progress.autonomyHint":
@@ -3726,15 +2824,13 @@ export const es: Catalog = {
   "execProfiles.progress.r1Cycles": "Ciclos de reparación R1",
   "execProfiles.validation.autonomyBudget":
     "La reparación autónoma requiere un presupuesto R0 positivo, como máximo 5 puntos/1 ciclo para R1 y presupuestos R2/R3 en cero.",
-  "execProfiles.warning.unadvertisedModel":
-    "El modelo {model} de {role} no lo anuncia {provider}; ejecuta el descubrimiento de modelos o selecciona un modelo anunciado.",
   "execProfiles.defaults.aria": "Predeterminados del perfil de ejecución",
   "execProfiles.defaults.title": "Predeterminados y perfil efectivo",
   "execProfiles.defaults.revision": "Revisión",
   "execProfiles.defaults.revisionId": "ID de revisión",
   "execProfiles.defaults.contentHash": "Hash de contenido",
   "execProfiles.defaults.warning":
-    "Este perfil es un borrador no ejecutable. Core lo rechazará como predeterminado o ruta de ejecución hasta que se resuelvan todas las advertencias.",
+    "Core informa advertencias para este perfil. Core lo rechazará como default o ruta de ejecución hasta resolver todas las advertencias.",
   "execProfiles.defaults.clearGlobal": "Borrar predeterminado global",
   "execProfiles.defaults.setGlobal": "Establecer predeterminado global",
   "execProfiles.defaults.project": "Proyecto predeterminado",
@@ -3754,49 +2850,14 @@ export const es: Catalog = {
   "execProfiles.editor.editTitle": "Editar {name}",
   "execProfiles.editor.newTitle": "Nuevo perfil de ejecución",
   "execProfiles.editor.description":
-    "Cada guardado crea una revisión inmutable. La revisión esperada evita sobrescribir una edición más reciente del operador.",
+    "Cada guardado crea una revisión inmutable de política. La revisión esperada evita sobreescribir una edición más nueva del operador.",
   "execProfiles.editor.editingRevision": "Editando la revisión {revision}",
   "execProfiles.editor.stale":
     "Core rechazó este guardado porque el perfil cambió desde que se cargó. No se escribió ninguna revisión.",
   "execProfiles.editor.reload": "Recargar revisión actual",
-  "execProfiles.editor.draftWarning":
-    "Este borrador no es ejecutable. Core rechaza vincular o usar un perfil hasta que se sustente cada ruta de rol.",
   "execProfiles.editor.name": "Nombre",
   "execProfiles.editor.category": "Categoría",
   "execProfiles.editor.profileDescription": "Descripción",
-  "execProfiles.matrix.aria": "Matriz de roles",
-  "execProfiles.matrix.title": "Matriz de roles",
-  "execProfiles.matrix.hint":
-    "Cada rol resuelve su propia conexión de proveedor, modelo y razonamiento. Estas rutas son la configuración normal; el Verificador determinista no es un rol del perfil.",
-  "execProfiles.matrix.refresh": "Actualizar catálogo de modelos",
-  "execProfiles.matrix.role": "Rol",
-  "execProfiles.matrix.provider": "Proveedor",
-  "execProfiles.matrix.model": "Modelo",
-  "execProfiles.matrix.reasoning": "Razonamiento",
-  "execProfiles.matrix.providerLabel": "Proveedor de {role}",
-  "execProfiles.matrix.notConfigured": "{provider} (no configurado)",
-  "execProfiles.matrix.discovering": "Descubriendo modelos…",
-  "execProfiles.matrix.catalogUnavailable":
-    "Catálogo de modelos no disponible: {error}",
-  "execProfiles.matrix.discovered": "Modelos descubiertos: {count}",
-  "execProfiles.matrix.discoveryUnavailable":
-    "Descubrimiento no disponible: {detail}",
-  "execProfiles.matrix.catalogNotLoaded": "Catálogo de modelos no cargado",
-  "execProfiles.matrix.providerUnconfigured":
-    "El proveedor no está configurado",
-  "execProfiles.matrix.searchModels": "Buscar modelos de {role}",
-  "execProfiles.matrix.filterPlaceholder": "Filtrar modelos descubiertos",
-  "execProfiles.matrix.modelLabel": "Modelo de {role}",
-  "execProfiles.matrix.noAdvertisedModel": "Sin modelo anunciado",
-  "execProfiles.matrix.unverified": "{model} (sin verificar)",
-  "execProfiles.matrix.manualLabel":
-    "ID de modelo manual de {role} (sin verificar)",
-  "execProfiles.matrix.manualHelp":
-    "Core mantiene el perfil como no ejecutable hasta que el proveedor anuncie este modelo exacto.",
-  "execProfiles.matrix.manualToggle":
-    "Avanzado: ID de modelo manual de {role} (sin verificar)",
-  "execProfiles.matrix.reasoningLabel": "Razonamiento de {role}",
-  "execProfiles.matrix.providerDefault": "Predeterminado del proveedor",
   "execProfiles.advanced.title": "Progreso y autonomía",
   "execProfiles.advanced.hint":
     "Los umbrales de progreso activan el diagnóstico autónomo; el cortacircuitos por falta de progreso es la única parada automática. Tokens, tiempo, reintentos y coste son telemetría.",
@@ -3822,7 +2883,6 @@ export const es: Catalog = {
   "execProfiles.progress.actionDiagnose": "Diagnosticar",
   "execProfiles.progress.actionEscalate": "Escalar",
   "execProfiles.progress.actionPause": "Pausar",
-  "execProfiles.autoStart.aria": "Política de inicio autónomo",
   "execProfiles.autoStart.title": "Política de inicio autónomo",
   "execProfiles.autoStart.hint":
     "Es una declaración de política, no autoridad. Core sigue requiriendo el plan congelado, la delegación y la aprobación de riesgo.",
@@ -3876,7 +2936,6 @@ export const es: Catalog = {
   "director.table.specs": "Tabla de especificaciones",
   "director.agents.role": "Rol",
   "director.agents.specialization": "Especialización",
-  "director.agents.countLabel": "Cantidad",
   "director.agents.access": "Acceso",
   "director.agents.tools": "Herramientas",
   "director.agents.readOnly": "Solo lectura",
@@ -4053,8 +3112,6 @@ export const es: Catalog = {
   "director.preparation.blockers": "{count} bloqueo(s)",
   "director.preparation.planningReady":
     "Core informa de que los materiales del plan y la revisión están listos.",
-  "director.preparation.planningNotReady":
-    "Core aún no informa de preparación del plan. Los hechos faltantes o bloqueados de arriba provienen de Core.",
   "director.preparation.phase.preparing":
     "Core está preparando los pasos deterministas de planificación. La preparación de abajo es la última proyección confirmada por Core.",
   "director.preparation.phase.waitingOwner":
@@ -4200,14 +3257,6 @@ export const es: Catalog = {
     "Evidencia externa de solo lectura. No puede conceder herramientas, ampliar alcance ni aceptar trabajo.",
   "knowledge.skill.scope": "Alcance de la habilidad",
   "knowledge.skill.status": "Estado",
-  "knowledge.skill.uses": "Usos exitosos / fallidos",
-  "knowledge.skill.expires": "Expiración temporal",
-  "knowledge.adopt.action": "Adoptar para esta operación",
-  "knowledge.adopt.active":
-    "Esta habilidad de solo lectura está adoptada para la próxima asignación del implementador.",
-  "knowledge.adopt.done":
-    "La habilidad temporal fue adoptada para esta operación.",
-  "knowledge.adopt.error": "No se pudo adoptar la habilidad temporal.",
   "knowledge.use.evidence": "Evidencia de uso",
   "knowledge.use.successAction": "Registrar uso exitoso",
   "knowledge.use.failureAction": "Registrar uso fallido",
@@ -4232,7 +3281,6 @@ export const es: Catalog = {
   "skills.empty.title": "No hay habilidades registradas",
   "skills.empty.description":
     "Investiga un gap desde una operación del Director para crear una habilidad temporal de Context7.",
-  "skills.source": "fuente",
   "skills.reviewDue": "Revisión semanal pendiente",
   "skills.uses": "Usos exitosos / fallidos",
   "skills.license.label": "Licencia",
@@ -4240,7 +3288,6 @@ export const es: Catalog = {
   "skills.license.action": "Registrar revisión",
   "skills.license.done": "La revisión de licencia fue registrada.",
   "skills.license.required": "Se requiere la licencia upstream.",
-  "skills.nextReview": "Próxima revisión semanal",
   "skills.notScheduled": "no programada",
   "skills.expires": "Expiración",
   "skills.review.action": "Revisión semanal",
@@ -4274,17 +3321,16 @@ export const es: Catalog = {
     "La próxima pasada escaneará {checked} de {total} proyectos; {skipped} quedarán diferidos.",
   "skills.refresh.lastPassProjects":
     "La última pasada completada escaneó {checked} de {total} proyectos; {skipped} diferidos.",
-  "skills.refresh.sourceOnly": "Solo fuente; se requiere revisión de contenido",
   "skills.refresh.reviewAfter": "revisar después de {date}",
   "skills.refresh.allFresh": "Los {count} paquetes comprobados están vigentes.",
   "skills.refresh.lastOutcome":
-    "Último resultado: {refreshed} actualizados, {blocked} bloqueados.",
+    "Último resultado: {queued} en cola, {blocked} bloqueados.",
   "skills.refresh.truncated":
     "Solo se muestran las primeras 256 tecnologías; la lista está acotada.",
   "skills.refresh.unavailable":
     "El estado de actualización no está disponible porque el planificador no se inició en este proceso.",
   "skills.refresh.done":
-    "Actualización completada: {refreshed} actualizados, {blocked} bloqueados.",
+    "Actualización completada: {queued} en cola, {blocked} bloqueados.",
   "cheapOps.title": "Interpretación de evidencia",
   "cheapOps.authority": "OBSERVATION_ONLY — nunca el Gate",
   "cheapOps.description":
@@ -4311,7 +3357,6 @@ export const es: Catalog = {
   "director.participants.workGraphNotPlannedTitle": "Planner pendiente.",
   "director.participants.workGraphNotPlanned":
     "No hay un WorkGraph validado del Planner, así que participantes, unidades y start de Campaign quedan bloqueados hasta que Core lo planifique y valide.",
-
   "director.participants.plannerPendingTitle": "Plan del Planner pendiente.",
   "director.participants.plannerPending":
     "Existe un WorkGraph validado pero Core aún no pudo compilar el participant plan. Abajo se muestra el problema causal; no se inventa unidad ni start de Campaign.",
@@ -4461,7 +3506,6 @@ export const es: Catalog = {
   "request.state.ASSESSED": "Evaluada",
   "request.assessed.callout":
     "La evaluación está registrada. Esta solicitud informativa o de auditoría no requiere un plan de ejecución y no puede modificar el repositorio.",
-  "status.assessed": "Evaluada",
   "home.thread.state.ASSESSED":
     "La evaluación está completa; no se requiere un plan de ejecución.",
   "charter.decisions.choose": "Selecciona una opción del owner",
@@ -4527,12 +3571,10 @@ export const es: Catalog = {
   "delivery.blockers": "Bloqueos",
   "delivery.noBlockers": "No hay bloqueos registrados.",
   "delivery.state": "Estado de entrega",
-  "delivery.authorization": "Autorización",
   "delivery.mergeCommit": "Commit de merge",
   "delivery.mergedAt": "Mergeado el",
   "delivery.openPullRequest": "Abrir pull request",
   "delivery.deliver": "Entregar candidato",
-  "delivery.delivering": "Entregando…",
   "delivery.manualConfirm": "Soy el owner y apruebo este merge exacto",
   "delivery.manualConfirmHint":
     "La entrega manual vuelve a leer candidato, Gate, política, checks y protección antes de escribir.",
@@ -4542,15 +3584,12 @@ export const es: Catalog = {
   "delivery.noIssueReceipts": "No hay recibos de issues para este intento.",
   "delivery.incident": "Incidente de entrega",
   "delivery.noIncident": "No hay incidentes de entrega abiertos.",
-  "delivery.incidentOpen":
-    "El auto-merge está congelado hasta que el owner resuelva este incidente.",
   "delivery.manualRevertRequired":
     "Factory no revierte automáticamente. Abre un PR de reversión revisado, mergealo por la ruta protegida normal y regístralo aquí.",
   "delivery.revertPr": "Número del pull request de reversión",
   "delivery.revertSha": "SHA del commit de merge de reversión",
   "delivery.revertRationale": "Motivo de la reversión",
   "delivery.recordRevert": "Registrar reversión manual",
-  "delivery.recordingRevert": "Registrando…",
   "delivery.revertRecorded": "Evidencia de reversión manual registrada.",
   "delivery.reverts": "Reversiones manuales",
   "delivery.noReverts": "No se ha registrado ninguna reversión manual.",
@@ -4580,7 +3619,6 @@ export const es: Catalog = {
   "deliveryPolicy.r1":
     "Permitir auto-merge R1 con una concesión coincidente del Owner Charter",
   "deliveryPolicy.mergeMethod": "Método de merge",
-  "deliveryPolicy.squash": "Squash (obligatorio)",
   "deliveryPolicy.checks": "Checks requeridos",
   "deliveryPolicy.checksHint":
     "Nombres de check separados por comas que exige la protección de rama.",
@@ -4602,7 +3640,6 @@ export const es: Catalog = {
   "deliveryPolicy.manualBasesHint":
     "Ramas protegidas separadas por comas permitidas para entrega manual. La rama protegida por defecto siempre está disponible.",
   "delivery.baseBranch": "Rama base",
-  "delivery.salvage": "Origen final de salvamento",
   "delivery.salvageR0":
     "El salvamento por estancamiento R0 es elegible para el Gate y la política R0 ordinarios.",
   "delivery.salvageReviewRequired":
@@ -4686,7 +3723,6 @@ export const es: Catalog = {
   "agentRoles.editor.stale":
     "Otro operador cambió esta revisión. Recarga la revisión actual exacta antes de guardar.",
   "agentRoles.editor.reload": "Recargar revisión actual",
-  "agentRoles.editor.definition.aria": "Definición de rol propiedad del código",
   "agentRoles.definition.aria": "Definición de rol propiedad del código",
   "agentRoles.definition.title": "Definición propiedad del código",
   "agentRoles.definition.readOnly": "Solo lectura",
@@ -4771,13 +3807,11 @@ export const es: Catalog = {
   "agentRoles.validation.fallbackCapabilityUnknown":
     "No existe capacidad declarada para el fallback {provider}/{model}.",
   "agentRoles.validation.supervisorTriggerRequired":
-    "Un supervisor habilitado requiere al menos un disparador.",
-  "agentRoles.validation.supervisorInterventionsRequired":
-    "Un supervisor habilitado requiere un límite positivo de intervenciones.",
+    "La supervisión de operación requiere al menos un disparador.",
   "agentRoles.validation.supervisorCooldownRequired":
     "Una pausa acotada requiere un cooldown positivo.",
   "agentRoles.validation.supervisorRouteBlocked":
-    "La ruta del rol supervisor no es ejecutable. Configúrala y pruébala antes de habilitar la supervisión.",
+    "La ruta del Operation Manager no es ejecutable. Configúrala y pruébala antes de guardar la política de supervisión.",
   "agentRoles.audit.title": "{title} ({count})",
   "agentRoles.audit.roleTitle": "Auditoría del rol — {role}",
   "agentRoles.audit.runtimeTitle": "Auditoría de la política de runtime",
@@ -4880,16 +3914,13 @@ export const es: Catalog = {
     "Política de runtime restablecida a la revisión default.",
   "agentRoles.supervisor.title": "Política del supervisor",
   "agentRoles.supervisor.description":
-    "El supervisor de operación de solo lectura observa y propone. Core decide; esta política solo selecciona disparadores, límites y modo de intervención.",
+    "El Operation Manager de solo lectura observa y propone. Core decide; esta política selecciona disparadores, límites y modo de intervención y está siempre activa.",
   "agentRoles.supervisor.defaultNote":
     "Revisión default {revision}, actualizada {date}.",
-  "agentRoles.supervisor.routeAria": "Ruta del rol supervisor",
-  "agentRoles.supervisor.route": "Ruta del supervisor",
+  "agentRoles.supervisor.routeAria": "Ruta del rol Operation Manager",
+  "agentRoles.supervisor.route": "Ruta del Operation Manager",
   "agentRoles.supervisor.routeDetail":
     "{provider}/{model} · thinking {thinking}",
-  "agentRoles.supervisor.enabled": "Habilitar el supervisor de operación",
-  "agentRoles.supervisor.enabledHelp":
-    "Deshabilitado significa que no hay llamadas al supervisor. Habilitarlo requiere una ruta de supervisor ejecutable y al menos un disparador.",
   "agentRoles.supervisor.triggers": "Disparadores",
   "agentRoles.supervisor.triggersHelp":
     "Disparadores por evento. Los umbrales están acotados 1–{max}.",
@@ -4922,7 +3953,7 @@ export const es: Catalog = {
   "agentRoles.supervisor.intervention": "Límites de intervención",
   "agentRoles.supervisor.maxInterventions": "Máx. intervenciones por campaña",
   "agentRoles.supervisor.maxInterventionsHelp":
-    "0 deshabilita las intervenciones pero no los hallazgos; un supervisor habilitado requiere un límite positivo (máx. {max}).",
+    "La supervisión está siempre activa y requiere un límite positivo (máx {max}).",
   "agentRoles.supervisor.interventionMode": "Modo de intervención",
   "agentRoles.supervisor.interventionModeHelp":
     "PROPOSAL_ONLY deja toda decisión al Owner. La pausa acotada permite que Core aplique solo una pausa acotada; toda otra decisión sigue requiriendo al Owner.",
@@ -4933,13 +3964,11 @@ export const es: Catalog = {
     "0–{max} segundos entre llamadas al supervisor. Una pausa acotada requiere un cooldown positivo.",
   "agentRoles.supervisor.escalate": "Escalar al Owner",
   "agentRoles.supervisor.authorityNote":
-    "El supervisor es de solo lectura. No puede cambiar autoridad, presupuestos, rutas, leases, aceptación de candidatos ni entrega. ESCALATE y ABORT siempre requieren al Owner.",
-  "agentRoles.supervisor.confirmEnable":
-    "Habilitar el supervisor autoriza llamadas de diagnóstico acotadas bajo esta política. Confirma la habilitación.",
-  "agentRoles.supervisor.confirmEnableAction": "Habilitar supervisor y guardar",
+    "El Operation Manager es de solo lectura. No puede cambiar autoridad, presupuestos, rutas, leases, aceptación de candidatos ni entrega. ESCALATE y ABORT siempre requieren al Owner.",
   "agentRoles.supervisor.confirmReset":
-    "¿Restablecer la política del supervisor a la revisión default {revision}? La revisión explícita permanece en auditoría pero deja de ser efectiva.",
-  "agentRoles.supervisor.defaultValues": "Valores de la política default",
+    "¿Restablecer la política de supervisión de operación a la revisión por defecto {revision}? La revisión explícita permanece en auditoría pero deja de ser efectiva.",
+  "agentRoles.supervisor.defaultValues":
+    "Valores por defecto de la política de supervisión",
   "agentRoles.supervisor.defaultTriggers":
     "Etapa {stageTransition} · intentos fallidos {failedAttempts} · reparaciones {repair} · sin progreso {noProgress}% · revisor bloqueado {reviewerBlocked}",
   "agentRoles.supervisor.defaultTriggersExtended":
@@ -4947,9 +3976,9 @@ export const es: Catalog = {
   "agentRoles.supervisor.defaultTriggersExtra":
     "Cambio de riesgo {riskChange} · ambigüedad de spec {specAmbiguity} · mensaje del Owner {ownerMessage} · aviso de presupuesto {budgetWarning}% · fallo del proveedor {providerFailure} · diagnosticar tras {diagnoseAfter} checkpoints estancados",
   "agentRoles.supervisor.saved":
-    "Revisión de política del supervisor {revision} guardada.",
+    "Política de supervisión de operación revisión {revision} guardada.",
   "agentRoles.supervisor.resetDone":
-    "Política del supervisor restablecida a la revisión default.",
+    "Política de supervisión de operación restablecida a la revisión por defecto.",
   "agentRoles.blockers.title": "Bloqueos de Core",
   "agentRoles.refreshing": "Actualizando la configuración de agentes…",
   "agentRoles.editor.unsaved":
@@ -4957,7 +3986,7 @@ export const es: Catalog = {
   "agentRoles.editor.confirmRefresh":
     "Actualizar reemplaza los cambios sin guardar del editor del rol seleccionado. ¿Continuar?",
   "agentRoles.editor.confirmRefreshAction": "Actualizar y descartar cambios",
-  "agentRoles.supervisor.editRoute": "Editar la ruta del supervisor",
+  "agentRoles.supervisor.editRoute": "Editar ruta del Operation Manager",
   "agentRoles.probe.savedRouteNote":
     "Se prueba la ruta guardada {provider}/{model}; los cambios sin guardar no se prueban.",
   "agentRoles.probe.configureRoute":
@@ -4972,7 +4001,6 @@ export const es: Catalog = {
   "agentRoles.probe.configureRouteShort": "Configura la ruta antes de probar.",
   "agentRoles.probe.noCapabilityShort":
     "No hay capacidad declarada que probar.",
-
   "agentRuntime.common.cancel": "Cancelar",
   "agentRuntime.value.none": "ninguno",
   "agentRuntime.value.notRecorded": "no registrado",
@@ -5011,7 +4039,6 @@ export const es: Catalog = {
   "agentRuntime.error.retry": "Reintentar",
   "agentRuntime.error.unknown": "Fallo inesperado de la API de Core.",
   "agentRuntime.error.typed": "{status} {code}: {message}",
-
   "agentRuntime.prepare.title": "Preparación",
   "agentRuntime.prepare.openHandoffCount": "{count} handoff(s) abiertos",
   "agentRuntime.prepare.campaignStatus": "Estado de la Campaña",
@@ -5038,7 +4065,7 @@ export const es: Catalog = {
   "agentRuntime.prepare.staleTarget":
     "La Campaña cambió mientras esta confirmación estaba abierta. No se preparó nada; revisa la nueva Campaña e inténtalo de nuevo.",
   "agentRuntime.prepare.confirmBody":
-    "Core enruta Lead → Triage, después Lead → Planner y después Lead → Spec Manager (una ruta con especificación formal añade el Spec Manager; si el Supervisor está habilitado, también se activa y puede ejecutar su diagnóstico acotado de transición de etapa). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
+    "Core enruta Lead → Triage, después Lead → Planner y después Lead → Spec Manager (una ruta con especificación formal añade el Spec Manager; la supervisión de operación está siempre activa y puede ejecutar su diagnóstico acotado de transición de etapa). Cada paso con modelo usa la ruta congelada de su rol y la autorización existente de esta Campaña; puede haber inferencia facturada.",
   "agentRuntime.prepare.confirmCost":
     "No se muestra un tope fijo de tokens o coste: Core aplica los límites derivados del proveedor y la autorización existente, y registra el uso por rol como telemetría.",
   "agentRuntime.prepare.confirmGates":
@@ -5054,7 +4081,6 @@ export const es: Catalog = {
     "La preparación ya alcanzó la etapa {stage}. Inspecciona el ledger de handoffs en vez de volver a despachar llamadas al modelo.",
   "agentRuntime.prepare.disabled.handoffs":
     "Ya existen handoffs para esta Campaña. Inspecciona el ledger en vez de preparar de nuevo.",
-
   "agentRuntime.facts.title": "Hechos congelados",
   "agentRuntime.facts.readOnly":
     "Hechos congelados por Core; Office no puede editarlos.",
@@ -5078,7 +4104,6 @@ export const es: Catalog = {
   "agentRuntime.facts.toolPackRevisions": "Revisiones de tool packs",
   "agentRuntime.facts.routeRevisions": "Revisiones de rutas",
   "agentRuntime.facts.definitionRevisions": "Revisiones de definición",
-
   "agentRuntime.planPaths.title": "Rutas planificadas de las unidades",
   "agentRuntime.planPaths.description":
     "Rutas de solo lectura del work graph congelado del Planner. El boundary del repositorio del Proyecto es sólo el límite exterior; estas rutas de unidad son el alcance exacto planificado y no pueden editarse aquí.",
@@ -5097,7 +4122,6 @@ export const es: Catalog = {
   "agentRuntime.planPaths.readOnly": "Solo lectura",
   "agentRuntime.planPaths.noPaths": "No hay rutas registradas para esta unidad",
   "agentRuntime.planPaths.graphDigest": "Digest del plan {digest}",
-
   "agentRuntime.sessions.title": "Sesiones por rol",
   "agentRuntime.sessions.hint":
     "{count} sesión(es) registradas por Core. La autoridad y los tool packs de rol son propiedad del código.",
@@ -5128,7 +4152,6 @@ export const es: Catalog = {
     "No se devolvió la definición del rol; se muestran los valores congelados de la sesión sin inferencia.",
   "agentRuntime.sessions.definitionError":
     "No se pudieron actualizar las definiciones de rol: {error}. Los valores de sesión siguen visibles.",
-
   "agentRuntime.leases.title": "Leases de escritura",
   "agentRuntime.leases.hint":
     "La identidad del lease, su generación, rutas y caducidad son hechos de fencing propiedad de Core.",
@@ -5143,7 +4166,6 @@ export const es: Catalog = {
   "agentRuntime.leases.generation": "Generación",
   "agentRuntime.leases.state": "Estado",
   "agentRuntime.leases.expires": "Caduca",
-
   "agentRuntime.policy.title": "Límites de scheduler y handoffs",
   "agentRuntime.policy.hint":
     "Valores efectivos de la revisión con su fuente exacta. Son límites de recursos, liveness y backpressure, no topes de productividad.",
@@ -5171,7 +4193,6 @@ export const es: Catalog = {
   "agentRuntime.policy.sourceManifest": "Manifiesto de fuentes por campo",
   "agentRuntime.policy.notCap":
     "Ningún valor de este panel es una cuota de productividad. El breaker determinista de no-progreso sigue siendo la única parada automática.",
-
   "agentRuntime.handoffs.title": "Ledger de handoffs",
   "agentRuntime.handoffs.hint":
     "{count} envelope(s) validados de factory.handoff.v1. Solo Core los transiciona.",
@@ -5193,7 +4214,6 @@ export const es: Catalog = {
   "agentRuntime.handoffs.terminal": "Terminal",
   "agentRuntime.handoffs.open": "Abierto",
   "agentRuntime.handoffs.revisions": "spec {spec} · grafo {graph}",
-  "agentRuntime.handoffs.reviewerRole": "revisor {role}",
   "agentRuntime.handoffs.leaseGeneration": "generación {generation}",
   "agentRuntime.handoffs.created": "creado {date}",
   "agentRuntime.handoffs.updated": "actualizado {date}",
@@ -5237,10 +4257,9 @@ export const es: Catalog = {
   "agentRuntime.handoffs.cancelReasonHelp":
     "Requerido por esta superficie y registrado por Core. No termina una sesión de proveedor.",
   "agentRuntime.handoffs.confirmCancel": "Confirmar cancelación",
-
   "agentRuntime.supervision.title": "Supervisión de la operación",
   "agentRuntime.supervision.hint":
-    "El Supervisor es de solo lectura: diagnostica y propone; Core decide y aplica.",
+    "El Operation Manager es de solo lectura: diagnostica y propone; Core decide y aplica.",
   "agentRuntime.supervision.emptyTitle": "Sin registros de supervisión",
   "agentRuntime.supervision.emptyDescription":
     "No hay ningún hallazgo, propuesta o decisión registrados para esta Campaña.",
@@ -5296,7 +4315,6 @@ export const es: Catalog = {
   "agentRuntime.supervision.confirmAction": "Confirmar decisión del Owner",
   "agentRuntime.supervision.success":
     "Core registró la decisión del Owner. La proyección de supervisión se actualizó.",
-
   "agentRuntime.usage.title": "Uso por rol",
   "agentRuntime.usage.hint":
     "Los tokens, el coste y la latencia son telemetría, nunca un tope de productividad ni autoridad.",
@@ -5793,13 +4811,10 @@ export const es: Catalog = {
     "Se requiere un motivo de resolución de hasta 2000 caracteres.",
   "campaignProgress.form.submit": "Resolver retención",
   "campaignProgress.form.resolving": "Resolviendo…",
-  "campaignProgress.notice.resolved":
-    "Retención de progreso resuelta: {resolution}.",
   "campaignProgress.tracked.title":
     "Unidades de trabajo con progreso supervisado",
   "campaignProgress.tracked.item":
     "{id}: {stagnant} estancada(s), {replans} replanificación(es) fallida(s), {advances} avance(s) verificado(s)",
-
   "nav.accessStatus": "Estado de acceso",
   "shell.localAccess": "Acceso local",
   "settings.provider.authorization": "Autorización del proveedor",
@@ -5912,4 +4927,169 @@ export const es: Catalog = {
     "No se pudo registrar la decisión de la excepción de autonomía.",
   "autonomy.inbox.loadError":
     "No se pudieron cargar las excepciones de autonomía.",
+  "execProfiles.progress.diagnoseAfter":
+    "Diagnosticar tras puntos de control estancados",
+  "execProfiles.progress.escalateAfter":
+    "Escalar tras replanteamientos fallidos",
+  "execProfiles.progress.observationTimeout":
+    "Tiempo máximo de observación (s)",
+  "agentRoles.reviewer.title": "Especializaciones del revisor",
+  "agentRoles.reviewer.description":
+    "Un único rol revisor usa una ruta base. Cada especialización hereda la ruta base salvo que un override explícito seleccione su propio proveedor, modelo y razonamiento.",
+  "agentRoles.reviewer.baseRoute": "Ruta base del revisor",
+  "agentRoles.reviewer.baseSummary":
+    "{provider}/{model} · razonamiento {thinking}",
+  "agentRoles.reviewer.notExposed":
+    "Core no expuso overrides de especialización del revisor. No se asume ningún override; cada especialización hereda la ruta base del revisor.",
+  "agentRoles.reviewer.provider": "Proveedor",
+  "agentRoles.reviewer.model": "Modelo",
+  "agentRoles.reviewer.thinking": "Razonamiento",
+  "agentRoles.reviewer.override": "Override explícito",
+  "agentRoles.reviewer.inherited": "Hereda la ruta base",
+  "agentRoles.reviewer.overrideSummary":
+    "Override {provider}/{model} · razonamiento {thinking}",
+  "agentRoles.reviewer.inheritedSummary":
+    "Hereda {provider}/{model} · razonamiento {thinking}",
+  "agentRoles.reviewer.saveOverride": "Guardar override",
+  "agentRoles.reviewer.saving": "Guardando override…",
+  "agentRoles.reviewer.clearOverride": "Quitar override",
+  "agentRoles.reviewer.clearing": "Quitando override…",
+  "agentRoles.reviewer.saved": "Override guardado en la revisión {revision}.",
+  "agentRoles.reviewer.cleared": "Override eliminado; hereda la ruta base.",
+  "agentRoles.reviewer.routeRequired":
+    "Selecciona un proveedor y un modelo configurados antes de guardar el override.",
+  "agentRoles.reviewer.specialization.functional": "Funcional",
+  "agentRoles.reviewer.specialization.architecture": "Arquitectura",
+  "agentRoles.reviewer.specialization.code_quality": "Calidad de código",
+  "agentRoles.reviewer.specialization.security": "Seguridad",
+  "agentRoles.reviewer.specialization.testing": "Pruebas",
+  "agentRoles.reviewer.specialization.operability": "Operabilidad",
+  "agentRoles.supervisor.alwaysActive":
+    "La supervisión de operación está siempre activa. Esta política selecciona disparadores, límites y modo de intervención; no puede desactivar la supervisión.",
+  "execProfiles.routeSourceNote":
+    "Las rutas de modelo viven en Agentes → agents.routes. Los perfiles de ejecución contienen solo política: operations, progress, autoStart y reviewPolicy.",
+  "execProfiles.table.reviewPolicy": "Política de revisión",
+  "execProfiles.state.notReported": "estado no informado",
+  "execProfiles.reviewPolicy.title": "Política de revisión",
+  "execProfiles.reviewPolicy.hint":
+    "La política del Owner solo puede endurecer el piso determinista de revisión de Core; no puede bajar el modo requerido ni eliminar especializaciones obligatorias.",
+  "execProfiles.reviewPolicy.missing":
+    "Core no informó reviewPolicy para esta revisión. El editor inicializa el valor por defecto del contrato; guardar escribe un reviewPolicy explícito.",
+  "execProfiles.reviewPolicy.minimumMode": "Modo mínimo del revisor",
+  "execProfiles.reviewPolicy.modeHelp":
+    "Los cambios ELEVATED, CRITICAL, FORMAL_SPEC, de seguridad, schema y contrato público siempre requieren INDEPENDENT.",
+  "execProfiles.reviewPolicy.specializations":
+    "Especializaciones requeridas del revisor",
+  "execProfiles.reviewPolicy.none": "sin especialización obligatoria",
+  "execProfiles.reviewPolicy.unavailable": "política de revisión no informada",
+  "execProfiles.reviewPolicy.summary":
+    "{mode} · {count} especialización(es): {specializations}",
+  "execProfiles.reviewPolicy.mode.COMBINED": "Combinada",
+  "execProfiles.reviewPolicy.mode.INDEPENDENT": "Independiente",
+  "execProfiles.reviewPolicy.specialization.functional": "Funcional",
+  "execProfiles.reviewPolicy.specialization.architecture": "Arquitectura",
+  "execProfiles.reviewPolicy.specialization.code_quality": "Calidad de código",
+  "execProfiles.reviewPolicy.specialization.security": "Seguridad",
+  "execProfiles.reviewPolicy.specialization.testing": "Pruebas",
+  "execProfiles.reviewPolicy.specialization.operability": "Operabilidad",
+  "execProfiles.editor.routesMoved":
+    "Las rutas de modelo se configuran por rol en Agentes → agents.routes, no en un perfil de ejecución.",
+  "execProfiles.operations.title": "Límites técnicos de operación",
+  "home.profile.reviewPolicy": "Política de revisión",
+  "home.profile.autoStart": "Inicio autónomo",
+  "home.profile.autoStartValue": "{enabled} · clases de riesgo {risks}",
+  "home.profile.noSpecializations": "sin especialización obligatoria",
+  "home.profile.notReported": "no informado por Core",
+  "home.profile.none": "ninguna",
+  "runtime.filters.roleTriage": "Triaje",
+  "runtime.filters.rolePlanner": "Planificador",
+  "runtime.filters.roleSpecManager": "Gestor de especificación",
+  "runtime.filters.roleExplorer": "Explorador",
+  "runtime.filters.roleLibrarian": "Bibliotecario",
+  "runtime.filters.roleImplementer": "Implementador",
+  "runtime.filters.roleRepairer": "Reparador",
+  "runtime.filters.roleReviewer": "Revisor",
+  "runtime.filters.roleOperationManager": "Gestor de operación",
+  "agentRuntime.sessions.promptBundle": "Bundle de prompt {revision} · {hash}",
+  "agentRuntime.sessions.outputSchema": "Schema de salida {schema} · {hash}",
+  "agentRuntime.sessions.skills": "Skills: {skills}",
+  "agentRuntime.sessions.reviewer": "Revisor: {reviewer}",
+  "agentRuntime.handoffs.reviewerMode": "Especialización del revisor",
+  "agentRuntime.usage.definitionRevision": "revisión de definición {revision}",
+  "skills.advisoryBoundary":
+    "Los skills son contexto no confiable y advisory. Nunca otorgan tools, rutas, scope, presupuesto ni comandos; la autoridad de Core y los checks congelados del ActionSpec siguen siendo la autoridad.",
+  "skills.gaps.title": "Brechas de conocimiento y skills",
+  "skills.gaps.description":
+    "KnowledgeGap significa que falta conocimiento externo no disponible. SkillGap significa que no existe una SkillRevision ACTIVE, compatible, fresca, licenciada, no revocada y en scope.",
+  "skills.gaps.unavailable":
+    "Core no devolvió una proyección de brechas para esta vista.",
+  "skills.gaps.knowledge": "KnowledgeGap",
+  "skills.gaps.skills": "SkillGap",
+  "skills.gaps.none": "No se informa ninguna brecha.",
+  "skills.gaps.query": "Consulta",
+  "skills.gaps.library": "Librería",
+  "skills.gaps.evidence": "Evidencia",
+  "skills.scope": "Scope",
+  "skills.status": "Estado",
+  "skills.contentHash": "Hash de contenido",
+  "skills.freshness": "Frescura",
+  "skills.reviewAfter": "Revisar después de {date}",
+  "skills.createdAt": "Creado",
+  "skills.supersedes": "Reemplaza a",
+  "skills.initialRevision": "revisión inicial",
+  "skills.compatibility": "Compatibilidad",
+  "skills.none": "ninguna",
+  "skills.sources": "Fuentes y procedencia",
+  "skills.sources.none": "No hay referencias de fuente registradas.",
+  "skills.promote.blocked.status":
+    "Solo las revisiones ACTIVE pueden promoverse.",
+  "skills.promote.blocked.uses":
+    "La promoción requiere dos usos exitosos verificados.",
+  "skills.promote.blocked.license":
+    "La promoción requiere una licencia revisada.",
+  "skills.promote.blocked.review":
+    "La promoción está bloqueada por una revisión semanal vencida.",
+  "skills.promote.blocked.expired":
+    "Una revisión caducada no puede promoverse.",
+  "knowledge.gaps.title": "Brechas de conocimiento y skills",
+  "knowledge.gaps.unavailable":
+    "Core no devolvió detalles de brechas para esta solicitud.",
+  "knowledge.gaps.last": "Último KnowledgeGap: {library} ({code}).",
+  "knowledge.skill.revision": "Revisión del skill",
+  "knowledge.skill.reviewAfter": "Revisar después de",
+  "knowledge.skill.provenance": "Procedencia",
+  "knowledge.skill.license": "Licencia",
+  "knowledge.skill.contentHash": "Hash de contenido",
+  "knowledge.skill.missing":
+    "No hay ninguna revisión de skill asociada a este knowledge pack.",
+  "skills.immutableNote":
+    "Las revisiones de skill son inmutables y append-only. Un refresco crea una nueva revisión con supersedesRevisionId; las revisiones antiguas y los pins de sesiones activas no se tocan.",
+  "agentRuntime.handoffs.reviewerModeMissing":
+    "Especialización del revisor no registrada por Core.",
+  "common.loading": "Cargando…",
+  "settings.description.runtime":
+    "Revisa las políticas efectivas de runtime, revisión y supervisión. Las rutas de modelo se configuran en Agentes; esta pestaña solo explica la política actual de Core.",
+  "execProfiles.metaAria":
+    "Perfiles de ejecución cargados en {date} para {projects} contexto(s) de proyecto",
+  "execProfiles.table.aria": "Perfiles de ejecución",
+  "execProfiles.new.defaultName": "Equilibrado",
+  "execProfiles.new.defaultDescription": "Perfil de ejecución solo-política",
+  "execProfiles.badge.executable": "EJECUTABLE",
+  "execProfiles.badge.draft": "BORRADOR",
+  "skills.license.reviewed": "REVISADA",
+  "skills.license.unreviewed": "SIN REVISAR",
+  "projectFiles.markdown.linkUnavailable":
+    "Solo se representan enlaces http(s) absolutos; las URL relativas y de script no se siguen.",
+  "director.plan.graphInvalid":
+    "Core devolvió un WorkGraph que no coincide con el esquema esperado. No se inventa ninguna unidad de trabajo.",
+  "director.planning.artifactInvalid":
+    "No se pudo analizar un artefacto de planificación o no coincide con su esquema esperado.",
+  "deliveryPolicy.validation.timeout":
+    "El timeout posterior al merge debe ser un número entero entre 1 y 1800 segundos.",
+  "deliveryPolicy.validation.postMergeRequired":
+    "El identificador del check posterior al merge es obligatorio y no puede estar vacío.",
+  "deliveryPolicy.validation.expiresAt":
+    "La caducidad debe ser una marca ISO-8601 con zona horaria, por ejemplo 2026-12-31T23:59:59Z.",
+  "deliveryPolicy.mergeMethodFixed":
+    "Squash (derivado del contrato de política actual)",
 };

@@ -38,7 +38,6 @@ class PromptClassificationTests(unittest.TestCase):
             "bounded Software Factory Planner": "planner",
             "bounded Software Factory Spec Manager": "spec",
             "Review exactly one frozen Candidate EnvironmentPlan": "environment",
-            "independent semantic code reviewer": "semantic_review",
             "bounded Software Factory Semantic Assessor": "assessment",
             "bounded Software Factory Stack Selector": "lead_stack_selection",
         }
@@ -555,14 +554,6 @@ class PhaseTraversalTests(unittest.TestCase):
                 fixture.spec_draft,
                 {"requirements", "summary"},
             ),
-            (
-                "semantic_review",
-                "independent semantic code reviewer",
-                "candidateCommitSha: " + "d" * 40 + " candidateTreeSha: " + "e" * 40
-                + " actionSpecSha256: " + "f" * 64,
-                fixture.semantic_review,
-                {"verdict", "candidateCommitSha"},
-            ),
         ]
         for phase, system, user, call, required in phases:
             with self.subTest(phase=phase):
@@ -854,11 +845,6 @@ class ProductPhaseContractTests(unittest.TestCase):
             ("spec", "You are the bounded Software Factory Spec Manager.", "{}"),
             ("environment", self.GENERIC_SYSTEM, self.environment_user_prompt()),
             (
-                "semantic_review",
-                "You are an independent semantic code reviewer.",
-                "candidateCommitSha: " + "d" * 40,
-            ),
-            (
                 "assessment",
                 "bounded Software Factory Semantic Assessor",
                 "Objective: add x. Project: p-1. Action: a-1. Request: r-1.",
@@ -885,13 +871,6 @@ class ProductPhaseContractTests(unittest.TestCase):
             port = server.server_address[1]
             cases = [
                 ("environment", self.GENERIC_SYSTEM, self.environment_user_prompt()),
-                (
-                    "semantic_review",
-                    "independent semantic code reviewer",
-                    "candidateCommitSha: " + "d" * 40
-                    + " candidateTreeSha: " + "e" * 40
-                    + " actionSpecSha256: " + "f" * 64,
-                ),
             ]
             for phase, system, user in cases:
                 body = json.dumps(

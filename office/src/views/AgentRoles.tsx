@@ -24,6 +24,9 @@ import type {
   AgentRuntimePolicyView,
   AgentSupervisorPolicy,
   AgentSupervisorPolicyView,
+  ReviewerRouteOverride,
+  ReviewerRouteOverrideInput,
+  ReviewerSpecialization,
 } from "../coreApi";
 import { CoreApiError, coreApi } from "../coreApi";
 import { formatTimestamp } from "../format";
@@ -120,7 +123,7 @@ function probeError(
 }
 
 export function AgentRoles() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const [roles, setRoles] = useState<AgentRoleConfigView[]>([]);
   const [capabilities, setCapabilities] = useState<AgentModelCapabilities[]>(
@@ -368,7 +371,7 @@ export function AgentRoles() {
         current.map((role) => (role.role === updated.role ? updated : role)),
       ),
     );
-    if (updated.role === "supervisor") {
+    if (updated.role === "operation_manager") {
       setPolicies((current) =>
         current
           ? {
@@ -380,6 +383,50 @@ export function AgentRoles() {
     }
   }, []);
 
+  const applyReviewerOverride = useCallback(
+    (override: ReviewerRouteOverride) => {
+      setRoles((current) =>
+        sortRoles(
+          current.map((role) =>
+            role.role === "reviewer"
+              ? {
+                  ...role,
+                  reviewerSpecializationOverrides: [
+                    ...(role.reviewerSpecializationOverrides ?? []).filter(
+                      (entry) =>
+                        entry.specialization !== override.specialization,
+                    ),
+                    override,
+                  ],
+                }
+              : role,
+          ),
+        ),
+      );
+    },
+    [],
+  );
+
+  const clearReviewerOverrideState = useCallback(
+    (specialization: ReviewerSpecialization) => {
+      setRoles((current) =>
+        sortRoles(
+          current.map((role) =>
+            role.role === "reviewer"
+              ? {
+                  ...role,
+                  reviewerSpecializationOverrides: (
+                    role.reviewerSpecializationOverrides ?? []
+                  ).filter((entry) => entry.specialization !== specialization),
+                }
+              : role,
+          ),
+        ),
+      );
+    },
+    [],
+  );
+
   const refreshRoles = useCallback(async () => {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
@@ -388,13 +435,18 @@ export function AgentRoles() {
       const response = await coreApi.listAgentRoles();
       const sorted = sortRoles(response.roles);
       setRoles(sorted);
-      const supervisor = sorted.find((role) => role.role === "supervisor");
-      if (supervisor) {
+      const operationManager = sorted.find(
+        (role) => role.role === "operation_manager",
+      );
+      if (operationManager) {
         setPolicies((current) =>
           current
             ? {
                 ...current,
-                supervisor: { ...current.supervisor, route: supervisor },
+                supervisor: {
+                  ...current.supervisor,
+                  route: operationManager,
+                },
               }
             : current,
         );
@@ -475,6 +527,29 @@ export function AgentRoles() {
         stale: cause instanceof CoreApiError && cause.status === 409,
       });
     }
+  }
+
+  async function saveReviewerOverride(
+    specialization: ReviewerSpecialization,
+    input: ReviewerRouteOverrideInput,
+  ): Promise<ReviewerRouteOverride> {
+    const updated = await coreApi.updateAgentReviewerRouteOverride(
+      specialization,
+      input,
+    );
+    applyReviewerOverride(updated);
+    return updated;
+  }
+
+  async function clearReviewerOverride(
+    specialization: ReviewerSpecialization,
+    expectedRevision: number,
+  ): Promise<void> {
+    await coreApi.clearAgentReviewerRouteOverride(
+      specialization,
+      expectedRevision,
+    );
+    clearReviewerOverrideState(specialization);
   }
 
   async function resetRole(view: AgentRoleConfigView) {
@@ -734,11 +809,11 @@ export function AgentRoles() {
   }
 
   function editSupervisorRoute() {
-    if (roleDirty && selectedRoleRef.current !== "supervisor") {
-      setPendingRole("supervisor");
+    if (roleDirty && selectedRoleRef.current !== "operation_manager") {
+      setPendingRole("operation_manager");
       return;
     }
-    commitRoleSelection("supervisor");
+    commitRoleSelection("operation_manager");
     const reduced = window.matchMedia?.(
       "(prefers-reduced-motion: reduce)",
     ).matches;
@@ -805,7 +880,7 @@ export function AgentRoles() {
           </span>
           <span className="muted">
             {t("agentRoles.meta.fetched", {
-              date: lastLoadedAt ? formatTimestamp(lastLoadedAt) : "—",
+              date: lastLoadedAt ? formatTimestamp(lastLoadedAt, locale) : "—",
             })}
           </span>
           {refreshing && (
@@ -936,6 +1011,8 @@ export function AgentRoles() {
                 onProbe={() => void runProbe(selected)}
                 onRetryAudit={() => void loadRoleAudit(selected.role)}
                 onDirtyChange={handleRoleDirtyChange}
+                onSaveReviewerOverride={saveReviewerOverride}
+                onClearReviewerOverride={clearReviewerOverride}
                 disabled={refreshing}
               />
             </div>

@@ -285,6 +285,28 @@ impl super::Database {
         .bind(&now)
         .execute(&mut *transaction)
         .await?;
+        let declared_context = input
+            .max_input_tokens
+            .saturating_add(input.max_output_tokens)
+            .max(1);
+        let declared_output = input.max_output_tokens.max(1);
+        if !input.model.trim().is_empty() {
+            sqlx::query::query(
+                "INSERT OR IGNORE INTO agent_model_capabilities
+                 (provider,model,declared_supports_structured_output,declared_supports_tool_calls,
+                  declared_max_context_tokens,declared_max_output_tokens,declaration_source,
+                  verified_supports_structured_output,verified_supports_tool_calls,
+                  verified_at,verification_source,evidence_ref,verification_applied_at,updated_at)
+                 VALUES (?1,?2,1,1,?3,?4,'PROVIDER_SETTINGS',0,0,'','','','',?5)",
+            )
+            .bind(&input.provider)
+            .bind(&input.model)
+            .bind(i64::try_from(declared_context).unwrap_or(i64::MAX))
+            .bind(i64::try_from(declared_output).unwrap_or(i64::MAX))
+            .bind(&now)
+            .execute(&mut *transaction)
+            .await?;
+        }
         let audit_id = uuid::Uuid::new_v4().to_string();
         sqlx::query::query(
             "INSERT INTO provider_settings_audit

@@ -225,3 +225,21 @@
     white-space: normal;
   }
 }
+
+.ui-confirm-dialog {
+  max-width: min(32rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+}
+
+.ui-confirm-dialog-title {
+  margin: 0 0 0.5rem;
+  font-size: 1.05rem;
+}
+
+.ui-confirm-dialog-description {
+  margin: 0 0 1rem;
+}
+
+.ui-confirm-dialog-actions {
+  justify-content: flex-end;
+}

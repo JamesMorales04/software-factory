@@ -119,7 +119,7 @@ export function AuditList({
   loading: boolean;
   onRetry: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   return (
     <details className="agent-role-audit">
       <summary>
@@ -180,7 +180,7 @@ export function AuditList({
                   </td>
                   <td className="muted">
                     <CellLabel>{t("agentRoles.audit.time")}</CellLabel>
-                    {formatTimestamp(entry.createdAt)}
+                    {formatTimestamp(entry.createdAt, locale)}
                   </td>
                 </tr>
               ))}
