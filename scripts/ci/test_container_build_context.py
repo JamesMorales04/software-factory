@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Regression checks for the Compose image build context.
+
+The Rust workspace embeds code-owned prompt and skill assets with
+``include_str!``. Those files live under the repository ``agents/`` tree, so a
+clean Compose build fails if the Containerfile forgets to copy that tree into
+the ``workspace`` stage. Keep this check dependency-free so it can run in the
+quality harness and in CI before an expensive image build.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+CONTAINERFILE = ROOT / "deploy" / "Containerfile"
+AGENT_ASSETS = ROOT / "native" / "src" / "agent_assets.rs"
+
+
+def copy_sources(containerfile: pathlib.Path) -> list[str]:
+    sources: list[str] = []
+    for raw in containerfile.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line.startswith("COPY "):
+            continue
+        if line.startswith("COPY --from="):
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        sources.extend(parts[1:-1])
+    return sources
+
+
+def embedded_agent_paths(source: pathlib.Path) -> list[str]:
+    return re.findall(r'^\s*"([a-z0-9_/-]+\.(?:md|json))",\s*$', source.read_text(encoding="utf-8"), re.MULTILINE)
+
+
+def containerignore_patterns(path: pathlib.Path) -> list[str]:
+    patterns: list[str] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("!"):
+            continue
+        patterns.append(line.lstrip("/"))
+    return patterns
+
+
+class ContainerBuildContextTest(unittest.TestCase):
+    def test_workspace_stage_copies_code_owned_agent_assets(self) -> None:
+        sources = copy_sources(CONTAINERFILE)
+        self.assertIn(
+            "agents",
+            sources,
+            "deploy/Containerfile must copy agents/ into the workspace stage",
+        )
+
+    def test_every_agent_asset_is_present_and_not_image_ignored(self) -> None:
+        patterns = containerignore_patterns(ROOT / ".containerignore")
+        self.assertFalse(
+            any(pattern == "agents" or pattern.startswith("agents/") for pattern in patterns),
+            ".containerignore must not exclude agents/",
+        )
+        assets = embedded_agent_paths(AGENT_ASSETS)
+        self.assertGreater(len(assets), 0, "no embedded agent assets were found")
+        for relative in assets:
+            self.assertTrue(
+                (ROOT / "agents" / relative).is_file(),
+                f"missing embedded asset agents/{relative}",
+            )
+
+
+if __name__ == "__main__":
+    result = unittest.main(argv=[sys.argv[0]], exit=False).result
+    sys.exit(0 if result.wasSuccessful() else 1)

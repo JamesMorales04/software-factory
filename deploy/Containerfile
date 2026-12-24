@@ -18,6 +18,7 @@ COPY factory-cli/src factory-cli/src
 COPY native/Cargo.toml native/Cargo.toml
 COPY native/src native/src
 COPY native/fixtures native/fixtures
+COPY agents agents
 COPY deploy/environment-builder/policy/license_catalog.json /build/deploy/environment-builder/policy/
 COPY deploy/environment-builder/policy/source_license_origins.json /build/deploy/environment-builder/policy/
 COPY deploy/environment-builder/policy/versioned_source_evidence.json /build/deploy/environment-builder/policy/

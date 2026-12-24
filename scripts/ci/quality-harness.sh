@@ -31,6 +31,7 @@ log "Active execution-cutover and Refactor 2 vocabulary audits"
 python3 scripts/ci/audit-agent-execution-cutover.py --quiet-exclusions
 python3 scripts/ci/audit-refactor-2.py --quiet-exclusions
 python3 -m unittest scripts.ci.test_audit_refactor_2
+python3 -m unittest scripts/ci/test_container_build_context.py
 
 log "Markdown relative links"
 python3 scripts/ci/check-markdown-links.py --root .
