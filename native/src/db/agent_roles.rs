@@ -105,9 +105,13 @@ impl Database {
         validate_canonical_roles(&definitions)?;
         let current = load_current_role_routes(&mut connection).await?;
         let defaults = load_default_role_routes(&mut connection).await?;
+        let reviewer_overrides = load_reviewer_route_overrides(&mut connection).await?;
+        let reviewer_overrides: Vec<ReviewerRouteOverride> =
+            reviewer_overrides.into_values().collect();
         let mut views = Vec::with_capacity(definitions.len());
         for definition in definitions {
             let role = definition.role.clone();
+            let is_reviewer = definition.is_reviewer;
             let current = current
                 .get(&role)
                 .ok_or(Error::Conflict("agent role route head is missing"))?;
@@ -144,6 +148,11 @@ impl Database {
                 model.as_ref(),
                 &runtime,
             );
+            let reviewer_specialization_overrides = if is_reviewer {
+                reviewer_overrides.clone()
+            } else {
+                Vec::new()
+            };
             views.push(AgentRoleConfigView {
                 role,
                 definition,
@@ -162,6 +171,7 @@ impl Database {
                 blockers,
                 effective_max_concurrency,
                 concurrency_limit_source,
+                reviewer_specialization_overrides,
             });
         }
         Ok(views)
@@ -1229,6 +1239,44 @@ impl Database {
         load_reviewer_route_overrides(&mut connection).await
     }
 
+    /// Validate that a provider/model/thinking override for a reviewer
+    /// specialization is configured, advertised and substantiated by the
+    /// Core-owned capability registry. This reuses the exact role-route
+    /// validation used for role writes; it never invents a model.
+    pub async fn validate_agent_reviewer_route_override(
+        &self,
+        provider: &str,
+        model: &str,
+        thinking: AgentThinking,
+    ) -> Result<(), Error> {
+        let mut connection = self.pool.acquire().await?;
+        let definition = load_role_definition(&mut connection, "reviewer").await?;
+        if !definition.is_reviewer {
+            return Err(Error::Conflict(
+                "the reviewer role definition is not a reviewer",
+            ));
+        }
+        let current = load_current_role_route(&mut connection, "reviewer")
+            .await?
+            .ok_or(Error::Conflict("reviewer role route head is missing"))?;
+        let providers = load_agent_providers(&mut connection, &self.provider_model_cache()).await?;
+        let capabilities = load_model_capabilities(&mut connection).await?;
+        let runtime = load_runtime_policy(&mut connection).await?.0;
+        let mut candidate = current;
+        candidate.enabled = true;
+        candidate.provider = provider.trim().to_owned();
+        candidate.model = model.trim().to_owned();
+        candidate.thinking = thinking;
+        validate_role_route(
+            &definition,
+            &candidate,
+            &providers,
+            &capabilities,
+            runtime.fallback_mode,
+        )
+        .map_err(Error::AgentRole)
+    }
+
     pub async fn set_agent_reviewer_route_override(
         &self,
         specialization: ReviewerSpecialization,
@@ -1267,10 +1315,27 @@ impl Database {
         if let Some(expected) = expected_revision
             && Some(expected) != current
         {
-            return Err(Error::Conflict("reviewer route override revision is stale"));
+            return Err(Error::AgentRole(
+                crate::agent_roles::AgentRoleError::RevisionStale,
+            ));
         }
+        let (latest_revision,): (Option<i64>,) = sqlx::query_as::query_as(
+            "SELECT MAX(revision) FROM agent_reviewer_route_override_revisions
+             WHERE specialization=?1",
+        )
+        .bind(specialization.as_str())
+        .fetch_one(&mut *transaction)
+        .await?;
+        let latest_revision = latest_revision
+            .map(|revision| {
+                u32::try_from(revision)
+                    .map_err(|_| Error::Conflict("stored reviewer override revision is invalid"))
+            })
+            .transpose()?
+            .unwrap_or(0);
         let next = current
             .unwrap_or(0)
+            .max(latest_revision)
             .checked_add(1)
             .ok_or(Error::Conflict("reviewer route override revision overflow"))?;
         let now = Utc::now().to_rfc3339();
@@ -1333,11 +1398,32 @@ impl Database {
     pub async fn clear_agent_reviewer_route_override(
         &self,
         specialization: ReviewerSpecialization,
+        expected_revision: Option<u32>,
         actor: &str,
     ) -> Result<bool, Error> {
         validate_actor(actor)?;
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
+        let head: Option<(i64,)> = sqlx::query_as::query_as(
+            "SELECT current_revision FROM agent_reviewer_route_override_heads
+             WHERE specialization=?1",
+        )
+        .bind(specialization.as_str())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let current = head
+            .map(|(revision,)| {
+                u32::try_from(revision)
+                    .map_err(|_| Error::Conflict("stored reviewer override revision is invalid"))
+            })
+            .transpose()?;
+        if let Some(expected) = expected_revision
+            && Some(expected) != current
+        {
+            return Err(Error::AgentRole(
+                crate::agent_roles::AgentRoleError::RevisionStale,
+            ));
+        }
         let result = sqlx::query::query(
             "DELETE FROM agent_reviewer_route_override_heads WHERE specialization=?1",
         )

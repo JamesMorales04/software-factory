@@ -1973,6 +1973,7 @@ mod tests {
             blockers: Vec::new(),
             effective_max_concurrency: 1,
             concurrency_limit_source: AgentConcurrencyLimitSource::Role,
+            reviewer_specialization_overrides: Vec::new(),
         }
     }
 

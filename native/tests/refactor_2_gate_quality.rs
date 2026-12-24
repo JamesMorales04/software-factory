@@ -719,7 +719,11 @@ async fn migration_0125_fresh_and_upgrade_preserve_reviewer_override_thinking() 
     );
     assert!(
         reopened
-            .clear_agent_reviewer_route_override(ReviewerSpecialization::Functional, "owner")
+            .clear_agent_reviewer_route_override(
+                ReviewerSpecialization::Functional,
+                Some(1),
+                "owner",
+            )
             .await
             .unwrap()
     );
@@ -921,7 +925,6 @@ fn r2_1_removes_semantic_toggle_legacy_route_and_gate_uses_canonical_validation(
 }
 
 #[test]
-#[ignore = "pending R2-2 integration: lead_model.rs and bin/core.rs still build free role prompts"]
 fn r2_2_lead_model_core_and_planning_prompts_have_no_free_role_prompts() {
     let planning_prompts_path = repo_root().join("native/src/planning/prompts.rs");
     if planning_prompts_path.exists() {

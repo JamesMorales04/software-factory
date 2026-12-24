@@ -3532,11 +3532,15 @@ async fn load_start_work_graph(
     connection: &mut SqliteConnection,
     request_id: &str,
 ) -> Result<Option<crate::agentic::ValidatedWorkGraph>, Error> {
-    let row: Option<(String,)> =
-        sqlx::query_as::query_as("SELECT graph_json FROM agentic_work_graphs WHERE request_id=?1")
-            .bind(request_id)
-            .fetch_optional(&mut *connection)
-            .await?;
+    let row: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT g.graph_json FROM agentic_work_graphs g
+         WHERE g.request_id=?1
+            OR g.request_id=(SELECT id FROM intake_requests WHERE lead_request_id=?1)
+         LIMIT 1",
+    )
+    .bind(request_id)
+    .fetch_optional(&mut *connection)
+    .await?;
     Ok(row.and_then(|(graph_json,)| {
         serde_json::from_str::<crate::agentic::ValidatedWorkGraph>(&graph_json).ok()
     }))

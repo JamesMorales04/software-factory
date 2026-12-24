@@ -231,6 +231,8 @@ pub enum AgentRoleError {
     SupervisionPolicyRequired,
     #[error("a lead route is required")]
     LeadRouteRequired,
+    #[error("agent role revision is stale")]
+    RevisionStale,
 }
 
 impl AgentRoleError {
@@ -257,6 +259,7 @@ impl AgentRoleError {
             Self::SupervisorActionRequiresOwner => "AGENT_SUPERVISOR_ACTION_REQUIRES_OWNER",
             Self::SupervisionPolicyRequired => "SUPERVISION_POLICY_REQUIRED",
             Self::LeadRouteRequired => "LEAD_ROUTE_REQUIRED",
+            Self::RevisionStale => "AGENT_ROLE_REVISION_STALE",
         }
     }
 }
@@ -1027,6 +1030,9 @@ pub struct AgentRoleConfigView {
     pub blockers: Vec<AgentRoleBlocker>,
     pub effective_max_concurrency: u32,
     pub concurrency_limit_source: AgentConcurrencyLimitSource,
+    #[serde(default)]
+    #[ts(optional = nullable, type = "Array<ReviewerRouteOverride> | null")]
+    pub reviewer_specialization_overrides: Vec<ReviewerRouteOverride>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -2251,6 +2257,7 @@ mod tests {
             blockers: Vec::new(),
             effective_max_concurrency: 2,
             concurrency_limit_source: AgentConcurrencyLimitSource::ReviewerPolicy,
+            reviewer_specialization_overrides: Vec::new(),
         };
         let value = serde_json::to_value(view).unwrap();
         assert_eq!(value["source"], "EXPLICIT");
@@ -2655,6 +2662,8 @@ mod bindings {
             AgentCapabilityVerificationState::decl(&cfg),
             AgentCapabilityProbeView::decl(&cfg),
             AgentModelCapabilities::decl(&cfg),
+            ReviewerSpecialization::decl(&cfg),
+            ReviewerRouteOverride::decl(&cfg),
             AgentRoleConfigView::decl(&cfg),
             AgentRuntimePolicy::decl(&cfg),
             AgentSupervisorTriggers::decl(&cfg),

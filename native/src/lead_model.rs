@@ -26,7 +26,7 @@ use crate::{
 /// bundle. Role identity, authority, procedure and the exact output schema live
 /// only in the bundle assembled from code-owned assets and the output-contract
 /// registry.
-const ACTION_USER_PROMPT: &str = "Execute the Core-frozen role action and return exactly one structured output matching the bundle output schema.";
+pub const ACTION_USER_PROMPT: &str = "Execute the Core-frozen role action and return exactly one structured output matching the bundle output schema.";
 
 pub struct AssessmentRequest<'a> {
     pub request_id: &'a str,
@@ -371,7 +371,10 @@ fn assessment_from_triage(
             max_repair_cycles: 0,
             max_wall_clock_secs: 0,
             max_parallel: 1,
-            max_sessions: 1,
+            // The Planner WorkGraph owns decomposition (up to MAX_WORK_UNITS
+            // units) plus the assessment/session floor; the legacy advisory
+            // ceiling must not block a valid resolved graph at explicit start.
+            max_sessions: 1 + crate::agentic::MAX_WORK_UNITS as u32,
             work_units: Vec::new(),
             environment_proposal: None,
         };
@@ -1052,7 +1055,7 @@ mod tests {
     fn lead_model_has_no_free_role_prompt_builders() {
         let source = include_str!("lead_model.rs");
         for forbidden in [
-            concat!("You are the bounded ", "Intelligent Lead"),
+            concat!("You are ", "the bounded Intelligent Lead"),
             concat!("Return strict JSON ", "only"),
             concat!("Review exactly one frozen ", "Candidate EnvironmentPlan"),
             concat!("reviewing the exact licence ", "identity evidence"),
@@ -1115,7 +1118,7 @@ mod tests {
             assert!(
                 !bundle
                     .system_prompt
-                    .contains(concat!("You are the bounded ", "Intelligent Lead")),
+                    .contains(concat!("You are ", "the bounded Intelligent Lead")),
                 "bundle still carries a free lead prompt"
             );
         }
@@ -1203,7 +1206,7 @@ mod tests {
         assert!(
             !captured
                 .system_prompt
-                .contains(concat!("You are the bounded ", "Intelligent Lead"))
+                .contains(concat!("You are ", "the bounded Intelligent Lead"))
         );
         assert!(captured.user_prompt.contains("Core-frozen role action"));
         assert!(
@@ -1286,7 +1289,7 @@ mod tests {
         assert!(
             !bundle
                 .system_prompt
-                .contains(concat!("You are the bounded ", "Intelligent Lead"))
+                .contains(concat!("You are ", "the bounded Intelligent Lead"))
         );
     }
 

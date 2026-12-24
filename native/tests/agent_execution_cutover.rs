@@ -1132,7 +1132,11 @@ async fn portable_config_roundtrip_reviewer_overrides_and_migrations_0123_0124()
     );
     assert!(
         fresh
-            .clear_agent_reviewer_route_override(ReviewerSpecialization::Security, "owner")
+            .clear_agent_reviewer_route_override(
+                ReviewerSpecialization::Security,
+                Some(1),
+                "owner",
+            )
             .await
             .unwrap()
     );

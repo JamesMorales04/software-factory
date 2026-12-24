@@ -812,7 +812,11 @@ impl LeadPlanProposal {
         let required_sessions = 1usize
             .checked_add(implementer_attempts)
             .ok_or_else(|| LeadError::Budget("session count overflow".into()))?;
-        if required_sessions > self.max_sessions as usize {
+        // `maxSessions` is an advisory legacy field and is not serialized into
+        // a V2 proposal. A reloaded V2 proposal therefore has `0` (unset) and
+        // must not block a validated Planner WorkGraph; an explicit positive
+        // ceiling is still enforced.
+        if self.max_sessions > 0 && required_sessions > self.max_sessions as usize {
             return Err(LeadError::Budget(
                 "resolved WorkGraph exceeds the Campaign session ceiling".into(),
             ));

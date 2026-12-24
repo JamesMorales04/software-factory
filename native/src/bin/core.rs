@@ -1259,6 +1259,11 @@ fn office_api_router(app: Arc<App>) -> Router {
             get(agent_capability_probes),
         )
         .route(
+            "/agent-roles/reviewer/overrides/{specialization}",
+            axum::routing::put(update_reviewer_route_override)
+                .delete(clear_reviewer_route_override),
+        )
+        .route(
             "/agent-roles/{role}",
             get(agent_role_detail).put(update_agent_role),
         )
@@ -1761,6 +1766,11 @@ fn api_router(app: Arc<App>) -> Router {
         .route(
             "/agent-roles/model-capabilities/probes",
             get(agent_capability_probes),
+        )
+        .route(
+            "/agent-roles/reviewer/overrides/{specialization}",
+            axum::routing::put(update_reviewer_route_override)
+                .delete(clear_reviewer_route_override),
         )
         .route(
             "/agent-roles/{role}",
@@ -2891,6 +2901,7 @@ fn api_error(error: Error) -> Response {
             factory_native::agent_roles::AgentRoleError::CapabilityProbeInFlight => {
                 StatusCode::TOO_MANY_REQUESTS
             }
+            factory_native::agent_roles::AgentRoleError::RevisionStale => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         },
         Error::AgentTool(ref error) => match error {
@@ -14583,16 +14594,19 @@ fn agentic_truncation_retry_output_tokens(requested: u64) -> Option<u64> {
     (retry > requested).then_some(retry)
 }
 
-/// The shared identity and prompts for one bounded structured Lead call.
-/// Planner, Semantic Triage and Spec Manager keep their distinct purpose,
-/// scope and HTTP error mapping while sharing the truncation retry policy.
+/// The shared identity and frozen prompt bundle for one bounded structured
+/// Lead call. Planner, Triage, Spec Manager and Stack selection keep their
+/// distinct purpose, scope and HTTP error mapping while sharing the truncation
+/// retry policy. The role prompt and untrusted context come only from the
+/// Core-composed frozen bundle; the user message carries only the trusted
+/// action instruction (and, for a bounded repair, the Core rejection reason).
 struct LeadModelCall<'a> {
     principal_id: &'a str,
     project_id: &'a str,
     objective_id: &'a str,
     scope_id: &'a str,
     purpose: &'a str,
-    system_prompt: &'a str,
+    bundle: &'a factory_native::agent_assets::PromptBundle,
     user_prompt: &'a str,
     max_output_tokens: u64,
 }
@@ -14609,10 +14623,12 @@ impl LeadModelCall<'_> {
             objective_id: self.objective_id,
             scope_id: self.scope_id,
             purpose: self.purpose,
-            system_prompt: self.system_prompt,
+            system_prompt: &self.bundle.system_prompt,
             user_prompt: self.user_prompt,
             max_output_tokens,
-            execution_metadata: Default::default(),
+            execution_metadata: factory_native::lead_model::model_call_execution_metadata(
+                self.bundle,
+            ),
         }
     }
 }
@@ -14652,6 +14668,30 @@ async fn call_lead_model_with_truncation_retry(
 
 fn bounded_agentic_model_error(message: &str) -> String {
     message.chars().take(480).collect()
+}
+
+/// Compose one canonical role/action prompt bundle from code-owned assets and
+/// the registered output contract. The caller supplies only frozen untrusted
+/// context; no free role prompt is assembled in Core.
+fn compose_core_action_bundle(
+    role: &str,
+    action: &str,
+    context: serde_json::Value,
+    error_code: &'static str,
+) -> Result<factory_native::agent_assets::PromptBundle, Response> {
+    factory_native::lead_model::compose_action_bundle(role, action, context).map_err(|error| {
+        let message = error.to_string();
+        let code = if message.contains("AGENT_BUNDLE_FROZEN") {
+            "AGENT_BUNDLE_FROZEN"
+        } else {
+            error_code
+        };
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": bounded_agentic_model_error(&message), "code": code})),
+        )
+            .into_response()
+    })
 }
 
 /// Pre-Campaign Lead model funding available to one intake request.
@@ -14750,7 +14790,7 @@ async fn call_agentic_lead_model(
     app: &Arc<App>,
     record: &factory_native::db::IntakeRequestRecord,
     purpose: &str,
-    system_prompt: &str,
+    bundle: &factory_native::agent_assets::PromptBundle,
     user_prompt: &str,
     max_output_tokens: u64,
 ) -> Result<AgenticModelOutcome, Response> {
@@ -14796,7 +14836,7 @@ async fn call_agentic_lead_model(
             objective_id: &record.lead_request_id,
             scope_id: &record.delegation_id,
             purpose,
-            system_prompt,
+            bundle,
             user_prompt,
             max_output_tokens,
         },
@@ -16641,30 +16681,6 @@ fn stack_selection_conflict(
     })
 }
 
-fn stack_selection_system_prompt(schema: &str) -> String {
-    format!(
-        "You are the bounded Software Factory Stack Selector. Return ONLY one JSON object that \
-validates against the JSON Schema below. Do not add prose, markdown, comments or unknown fields. \
-The supplied options are suggestions, not an allowlist. You may select one of them by echoing its \
-optionId, language and framework, or propose any other concrete bounded language and framework by \
-leaving optionId empty when no suggested option fits. For a suggested option its language and \
-framework must match exactly. Rationale is required: provide one concise single sentence of at most \
-{max_rationale} characters explaining why the proposed stack fits the objective, the repository \
-evidence and the available environment. A concrete environmentProposal is required for every \
-greenfield selection: it MUST cover the proposed language/framework with at least one toolchain or \
-package (exact or numeric-prefix versions) and build/test/lint/format/typecheck/run commands as \
-argv vectors where applicable, plus functional and negative verification commands when possible, \
-bounded resources and no unfree package. Use any toolchain, package or pinned external input the \
-project needs; packages may come from the pinned nixpkgs attribute or an exact pinned flake input \
-with revision/hash. Do not invent paths or authority. An exact pinned nixpkgs revision may be \
-supplied; omit nixpkgs to use the builder's documented default. Model output is advisory; Core \
-validates the selection shape and the environment proposal with the environment builder and \
-policy; unbuildable or unauthorized proposals fail closed.\n\nJSON Schema:\n{schema}",
-        max_rationale = factory_native::planning::stack::MAX_SELECTION_RATIONALE_CHARS,
-        schema = schema
-    )
-}
-
 /// One bounded HYBRID stack decision: the Lead model selects exactly one
 /// deterministic Core option (or a language/framework that maps to one), and
 /// Core validates the catalog entry and project capability before use. A
@@ -16719,21 +16735,24 @@ async fn select_stack_option_with_model(
         .standing_delegation_v2(&record.delegation_id)
         .await
         .map_err(PlanningCompileFailure::Internal)?;
-    let schema = serde_json::to_string(&factory_native::model_output::stack_selection_schema())
-        .map_err(|error| {
-            PlanningCompileFailure::Internal(Error::Validation(format!(
-                "stack-selection schema encoding failed: {error}"
-            )))
-        })?;
-    let system_prompt = stack_selection_system_prompt(&schema);
-    let user_prompt = serde_json::json!({
+    let context = serde_json::json!({
+        "role": "planner",
+        "action": "stack-architecture",
         "objective": record.objective.chars().take(4_000).collect::<String>(),
         "projectId": record.project_id,
         "allowedPaths": config.allowed_paths,
         "capabilities": config.capabilities,
         "options": options,
-    })
-    .to_string();
+    });
+    let bundle =
+        factory_native::lead_model::compose_action_bundle("planner", "stack-architecture", context)
+            .map_err(|error| {
+                stack_selection_conflict(
+                    "STACK_SELECTION_UNAVAILABLE",
+                    bounded_agentic_model_error(&error.to_string()),
+                    options,
+                )
+            })?;
     let result = call_lead_model_with_truncation_retry(
         &gateway,
         &app.db,
@@ -16743,8 +16762,8 @@ async fn select_stack_option_with_model(
             objective_id: &record.lead_request_id,
             scope_id: &record.delegation_id,
             purpose: "lead_stack_selection",
-            system_prompt: &system_prompt,
-            user_prompt: &user_prompt,
+            bundle: &bundle,
+            user_prompt: factory_native::lead_model::ACTION_USER_PROMPT,
             max_output_tokens: STACK_SELECTION_OUTPUT_TOKENS,
         },
     )
@@ -16767,14 +16786,16 @@ async fn select_stack_option_with_model(
             options,
         ));
     }
-    let selection = factory_native::model_output::decode_stack_selection(result.content.as_bytes())
-        .map_err(|error| {
-            stack_selection_conflict(
-                "STACK_SELECTION_MODEL_FAILED",
-                format!("the stack-selection model output is invalid: {error}"),
-                options,
-            )
-        })?;
+    let selection = factory_native::output_contracts::decode_typed::<
+        factory_native::planning::stack::StackSelectionModel,
+    >("planner", "stack-architecture", result.content.as_bytes())
+    .map_err(|error| {
+        stack_selection_conflict(
+            "STACK_SELECTION_MODEL_FAILED",
+            format!("the stack-selection model output is invalid: {error}"),
+            options,
+        )
+    })?;
     let selected = factory_native::planning::stack::resolve_model_stack_selection(
         options,
         &selection,
@@ -17489,6 +17510,7 @@ const AGENTIC_PLAN_MAX_ATTEMPTS: usize = 3;
 enum PlannerWorkGraphFailure {
     OutputInvalid(String),
     GraphInvalid(String),
+    ReviewPlanInvalid { code: &'static str, detail: String },
 }
 
 impl PlannerWorkGraphFailure {
@@ -17500,9 +17522,18 @@ impl PlannerWorkGraphFailure {
         Self::GraphInvalid(bounded_agentic_model_error(&error.to_string()))
     }
 
+    fn review_plan_invalid(error: factory_native::planning::ReviewPlanError) -> Self {
+        Self::ReviewPlanInvalid {
+            code: error.code(),
+            detail: bounded_agentic_model_error(&error.to_string()),
+        }
+    }
+
     fn detail(&self) -> &str {
         match self {
-            Self::OutputInvalid(detail) | Self::GraphInvalid(detail) => detail,
+            Self::OutputInvalid(detail)
+            | Self::GraphInvalid(detail)
+            | Self::ReviewPlanInvalid { detail, .. } => detail,
         }
     }
 
@@ -17510,13 +17541,14 @@ impl PlannerWorkGraphFailure {
         match self {
             Self::OutputInvalid(_) => "AGENTIC_PLAN_OUTPUT_INVALID",
             Self::GraphInvalid(_) => "AGENTIC_PLAN_INVALID",
+            Self::ReviewPlanInvalid { code, .. } => code,
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
             Self::OutputInvalid(_) => StatusCode::BAD_GATEWAY,
-            Self::GraphInvalid(_) => StatusCode::BAD_REQUEST,
+            Self::GraphInvalid(_) | Self::ReviewPlanInvalid { .. } => StatusCode::BAD_REQUEST,
         }
     }
 
@@ -17788,15 +17820,17 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
         Ok(config) => config,
         Err(error) => return api_error(error),
     };
-    let schema = factory_native::model_output::work_graph_schema();
-    let schema_sha256 = factory_native::model_output::work_graph_schema_sha256();
-    let system_prompt = format!(
-        "You are the bounded Software Factory Planner. Return ONLY one JSON object that validates against the JSON Schema below. Do not add prose, markdown, comments or unknown fields. You are read-only: you cannot use tools, write files, grant authority, approve work or change a frozen specification. Decompose the objective into 1-24 work units. Use lowercase slug ids. Each unit must have one responsibility, explicit dependsOn ids, 1-32 project-relative paths inside the project allowedPaths, and at least one observable acceptance statement. Independent units must not share a write path. Never invent a file, dependency or technology. Keep the graph acyclic and within the stated budget.
-
-JSON Schema:
-{schema}"
-    );
-    let user_prompt = serde_json::json!({
+    let profile = match app
+        .db
+        .execution_profile_revision(&record.profile_id, &record.profile_revision_id)
+        .await
+    {
+        Ok(profile) => profile,
+        Err(error) => return api_error(error),
+    };
+    let planner_context = serde_json::json!({
+        "role": "planner",
+        "action": "work-graph",
         "objective": record.objective,
         "route": context.triage.route,
         "assurance": context.assurance(),
@@ -17822,23 +17856,49 @@ JSON Schema:
             "maxPathsPerUnit": factory_native::agentic::MAX_UNIT_PATHS,
             "independentUnitsMayNotSharePaths": true,
         }
-    })
-    .to_string();
+    });
+    let bundle = match compose_core_action_bundle(
+        "planner",
+        "work-graph",
+        planner_context,
+        "AGENT_ASSET_INVALID",
+    ) {
+        Ok(bundle) => bundle,
+        Err(response) => return response,
+    };
+    let schema_sha256 = bundle.schema_sha256.clone();
+    let semantic_triage = context.semantic.as_ref().map(|(_, model)| model);
+    let mut review_floor = factory_native::planning::route::ReviewFloorInput::new(
+        context.planning_lane,
+        context.assurance(),
+        context.risk,
+    );
+    review_floor.public_contract = context.signals.public_contract
+        || semantic_triage.is_some_and(|model| model.public_contract);
+    review_floor.data_or_schema =
+        context.signals.data_or_schema || semantic_triage.is_some_and(|model| model.data_or_schema);
+    review_floor.security_boundary = context.signals.security_boundary
+        || semantic_triage.is_some_and(|model| model.security_boundary);
+    review_floor.project_policy = profile.content.review_policy.clone();
+    review_floor
+        .quality_profile_tags
+        .push(format!("{:?}", config.quality_profile).to_ascii_lowercase());
     let mut repair_error: Option<String> = None;
     let mut attempt = 1usize;
     let (graph, result) = loop {
         let attempt_prompt = match repair_error.as_deref() {
             Some(error) => format!(
-                "{user_prompt}\n\n{}",
+                "{}\n\n{}",
+                factory_native::lead_model::ACTION_USER_PROMPT,
                 planner_repair_instruction(attempt, error)
             ),
-            None => user_prompt.clone(),
+            None => factory_native::lead_model::ACTION_USER_PROMPT.to_owned(),
         };
         let result = match call_agentic_lead_model(
             &app,
             &record,
             "agentic_planner",
-            &system_prompt,
+            &bundle,
             &attempt_prompt,
             AGENTIC_LEAD_STRUCTURED_OUTPUT_TOKENS,
         )
@@ -17847,9 +17907,17 @@ JSON Schema:
             Ok(result) => result,
             Err(response) => return response,
         };
-        let failure =
-            match factory_native::model_output::decode_work_graph(result.content.as_bytes()) {
-                Ok(model) => {
+        let failure = match factory_native::output_contracts::decode_typed::<
+            factory_native::agentic::PlannerWorkGraphModel,
+        >("planner", "work-graph", result.content.as_bytes())
+        {
+            Ok(model) => {
+                if let Err(error) = factory_native::planning::route::validate_planner_review_plan(
+                    &model.review_plan,
+                    &review_floor,
+                ) {
+                    PlannerWorkGraphFailure::review_plan_invalid(error)
+                } else {
                     match factory_native::agentic::validate_work_graph(
                         &model.graph(),
                         &config.allowed_paths,
@@ -17858,11 +17926,12 @@ JSON Schema:
                         Err(error) => PlannerWorkGraphFailure::graph_invalid(error),
                     }
                 }
-                Err(factory_native::model_output::ModelOutputError::Domain(detail)) => {
-                    PlannerWorkGraphFailure::graph_invalid(detail)
-                }
-                Err(error) => PlannerWorkGraphFailure::output_invalid(error),
-            };
+            }
+            Err(factory_native::output_contracts::OutputContractError::Domain {
+                detail, ..
+            }) => PlannerWorkGraphFailure::graph_invalid(detail),
+            Err(error) => PlannerWorkGraphFailure::output_invalid(error),
+        };
         if attempt == AGENTIC_PLAN_MAX_ATTEMPTS {
             return failure.response();
         }
@@ -20446,15 +20515,9 @@ async fn author_agentic_spec_inner(app: Arc<App>, id: String) -> Response {
         None => (1, false),
     };
     let config = app.db.project_config(&record.project_id).await.ok();
-    let schema = factory_native::model_output::spec_draft_schema();
-    let schema_sha256 = factory_native::model_output::spec_draft_schema_sha256();
-    let system_prompt = format!(
-        "You are the bounded Software Factory Spec Manager. Return ONLY one JSON object that validates against the JSON Schema below. Do not add prose, markdown, comments or unknown fields. You are read-only: you cannot use tools, write files, grant authority, approve work or change a frozen specification. Author observable formal requirements for a FORMAL_SPEC request. Every requirement must state an observable behavior and carry at least one acceptance case and at least one negative case. Acceptance and negative cases must be concrete and testable, not implementation instructions. Do not invent scope outside the objective and WorkGraph. Every requirement MUST set workUnitId to the exact id of the WorkGraph unit that implements it; cover every WorkGraph unit with at least one requirement and never invent a unit id. Requirements are numbered deterministically by Core after you return; assertion and check identities are also compiled by Core.
-
-JSON Schema:
-{schema}"
-    );
-    let user_prompt = serde_json::json!({
+    let spec_context = serde_json::json!({
+        "role": "spec_manager",
+        "action": "specify",
         "objective": record.objective,
         "route": context.triage.route,
         "assurance": context.assurance(),
@@ -20483,14 +20546,23 @@ JSON Schema:
             "maxRequirements": factory_native::agentic::MAX_SPEC_REQUIREMENTS,
             "maxCasesPerRequirement": factory_native::agentic::MAX_SPEC_CASES,
         }
-    })
-    .to_string();
+    });
+    let bundle = match compose_core_action_bundle(
+        "spec_manager",
+        "specify",
+        spec_context,
+        "AGENT_ASSET_INVALID",
+    ) {
+        Ok(bundle) => bundle,
+        Err(response) => return response,
+    };
+    let schema_sha256 = bundle.schema_sha256.clone();
     let result = match call_agentic_lead_model(
         &app,
         &record,
         "agentic_spec_manager",
-        &system_prompt,
-        &user_prompt,
+        &bundle,
+        factory_native::lead_model::ACTION_USER_PROMPT,
         AGENTIC_LEAD_STRUCTURED_OUTPUT_TOKENS,
     )
     .await
@@ -20498,7 +20570,10 @@ JSON Schema:
         Ok(result) => result,
         Err(response) => return response,
     };
-    let draft = match factory_native::model_output::decode_spec_draft(result.content.as_bytes()) {
+    let draft = match factory_native::output_contracts::decode_typed::<
+        factory_native::agentic::SpecDraftModel,
+    >("spec_manager", "specify", result.content.as_bytes())
+    {
         Ok(draft) => draft,
         Err(error) => {
             return (
@@ -22959,12 +23034,9 @@ async fn assess_agentic_request(
             serde_json::from_str::<factory_native::lead::LeadPlanProposal>(&record.proposal_json)
                 .ok()
         });
-    let schema = factory_native::model_output::agentic_triage_schema();
-    let schema_sha256 = factory_native::model_output::agentic_triage_schema_sha256();
-    let system_prompt = format!(
-        "You are the bounded Software Factory Semantic Assessor. Return ONLY one JSON object that validates against the JSON Schema below. Do not add prose, markdown, comments or unknown fields. You are read-only: you cannot use tools, write files, grant authority, choose tools or accept work. Determine the request kind, the recommended route, the assurance recommendation, the technology StackProfile, concrete file scope, risk signals, expected work units, knowledge/skill needs and explicit unknowns. Use deterministic evidence where supplied. For an existing project, do not invent a technology or a file that is not evidenced. For a greenfield CHANGE whose deterministicStack is empty, you must propose a concrete StackProfile that fits the objective (languages, frameworks, runtimes, package managers, build tools and test frameworks) as an untrusted recommendation; Core validates it but does not select a language for the project. If no responsible selection is possible, leave the stack empty and record the exact missing decision in unknowns so Core asks the Owner instead. If a non-stack value is unknown, leave it empty or record it in unknowns. The StackProfile is advisory; Core applies deterministic route, assurance and stack-selection floors. The request kind must be INFORMATIONAL, AUDIT, CHANGE or REPAIR. Routes are NO_AGENT, DIRECT, DELEGATED, FORMAL_SPEC or REPAIR. Assurance is NONE, STANDARD, ELEVATED or CRITICAL.\n\nJSON Schema:\n{schema}"
-    );
-    let user_prompt = serde_json::json!({
+    let triage_context = serde_json::json!({
+        "role": "triage",
+        "action": "assess",
         "objective": record.objective,
         "projectId": record.project_id,
         "projectConfig": config.as_ref().map(|config| serde_json::json!({
@@ -22986,8 +23058,14 @@ async fn assess_agentic_request(
             "assumptions": proposal.assumptions,
             "risks": proposal.risks,
         })),
-    })
-    .to_string();
+    });
+    let bundle =
+        match compose_core_action_bundle("triage", "assess", triage_context, "AGENT_ASSET_INVALID")
+        {
+            Ok(bundle) => bundle,
+            Err(response) => return response,
+        };
+    let schema_sha256 = bundle.schema_sha256.clone();
     let principal_id = grant.principal_id.clone();
     let result = match call_lead_model_with_truncation_retry(
         &gateway,
@@ -22998,8 +23076,8 @@ async fn assess_agentic_request(
             objective_id: &record.lead_request_id,
             scope_id: &record.delegation_id,
             purpose: "agentic_triage",
-            system_prompt: &system_prompt,
-            user_prompt: &user_prompt,
+            bundle: &bundle,
+            user_prompt: factory_native::lead_model::ACTION_USER_PROMPT,
             max_output_tokens: AGENTIC_LEAD_STRUCTURED_OUTPUT_TOKENS,
         },
     )
@@ -23048,20 +23126,22 @@ async fn assess_agentic_request(
                 .into_response();
         }
     };
-    let assessment =
-        match factory_native::model_output::decode_agentic_triage(result.content.as_bytes()) {
-            Ok(assessment) => assessment,
-            Err(error) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({
-                        "error": error.to_string(),
-                        "code": "AGENTIC_TRIAGE_OUTPUT_INVALID",
-                    })),
-                )
-                    .into_response();
-            }
-        };
+    let assessment = match factory_native::output_contracts::decode_typed::<
+        factory_native::agentic::AgenticTriageModel,
+    >("triage", "assess", result.content.as_bytes())
+    {
+        Ok(assessment) => assessment,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": error.to_string(),
+                    "code": "AGENTIC_TRIAGE_OUTPUT_INVALID",
+                })),
+            )
+                .into_response();
+        }
+    };
     let decision = factory_native::agentic::merge_model_decision(
         factory_native::agentic::triage(&assessment.signals(&record.objective)),
         &assessment,
@@ -26812,6 +26892,22 @@ struct AgentSupervisorPolicyDefaultRequest {
     policy: factory_native::agent_roles::AgentSupervisorPolicy,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ReviewerRouteOverrideRequest {
+    #[serde(default)]
+    expected_revision: Option<u32>,
+    provider: String,
+    model: String,
+    thinking: factory_native::agent_roles::AgentThinking,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ClearReviewerRouteOverrideRequest {
+    expected_revision: u32,
+}
+
 fn agent_actor(session: Option<Extension<factory_native::db::DeviceSessionRecord>>) -> String {
     authenticated_operator(session.as_ref().map(|Extension(device)| device)).0
 }
@@ -27194,6 +27290,82 @@ async fn reset_agent_role(
     let actor = agent_actor(session);
     match app.db.reset_agent_role_route(&role, &actor).await {
         Ok(view) => Json(view).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+fn reviewer_specialization_path(
+    specialization: &str,
+) -> Result<factory_native::agent_roles::ReviewerSpecialization, Response> {
+    factory_native::agent_roles::ReviewerSpecialization::parse(specialization).ok_or_else(|| {
+        api_error(Error::AgentRole(
+            factory_native::agent_roles::AgentRoleError::Invalid(format!(
+                "unknown reviewer specialization: {specialization}"
+            )),
+        ))
+    })
+}
+
+async fn update_reviewer_route_override(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(specialization): AxumPath<String>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<ReviewerRouteOverrideRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let specialization = match reviewer_specialization_path(&specialization) {
+        Ok(specialization) => specialization,
+        Err(response) => return response,
+    };
+    if let Err(error) = app
+        .db
+        .validate_agent_reviewer_route_override(&input.provider, &input.model, input.thinking)
+        .await
+    {
+        return api_error(error);
+    }
+    let actor = agent_actor(session);
+    match app
+        .db
+        .set_agent_reviewer_route_override(
+            specialization,
+            &input.provider,
+            &input.model,
+            input.thinking,
+            input.expected_revision,
+            &actor,
+        )
+        .await
+    {
+        Ok(route) => Json(route).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn clear_reviewer_route_override(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    AxumPath(specialization): AxumPath<String>,
+    session: Option<Extension<factory_native::db::DeviceSessionRecord>>,
+    Json(input): Json<ClearReviewerRouteOverrideRequest>,
+) -> Response {
+    if !authorized(&headers, &app.operator_token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let specialization = match reviewer_specialization_path(&specialization) {
+        Ok(specialization) => specialization,
+        Err(response) => return response,
+    };
+    let actor = agent_actor(session);
+    match app
+        .db
+        .clear_agent_reviewer_route_override(specialization, Some(input.expected_revision), &actor)
+        .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => api_error(error),
     }
 }
@@ -27878,12 +28050,8 @@ mod tests {
     }
 
     #[test]
-    fn stack_selection_prompt_states_the_rationale_bound() {
+    fn stack_selection_bundle_carries_the_registered_contract_and_rationale_bound() {
         let schema = factory_native::model_output::stack_selection_schema();
-        let prompt = stack_selection_system_prompt(&serde_json::to_string(&schema).unwrap());
-        assert!(prompt.contains("Rationale is required"));
-        assert!(prompt.contains("single sentence"));
-        assert!(prompt.contains("at most 500 characters"));
         assert_eq!(
             schema["properties"]["rationale"]["maxLength"],
             serde_json::json!(500)
@@ -27891,6 +28059,26 @@ mod tests {
         assert_eq!(
             schema["properties"]["rationale"]["minLength"],
             serde_json::json!(1)
+        );
+        let contract = factory_native::output_contracts::contract("planner", "stack-architecture")
+            .expect("registered stack-architecture contract");
+        let bundle = factory_native::lead_model::compose_action_bundle(
+            "planner",
+            "stack-architecture",
+            serde_json::json!({"fixture": true}),
+        )
+        .expect("canonical stack-architecture bundle");
+        assert_eq!(bundle.schema_id, contract.schema_id);
+        assert_eq!(bundle.schema_sha256, contract.schema_sha256);
+        assert!(
+            bundle
+                .system_prompt
+                .contains("factory-asset: prompts/planner/actions/stack-architecture.md")
+        );
+        assert!(
+            bundle
+                .system_prompt
+                .contains(&contract.schema_text().expect("schema text"))
         );
     }
 
@@ -36950,6 +37138,20 @@ mod tests {
         }
 
         #[cfg(feature = "test-support")]
+        fn frozen_bundle_context(system: &str) -> Value {
+            let start_marker = "<<<FACTORY_UNTRUSTED_CONTEXT_BEGIN>>>\n";
+            let end_marker = "\n<<<FACTORY_UNTRUSTED_CONTEXT_END>>>";
+            let Some(start) = system.find(start_marker) else {
+                return Value::Null;
+            };
+            let rest = &system[start + start_marker.len()..];
+            let Some(end) = rest.find(end_marker) else {
+                return Value::Null;
+            };
+            serde_json::from_str(&rest[..end]).unwrap_or(Value::Null)
+        }
+
+        #[cfg(feature = "test-support")]
         async fn autopilot_upstream() -> (String, Arc<Mutex<Vec<Value>>>) {
             use axum::{Router, routing::post};
             async fn chat(
@@ -36969,32 +37171,28 @@ mod tests {
                     .find(|message| message["role"] == "user")
                     .and_then(|message| message["content"].as_str())
                     .unwrap_or_default();
-                let content = if system.contains("Software Factory Planner") {
+                let content = if system
+                    .contains("factory-asset: prompts/planner/actions/work-graph.md")
+                {
                     planner_model_content()
-                } else if user.contains(
-                    "bounded Intelligent Lead reviewing the exact licence identity evidence",
-                ) {
+                } else if system
+                    .contains("factory-asset: prompts/librarian/actions/source-license-review.md")
+                {
                     licence_review_content()
-                } else if user.contains("Review exactly one frozen Candidate EnvironmentPlan") {
-                    let marker = "EnvironmentPlan:\n";
-                    let start = user
-                        .find(marker)
-                        .map(|index| index + marker.len())
-                        .unwrap_or(0);
-                    let rest = &user[start..];
-                    let end = rest.find("\n\nJSON Schema:").unwrap_or(rest.len());
-                    let plan: Value = match serde_json::from_str(&rest[..end]) {
-                        Ok(plan) => plan,
-                        Err(error) => {
-                            return (
-                                StatusCode::BAD_REQUEST,
-                                axum::Json(
-                                    json!({"error": format!("unparsed environment plan: {error}")}),
-                                ),
-                            )
-                                .into_response();
-                        }
-                    };
+                } else if system
+                    .contains("factory-asset: prompts/planner/actions/environment-review.md")
+                {
+                    let context = frozen_bundle_context(system);
+                    let plan = context["plan"].clone();
+                    if !plan.is_object() {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(
+                                json!({"error": format!("unparsed environment plan context: {context}")}),
+                            ),
+                        )
+                            .into_response();
+                    }
                     json!({
                         "schemaVersion": 1,
                         "requestId": plan["requestId"],
@@ -37007,9 +37205,10 @@ mod tests {
                         "constraints": []
                     })
                     .to_string()
-                } else if system.contains("Software Factory Spec Manager") {
-                    let prompt: Value = serde_json::from_str(user).unwrap_or(Value::Null);
-                    let unit_id = prompt["workGraph"]["units"]
+                } else if system.contains("factory-asset: prompts/spec_manager/actions/specify.md")
+                {
+                    let context = frozen_bundle_context(system);
+                    let unit_id = context["workGraph"]["units"]
                         .as_array()
                         .and_then(|units| units.first())
                         .and_then(|unit| unit["id"].as_str())
@@ -37029,7 +37228,10 @@ mod tests {
                 } else {
                     return (
                         StatusCode::BAD_REQUEST,
-                        axum::Json(json!({"error": format!("unexpected autopilot model prompt: {system}")})),
+                        axum::Json(json!({
+                            "error": format!("unexpected autopilot model prompt: {system}"),
+                            "user": user,
+                        })),
                     )
                         .into_response();
                 };
@@ -37444,7 +37646,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            let review_marker = "Review exactly one frozen Candidate EnvironmentPlan";
+            let review_marker = "factory-asset: prompts/planner/actions/environment-review.md";
             let review_calls_before = calls
                 .lock()
                 .unwrap()
@@ -37638,7 +37840,7 @@ mod tests {
                             })
                             .and_then(|message| message["content"].as_str())
                             .unwrap_or_default();
-                        !system.contains("Software Factory Planner")
+                        !system.contains("factory-asset: prompts/planner/actions/work-graph.md")
                     }),
                     "a persisted WorkGraph must not call the Planner again: {calls:?}"
                 );
@@ -40354,7 +40556,7 @@ mod tests {
                 let repair_prompt = calls[1]["messages"][1]["content"].as_str().unwrap();
                 assert!(
                     repair_prompt.contains(
-                        "The previous WorkGraph was rejected by Core: model output does not satisfy the schema: invalid JSON"
+                        "The previous WorkGraph was rejected by Core: model output is not valid JSON"
                     ),
                     "{repair_prompt}"
                 );
@@ -40707,64 +40909,7 @@ mod tests {
                 .expect("creation envelope");
             assert_eq!(envelope.authorized_micros.get(), 5_000_000);
 
-            let request = fixture.app.db.intake_request(&intake_id).await.unwrap();
-            let lead = fixture
-                .app
-                .db
-                .lead_request(&request.lead_request_id)
-                .await
-                .unwrap();
-            let config = fixture
-                .app
-                .db
-                .project_config(&request.project_id)
-                .await
-                .unwrap();
-            let grant = fixture
-                .app
-                .db
-                .standing_delegation_v2(&request.delegation_id)
-                .await
-                .unwrap();
-            let binding = ActionBinding {
-                id: lead.action_id.clone(),
-                project_id: lead.project_id.clone(),
-                status: factory_native::lead::ActionStatus::Pending,
-            };
-            let spec = factory_native::db::ActionSpec {
-                schema_version: 1,
-                project_id: lead.project_id.clone(),
-                repository: config.repository.clone(),
-                base_commit: config.base_commit.clone(),
-                objective: lead.objective.clone(),
-                objective_sha256: factory_native::device_session::sha256_hex(&lead.objective),
-                provider: grant.route.provider.clone(),
-                model: grant.route.model.clone(),
-                allowed_paths: config.allowed_paths.clone(),
-                excluded_paths: config.excluded_paths.clone(),
-                checks: checks(),
-                dependency_plan: None,
-                dependencies_required: false,
-                environment_plan_id: None,
-                environment_plan_sha256: None,
-                environment_spec_sha256: None,
-                environment_builder_image: None,
-                environment_builder_image_digest: None,
-                environment_required: false,
-
-                environment_spec_id: None,
-            };
-            let (assessment, _) = factory_native::lead::fixture_lead_assessment(
-                &lead.id,
-                &config,
-                &binding,
-                &spec,
-                &lead.objective,
-                &grant,
-                chrono::Utc::now(),
-            )
-            .unwrap();
-            *model_content.lock().unwrap() = serde_json::to_string(&assessment).unwrap();
+            *model_content.lock().unwrap() = triage_model_content();
 
             let (status, assessed) = send(
                 &fixture.router,
@@ -48162,6 +48307,452 @@ mod tests {
             "noProgressThresholdPercent": 60,
             "fallbackMode": "FAIL_CLOSED"
         })
+    }
+
+    async fn configure_verified_agent_model(app: &Arc<App>, provider: &str, model: &str) {
+        app.db
+            .save_provider_settings(
+                &factory_native::db::ProviderSettingsWrite {
+                    provider: provider.into(),
+                    kind: "opencode".into(),
+                    model: model.into(),
+                    base_url: "https://provider.example/v1".into(),
+                    auth_mode: "api_key".into(),
+                    credential_ciphertext: "ciphertext".into(),
+                    credential_nonce: "nonce".into(),
+                    credential_fingerprint: "fingerprint".into(),
+                    enabled: true,
+                    is_default: provider == "opencode-go",
+                    max_turns: 4,
+                    max_input_tokens: 100_000,
+                    max_output_tokens: 32_768,
+                    max_cost_micros: 500_000,
+                    input_micros_per_million: 1000,
+                    output_micros_per_million: 2000,
+                },
+                "test-operator",
+            )
+            .await
+            .unwrap();
+        let authorization = app
+            .db
+            .authorize_agent_capability_probe(factory_native::db::NewCapabilityProbeAuthorization {
+                provider,
+                model,
+                actor: "owner",
+                max_calls: 2,
+                max_input_tokens: 8192,
+                max_output_tokens: 512,
+                max_cost_micros: 1000,
+                ttl_secs: 300,
+            })
+            .await
+            .unwrap();
+        let lease = app
+            .db
+            .acquire_agent_capability_probe_lease(provider, model, "owner", 120)
+            .await
+            .unwrap();
+        app.db
+            .record_agent_capability_probe(
+                provider,
+                model,
+                &authorization.authorization_id,
+                &lease,
+                &factory_native::agent_capability_probe::CapabilityProbeOutcome {
+                    request_digest: "a".repeat(64),
+                    status: factory_native::agent_roles::AgentCapabilityProbeStatus::Passed,
+                    structured_output_passed: true,
+                    tool_calls_passed: true,
+                    calls: 2,
+                    input_tokens: 20,
+                    output_tokens: 10,
+                    cost_micros: 9,
+                    usage_known: true,
+                    response_digest: "b".repeat(64),
+                    detail: "structured=PASSED;tools=PASSED".into(),
+                    started_at: "2026-12-23T00:00:00Z".into(),
+                    completed_at: "2026-12-23T00:00:01Z".into(),
+                },
+                "owner",
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reviewer_specialization_overrides_http_contract() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-reviewer-overrides-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app(&path).await;
+        configure_verified_agent_model(&app, "opencode-go", "deepseek-v4.1-flash").await;
+        let router = build_router(app.clone());
+
+        let send = |method: &'static str,
+                    uri: String,
+                    authorization: Option<&'static str>,
+                    body: Option<Value>| {
+            let router = router.clone();
+            async move {
+                let mut builder = axum::http::Request::builder().method(method).uri(uri);
+                if let Some(token) = authorization {
+                    builder = builder.header("authorization", token);
+                }
+                if body.is_some() {
+                    builder = builder.header("content-type", "application/json");
+                }
+                let response = router
+                    .clone()
+                    .oneshot(
+                        builder
+                            .body(body.map_or_else(axum::body::Body::empty, |body| {
+                                axum::body::Body::from(serde_json::to_vec(&body).unwrap())
+                            }))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let bearer = Some("Bearer operator-token");
+        let override_uri =
+            |specialization: &str| format!("/agent-roles/reviewer/overrides/{specialization}");
+
+        let (status, roles) = send("GET", "/agent-roles".into(), bearer, None).await;
+        assert_eq!(status, StatusCode::OK, "{roles}");
+        let reviewer = roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["role"] == "reviewer")
+            .unwrap();
+        assert_eq!(reviewer["reviewerSpecializationOverrides"], json!([]));
+        for role in roles["roles"].as_array().unwrap() {
+            assert_eq!(
+                role["reviewerSpecializationOverrides"],
+                json!([]),
+                "non-reviewer roles and the initial reviewer expose an empty override list: {role}"
+            );
+        }
+
+        let (status, _) = send(
+            "PUT",
+            override_uri("security"),
+            None,
+            Some(json!({
+                "expectedRevision": null,
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+                "thinking": "high"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, saved) = send(
+            "PUT",
+            override_uri("security"),
+            bearer,
+            Some(json!({
+                "expectedRevision": null,
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+                "thinking": "high"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["specialization"], "security");
+        assert_eq!(saved["provider"], "opencode-go");
+        assert_eq!(saved["model"], "deepseek-v4.1-flash");
+        assert_eq!(saved["thinking"], "high");
+        assert_eq!(saved["revision"], 1);
+        assert_eq!(saved["source"], "EXPLICIT");
+        assert!(saved["updatedAt"].is_string());
+
+        let (status, roles) = send("GET", "/agent-roles".into(), bearer, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let reviewer = roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["role"] == "reviewer")
+            .unwrap();
+        let overrides = reviewer["reviewerSpecializationOverrides"]
+            .as_array()
+            .unwrap();
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[0]["specialization"], "security");
+        assert_eq!(overrides[0]["thinking"], "high");
+        assert_eq!(overrides[0]["revision"], 1);
+
+        let (status, updated) = send(
+            "PUT",
+            override_uri("security"),
+            bearer,
+            Some(json!({
+                "expectedRevision": 1,
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+                "thinking": "low"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        assert_eq!(updated["revision"], 2);
+        assert_eq!(updated["thinking"], "low");
+
+        let (status, stale) = send(
+            "PUT",
+            override_uri("security"),
+            bearer,
+            Some(json!({
+                "expectedRevision": 1,
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+                "thinking": "medium"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{stale}");
+        assert_eq!(stale["code"], "AGENT_ROLE_REVISION_STALE");
+
+        let (status, unknown_provider) = send(
+            "PUT",
+            override_uri("functional"),
+            bearer,
+            Some(json!({
+                "expectedRevision": null,
+                "provider": "missing-provider",
+                "model": "deepseek-v4.1-flash",
+                "thinking": "medium"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{unknown_provider}");
+        assert_eq!(unknown_provider["code"], "AGENT_PROVIDER_NOT_CONFIGURED");
+
+        let (status, unknown_model) = send(
+            "PUT",
+            override_uri("functional"),
+            bearer,
+            Some(json!({
+                "expectedRevision": null,
+                "provider": "opencode-go",
+                "model": "undeclared-model",
+                "thinking": "medium"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{unknown_model}");
+        assert_eq!(unknown_model["code"], "AGENT_MODEL_CAPABILITY_UNSUPPORTED");
+
+        let (status, unknown_specialization) = send(
+            "PUT",
+            override_uri("not_a_specialization"),
+            bearer,
+            Some(json!({
+                "expectedRevision": null,
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+                "thinking": "medium"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(unknown_specialization["code"], "AGENT_ROLE_INVALID");
+
+        let (status, functional) = send(
+            "PUT",
+            override_uri("functional"),
+            bearer,
+            Some(json!({
+                "expectedRevision": null,
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+                "thinking": "medium"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{functional}");
+        assert_eq!(functional["revision"], 1);
+
+        let (status, stale_clear) = send(
+            "DELETE",
+            override_uri("functional"),
+            bearer,
+            Some(json!({"expectedRevision": 2})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{stale_clear}");
+        assert_eq!(stale_clear["code"], "AGENT_ROLE_REVISION_STALE");
+
+        let (status, cleared) = send(
+            "DELETE",
+            override_uri("functional"),
+            bearer,
+            Some(json!({"expectedRevision": 1})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{cleared}");
+        assert_eq!(cleared, Value::Null);
+
+        let (status, roles) = send("GET", "/agent-roles".into(), bearer, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let reviewer = roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["role"] == "reviewer")
+            .unwrap();
+        let overrides = reviewer["reviewerSpecializationOverrides"]
+            .as_array()
+            .unwrap();
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[0]["specialization"], "security");
+
+        let (status, resaved) = send(
+            "PUT",
+            override_uri("functional"),
+            bearer,
+            Some(json!({
+                "expectedRevision": null,
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+                "thinking": "high"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{resaved}");
+        assert_eq!(
+            resaved["revision"], 2,
+            "override revisions stay append-only across clear"
+        );
+
+        let session_token = "c".repeat(32);
+        let csrf_token = "d".repeat(32);
+        let now = chrono::Utc::now().timestamp_millis();
+        app.db
+            .create_device_session(factory_native::db::NewDeviceSession {
+                id: "reviewer-override-csrf-session",
+                name: "Reviewer override CSRF test",
+                session_token_sha256: &factory_native::device_session::sha256_hex(&session_token),
+                csrf_token_sha256: &factory_native::device_session::sha256_hex(&csrf_token),
+                now_ms: now,
+                expires_at_ms: now + 3_600_000,
+                created_by: "test",
+            })
+            .await
+            .unwrap();
+        let cookie = format!("factory_session={session_token}; factory_csrf={csrf_token}");
+        let body = serde_json::to_vec(&json!({
+            "expectedRevision": 2,
+            "provider": "opencode-go",
+            "model": "deepseek-v4.1-flash",
+            "thinking": "medium"
+        }))
+        .unwrap();
+        let denied = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri(override_uri("security"))
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let allowed = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri(override_uri("security"))
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        let allowed: Value = serde_json::from_slice(
+            &axum::body::to_bytes(allowed.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(allowed["revision"], 3);
+        assert_eq!(allowed["thinking"], "medium");
+        let clear_body = serde_json::to_vec(&json!({"expectedRevision": 3})).unwrap();
+        let denied_clear = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri(override_uri("security"))
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(clear_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_clear.status(), StatusCode::FORBIDDEN);
+        let allowed_clear = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri(override_uri("security"))
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("cookie", &cookie)
+                    .header(CSRF_HEADER, &csrf_token)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(clear_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed_clear.status(), StatusCode::NO_CONTENT);
+
+        let (status, audit) = send("GET", "/agent-roles/reviewer/audit".into(), bearer, None).await;
+        assert_eq!(status, StatusCode::OK, "{audit}");
+        for action in ["reviewer_override_updated", "reviewer_override_cleared"] {
+            assert!(
+                audit["audit"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["action"].as_str() == Some(action)),
+                "{action} audit entry missing: {audit}"
+            );
+        }
+
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
