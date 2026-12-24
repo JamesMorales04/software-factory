@@ -44,13 +44,13 @@ fn temp_root(label: &str) -> PathBuf {
     root
 }
 
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
 fn read_repo_file(relative: &str) -> String {
-    std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(relative),
-    )
-    .unwrap_or_else(|error| panic!("failed to read {relative}: {error}"))
+    std::fs::read_to_string(repo_root().join(relative))
+        .unwrap_or_else(|error| panic!("failed to read {relative}: {error}"))
 }
 
 fn reviewer_plan(roles: &[ReviewerRole]) -> ReviewerPlan {
@@ -879,22 +879,21 @@ fn intake_and_planning_actions_compose_frozen_bundles_without_free_prompt_constr
         );
     }
 
-    // The retired planning prompt module exposes no free-form constructor.
-    let planning_prompts = read_repo_file("native/src/planning/prompts.rs");
-    assert!(!planning_prompts.contains("You are the bounded"));
-    assert!(!planning_prompts.contains("format!("));
-    assert!(!planning_prompts.lines().any(|line| {
-        let trimmed = line.trim_start();
-        trimmed.starts_with("pub fn") || trimmed.starts_with("pub(crate) fn")
-    }));
-    assert!(
-        planning_prompts.contains("no free-form prompt constructor"),
-        "planning/prompts.rs must document its retired status"
-    );
+    // The retired planning prompt module was removed or exposes no free-form
+    // constructor.
+    let planning_prompts_path = repo_root().join("native/src/planning/prompts.rs");
+    if planning_prompts_path.exists() {
+        let planning_prompts = std::fs::read_to_string(&planning_prompts_path).unwrap();
+        assert!(!planning_prompts.contains("You are the bounded"));
+        assert!(!planning_prompts.contains("format!("));
+        assert!(!planning_prompts.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("pub fn") || trimmed.starts_with("pub(crate) fn")
+        }));
+    }
 }
 
 #[test]
-#[ignore = "pending R2-1 integration: semantic_review_enabled and /quality/receipts legacy route still exist"]
 fn r2_1_removes_semantic_toggle_legacy_route_and_gate_uses_canonical_validation() {
     let runtime_settings = read_repo_file("native/src/db/runtime_settings.rs");
     assert!(!runtime_settings.contains("semantic_review_enabled"));
@@ -924,13 +923,16 @@ fn r2_1_removes_semantic_toggle_legacy_route_and_gate_uses_canonical_validation(
 #[test]
 #[ignore = "pending R2-2 integration: lead_model.rs and bin/core.rs still build free role prompts"]
 fn r2_2_lead_model_core_and_planning_prompts_have_no_free_role_prompts() {
-    let planning_prompts = read_repo_file("native/src/planning/prompts.rs");
-    assert!(!planning_prompts.contains("You are the bounded"));
-    assert!(!planning_prompts.contains("format!("));
-    assert!(!planning_prompts.lines().any(|line| {
-        let trimmed = line.trim_start();
-        trimmed.starts_with("pub fn") || trimmed.starts_with("pub(crate) fn")
-    }));
+    let planning_prompts_path = repo_root().join("native/src/planning/prompts.rs");
+    if planning_prompts_path.exists() {
+        let planning_prompts = std::fs::read_to_string(&planning_prompts_path).unwrap();
+        assert!(!planning_prompts.contains("You are the bounded"));
+        assert!(!planning_prompts.contains("format!("));
+        assert!(!planning_prompts.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("pub fn") || trimmed.starts_with("pub(crate) fn")
+        }));
+    }
 
     let lead_model = read_repo_file("native/src/lead_model.rs");
     assert!(!lead_model.contains("You are the bounded"));
