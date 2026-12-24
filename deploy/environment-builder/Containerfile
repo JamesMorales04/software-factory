@@ -138,6 +138,7 @@ COPY factory-cli/src factory-cli/src
 COPY native/Cargo.toml native/Cargo.toml
 COPY native/src native/src
 COPY native/fixtures native/fixtures
+COPY agents agents
 COPY deploy/environment-builder/policy deploy/environment-builder/policy
 COPY xtask/Cargo.toml xtask/Cargo.toml
 COPY xtask/src xtask/src

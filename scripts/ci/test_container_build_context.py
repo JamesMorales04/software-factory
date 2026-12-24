@@ -58,6 +58,16 @@ class ContainerBuildContextTest(unittest.TestCase):
             "deploy/Containerfile must copy agents/ into the workspace stage",
         )
 
+    def test_environment_builder_stage_copies_code_owned_agent_assets(self) -> None:
+        sources = copy_sources(
+            ROOT / "deploy" / "environment-builder" / "Containerfile"
+        )
+        self.assertIn(
+            "agents",
+            sources,
+            "environment-builder Containerfile must copy agents/ for factory-native",
+        )
+
     def test_every_agent_asset_is_present_and_not_image_ignored(self) -> None:
         patterns = containerignore_patterns(ROOT / ".containerignore")
         self.assertFalse(
