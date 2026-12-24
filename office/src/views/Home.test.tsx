@@ -64,12 +64,6 @@ const project: Project = {
   created_at: "2026-10-27T10:00:00Z",
 };
 
-const roleRoute = {
-  provider: "opencode-go",
-  model: "deepseek-v4.1-flash",
-  reasoning: "medium" as const,
-};
-
 const operations = {
   modelRequestTimeoutSecs: 300,
   toolCallTimeoutSecs: 600,
@@ -97,11 +91,7 @@ const profile: ExecutionProfile = {
   contentHash: "profile-hash",
   globalDefault: true,
   projectDefaults: [],
-  roles: {
-    lead: roleRoute,
-    implementer: roleRoute,
-    semanticReviewer: roleRoute,
-  },
+  reviewPolicy: { minimumMode: "COMBINED", requiredSpecializations: [] },
   operations,
   progress,
   autoStart: { enabled: false, riskClasses: [] },
@@ -377,9 +367,9 @@ describe("Home", () => {
     }
   });
 
-  it("ignores a stale recent-request list response", async () => {
+  it("does not overlap recent-request polls and keeps the newest result", async () => {
     vi.useFakeTimers();
-    const staleResponse = deferred<IntakeRequestSummary[]>();
+    const firstResponse = deferred<IntakeRequestSummary[]>();
     const newerSummary: IntakeRequestSummary = {
       ...summary,
       id: "request-newest",
@@ -388,7 +378,7 @@ describe("Home", () => {
     };
     mocks.listIntakeRequests
       .mockReset()
-      .mockReturnValueOnce(staleResponse.promise)
+      .mockReturnValueOnce(firstResponse.promise)
       .mockResolvedValue([newerSummary]);
 
     const view = renderHome();
@@ -401,12 +391,17 @@ describe("Home", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(8000);
       });
-      expect(mocks.listIntakeRequests).toHaveBeenCalledTimes(2);
+      expect(mocks.listIntakeRequests).toHaveBeenCalledTimes(1);
 
       await act(async () => {
-        staleResponse.resolve([summary]);
+        firstResponse.resolve([summary]);
         await Promise.resolve();
       });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+      });
+      expect(mocks.listIntakeRequests).toHaveBeenCalledTimes(2);
+
       const recent = screen.getByTestId("home-recent");
       expect(within(recent).getByText("Newest request")).toBeDefined();
       expect(
@@ -521,8 +516,10 @@ describe("Home", () => {
       "profile-1",
     );
     expect(screen.queryByRole("radio", { name: /Autonomous/ })).toBeNull();
-    expect(screen.getAllByText("opencode-go/")).toHaveLength(3);
-    expect(screen.getAllByText("deepseek-v4.1-flash")).toHaveLength(3);
+    expect(
+      screen.getByText(/COMBINED · no mandatory specialization/),
+    ).toBeDefined();
+    expect(screen.getByText(/risk classes none/)).toBeDefined();
     await userEvent.type(
       screen.getByLabelText("Your instruction to the Lead"),
       "Add a CSV export endpoint.",
@@ -570,10 +567,9 @@ describe("Home", () => {
       profiles: [
         {
           ...profile,
-          roles: {
-            lead: { ...roleRoute, provider: "provider-a" },
-            implementer: { ...roleRoute, provider: "provider-a" },
-            semanticReviewer: { ...roleRoute, provider: "provider-b" },
+          reviewPolicy: {
+            minimumMode: "COMBINED",
+            requiredSpecializations: [],
           },
           autoStart: { enabled: false, riskClasses: [] },
         },
@@ -859,7 +855,10 @@ describe("Home", () => {
               operations,
               progress,
               autoStart: { enabled: false, riskClasses: [] },
-              implementer: roleRoute,
+              reviewPolicy: {
+                minimumMode: "COMBINED",
+                requiredSpecializations: [],
+              },
               grantTerms: {
                 objectiveClasses: ["feature", "maintenance", "refactor"],
                 riskClasses: ["R0"],

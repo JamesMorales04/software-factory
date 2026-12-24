@@ -116,7 +116,6 @@ struct GateRow {
 
 #[derive(Debug, Clone)]
 struct ModelCallRow {
-    objective_id: String,
     purpose: String,
     state: String,
     usage_known: bool,
@@ -430,7 +429,7 @@ impl Database {
         let reviewer_receipts = latest_candidate_receipts("reviewer");
         let lead_model_calls = model_calls
             .iter()
-            .filter(|call| call.purpose != "semantic_review")
+            .filter(|call| !call.purpose.starts_with("agent:reviewer:"))
             .filter(|call| stage_telemetry::lead_purpose_stage(&call.purpose) == Stage::Lead)
             .cloned()
             .collect::<Vec<_>>();
@@ -441,12 +440,7 @@ impl Database {
             .collect::<Vec<_>>();
         let reviewer_model_calls = model_calls
             .iter()
-            .filter(|call| {
-                call.purpose == "semantic_review"
-                    && latest_candidate.is_some_and(|candidate| {
-                        candidate.id.as_str() == call.objective_id.as_str()
-                    })
-            })
+            .filter(|call| call.purpose.starts_with("agent:reviewer:"))
             .cloned()
             .collect::<Vec<_>>();
 
@@ -1373,15 +1367,13 @@ async fn load_model_calls(
     window: StageWindow,
 ) -> Result<Vec<ModelCallRow>, Error> {
     let rows = sqlx::query::query(
-        "SELECT m.objective_id,m.purpose,m.state,m.usage_known,m.input_tokens,m.output_tokens,
-                m.cost_micros
+        "SELECT m.purpose,m.state,m.usage_known,m.input_tokens,m.output_tokens,m.cost_micros
          FROM model_call_reservations m
          LEFT JOIN lead_requests lr ON lr.id=m.objective_id AND m.role='LEAD'
-         LEFT JOIN candidates cd ON cd.id=m.objective_id AND m.role='SEMANTIC_REVIEWER'
-         LEFT JOIN attempts a ON a.id=cd.attempt_id
-         LEFT JOIN runs r ON r.id=a.run_id
+         LEFT JOIN runs agent_run ON agent_run.campaign_id=m.objective_id AND m.role='AGENT'
          WHERE (m.role='LEAD' AND lr.campaign_id=?1)
-            OR (m.role='SEMANTIC_REVIEWER' AND r.campaign_id=?1)
+            OR (m.role='AGENT' AND m.purpose LIKE 'agent:reviewer:%'
+                AND agent_run.campaign_id=?1)
          ORDER BY m.created_at DESC,m.reservation_id DESC LIMIT ?2",
     )
     .bind(campaign_id)
@@ -1391,7 +1383,6 @@ async fn load_model_calls(
     rows.iter()
         .map(|row| {
             Ok(ModelCallRow {
-                objective_id: row.try_get("objective_id")?,
                 purpose: row.try_get("purpose")?,
                 state: row.try_get("state")?,
                 usage_known: row.try_get::<i64, _>("usage_known")? != 0,
@@ -2122,6 +2113,42 @@ mod tests {
         assert!(second.accepted);
 
         reopened.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn canonical_reviewer_agent_model_calls_feed_the_reviewer_stage_metrics() {
+        let (path, db) = temp_db("canonical-reviewer-calls").await;
+        seed_project_action_campaign(&db).await;
+        seed_accepted_cycle(&db).await;
+        sqlx::query::query(
+            "INSERT INTO model_call_reservations
+             (reservation_id,role,principal_id,project_id,objective_id,scope_id,provider,model,
+              purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
+              max_cost_micros,input_tokens,output_tokens,total_tokens,cost_micros,usage_known,
+              response_text,state,expires_at_ms,created_at,updated_at)
+             VALUES ('reviewer-call','AGENT','reviewer:1','project','campaign','attempt',
+                     'opencode','deepseek-v4.1-flash',
+                     'agent:reviewer:factory.review_receipt.v1',?1,4000,2000,6000,1000,
+                     100,20,120,7,1,'{}','SETTLED',0,
+                     '2026-11-24T10:00:05Z','2026-11-24T10:00:05Z')",
+        )
+        .bind("d".repeat(64))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let view = db.campaign_stage_telemetry("campaign").await.unwrap();
+        let reviewer = stage(&view, Stage::Reviewer);
+        assert_eq!(reviewer.usage.calls, 1);
+        assert_eq!(reviewer.usage.measured_calls, 1);
+        assert_eq!(reviewer.usage.input_tokens, 100);
+        assert_eq!(reviewer.usage.output_tokens, 20);
+        assert_eq!(reviewer.usage.cost_micros, 7);
+        assert_eq!(reviewer.usage.coverage, UsageCoverage::Known);
+        assert_eq!(reviewer.retries, 0);
+
+        db.close().await;
         let _ = std::fs::remove_file(path);
     }
 

@@ -20,78 +20,32 @@ use std::{
 
 const DEFAULT_UID: u32 = 10001;
 
-/// One independent reviewer process identity per required role. Tokens are
-/// generated per identity and never shared across roles.
-const REVIEWER_IDENTITIES: &[(&str, &str, &str, &str)] = &[
-    (
-        "reviewer-functional",
-        "reviewer-functional.token",
-        "reviewer-functional-process",
-        "FUNCTIONAL",
-    ),
-    (
-        "reviewer-architecture",
-        "reviewer-architecture.token",
-        "reviewer-architecture-process",
-        "ARCHITECTURE",
-    ),
-    (
-        "reviewer-code-quality",
-        "reviewer-code-quality.token",
-        "reviewer-code-quality-process",
-        "CODE_QUALITY",
-    ),
-    (
-        "reviewer-security",
-        "reviewer-security.token",
-        "reviewer-security-process",
-        "SECURITY",
-    ),
-    (
-        "reviewer-testing",
-        "reviewer-testing.token",
-        "reviewer-testing-process",
-        "TESTING",
-    ),
-    (
-        "reviewer-operability",
-        "reviewer-operability.token",
-        "reviewer-operability-process",
-        "OPERABILITY",
-    ),
-];
+/// One canonical reviewer process identity. Reviewer specializations are
+/// skills and Core sessions/principals, not separate processes or tokens.
+const REVIEWER_IDENTITY: (&str, &str, &str) = ("reviewer.token", "reviewer-process", "reviewer");
 
 const CORE_SECRETS: &[&str] = &[
     "worker-bootstrap.token",
     "verifier.token",
-    "reviewer-functional.token",
-    "reviewer-architecture.token",
-    "reviewer-code-quality.token",
-    "reviewer-security.token",
-    "reviewer-testing.token",
-    "reviewer-operability.token",
+    "reviewer.token",
     "attempt-grant.key",
     "runtime-broker-environment.token",
 ];
 const WORKER_SECRETS: &[&str] = &[
     "worker-bootstrap.token",
     "worker-registration.key",
-    "supervisor.token",
+    "supervisor-worker.token",
     "runtime-broker-provider.token",
 ];
 const SUPERVISOR_SECRETS: &[&str] = &[
     "supervisor.token",
+    "supervisor-worker.token",
     "attempt-grant.key",
     "supervisor-capability.key",
     "runtime-broker-supervisor.token",
 ];
 const VERIFIER_SECRETS: &[&str] = &["verifier.token", "runtime-broker-verifier.token"];
-const REVIEWER_FUNCTIONAL_SECRETS: &[&str] = &["reviewer-functional.token"];
-const REVIEWER_ARCHITECTURE_SECRETS: &[&str] = &["reviewer-architecture.token"];
-const REVIEWER_CODE_QUALITY_SECRETS: &[&str] = &["reviewer-code-quality.token"];
-const REVIEWER_SECURITY_SECRETS: &[&str] = &["reviewer-security.token"];
-const REVIEWER_TESTING_SECRETS: &[&str] = &["reviewer-testing.token"];
-const REVIEWER_OPERABILITY_SECRETS: &[&str] = &["reviewer-operability.token"];
+const REVIEWER_SECRETS: &[&str] = &["reviewer.token"];
 const RUNTIME_SECRETS: &[&str] = &[
     "runtime-broker-supervisor.token",
     "runtime-broker-verifier.token",
@@ -148,46 +102,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             secrets: VERIFIER_SECRETS,
         },
         Placement {
-            directory: config_dir(
-                "FACTORY_CONFIG_REVIEWER_FUNCTIONAL_DIR",
-                "/config-reviewer-functional",
-            ),
-            secrets: REVIEWER_FUNCTIONAL_SECRETS,
-        },
-        Placement {
-            directory: config_dir(
-                "FACTORY_CONFIG_REVIEWER_ARCHITECTURE_DIR",
-                "/config-reviewer-architecture",
-            ),
-            secrets: REVIEWER_ARCHITECTURE_SECRETS,
-        },
-        Placement {
-            directory: config_dir(
-                "FACTORY_CONFIG_REVIEWER_CODE_QUALITY_DIR",
-                "/config-reviewer-code-quality",
-            ),
-            secrets: REVIEWER_CODE_QUALITY_SECRETS,
-        },
-        Placement {
-            directory: config_dir(
-                "FACTORY_CONFIG_REVIEWER_SECURITY_DIR",
-                "/config-reviewer-security",
-            ),
-            secrets: REVIEWER_SECURITY_SECRETS,
-        },
-        Placement {
-            directory: config_dir(
-                "FACTORY_CONFIG_REVIEWER_TESTING_DIR",
-                "/config-reviewer-testing",
-            ),
-            secrets: REVIEWER_TESTING_SECRETS,
-        },
-        Placement {
-            directory: config_dir(
-                "FACTORY_CONFIG_REVIEWER_OPERABILITY_DIR",
-                "/config-reviewer-operability",
-            ),
-            secrets: REVIEWER_OPERABILITY_SECRETS,
+            directory: config_dir("FACTORY_CONFIG_REVIEWER_DIR", "/config-reviewer"),
+            secrets: REVIEWER_SECRETS,
         },
         Placement {
             directory: config_dir("FACTORY_CONFIG_RUNTIME_DIR", "/config-runtime"),
@@ -204,6 +120,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for retired in RETIRED_SECRETS {
             let _ = fs::remove_file(placement.directory.join(retired));
         }
+        // Remove non-shared copies of active role credentials; callers receive
+        // only the secrets assigned to their own placement.
+        if !placement.secrets.contains(&"supervisor.token") {
+            let _ = fs::remove_file(placement.directory.join("supervisor.token"));
+        }
     }
     for directory in [&data, &projects, &provider_sessions, &office_socket] {
         prepare_directory(directory, uid)?;
@@ -212,11 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // code file left in an older data volume.
     let _ = fs::remove_file(data.join("enrollment-code"));
     prepare_directory(&codex_home, uid)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&codex_home, fs::Permissions::from_mode(0o700))?;
-    }
+    fs::set_permissions(&codex_home, fs::Permissions::from_mode(0o700))?;
     // The dedicated Office socket volume is shared with the Tailscale
     // container, whose root is mapped outside Core's UID in rootless Podman.
     fs::set_permissions(&office_socket, fs::Permissions::from_mode(0o755))?;
@@ -259,16 +176,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !core_config_dir.is_absolute() {
         return Err("FACTORY_CORE_CONFIG_DIR must be absolute".into());
     }
-    let identities = REVIEWER_IDENTITIES
-        .iter()
-        .map(|(_, token, principal, role)| {
-            serde_json::json!({
-                "principalId": principal,
-                "role": role,
-                "tokenFile": core_config_dir.join(token).to_string_lossy(),
-            })
-        })
-        .collect::<Vec<_>>();
+    let (token, principal, _) = REVIEWER_IDENTITY;
+    let identities = vec![serde_json::json!({
+        "principalId": principal,
+        "tokenFile": core_config_dir.join(token).to_string_lossy(),
+    })];
     let identities_json = serde_json::to_string_pretty(&identities)?;
     let identities_path =
         config_dir("FACTORY_CONFIG_CORE_DIR", "/config-core").join("reviewer-identities.json");
@@ -376,10 +288,8 @@ fn random_hex(bytes: usize) -> Result<String, Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CORE_SECRETS, OPENSPEC_SECRETS, RETIRED_SECRETS, REVIEWER_ARCHITECTURE_SECRETS,
-        REVIEWER_CODE_QUALITY_SECRETS, REVIEWER_FUNCTIONAL_SECRETS, REVIEWER_IDENTITIES,
-        REVIEWER_OPERABILITY_SECRETS, REVIEWER_SECURITY_SECRETS, REVIEWER_TESTING_SECRETS,
-        RUNTIME_SECRETS, SUPERVISOR_SECRETS, VERIFIER_SECRETS, WORKER_SECRETS,
+        CORE_SECRETS, OPENSPEC_SECRETS, RETIRED_SECRETS, REVIEWER_SECRETS, RUNTIME_SECRETS,
+        SUPERVISOR_SECRETS, VERIFIER_SECRETS, WORKER_SECRETS,
     };
 
     fn placements() -> Vec<&'static [&'static str]> {
@@ -388,12 +298,7 @@ mod tests {
             WORKER_SECRETS,
             SUPERVISOR_SECRETS,
             VERIFIER_SECRETS,
-            REVIEWER_FUNCTIONAL_SECRETS,
-            REVIEWER_ARCHITECTURE_SECRETS,
-            REVIEWER_CODE_QUALITY_SECRETS,
-            REVIEWER_SECURITY_SECRETS,
-            REVIEWER_TESTING_SECRETS,
-            REVIEWER_OPERABILITY_SECRETS,
+            REVIEWER_SECRETS,
             RUNTIME_SECRETS,
             OPENSPEC_SECRETS,
         ]
@@ -424,6 +329,7 @@ mod tests {
             "attempt-grant.key",
             "runtime-broker-environment.token",
             "supervisor.token",
+            "supervisor-worker.token",
             "supervisor-capability.key",
             "runtime-broker-provider.token",
             "runtime-broker-supervisor.token",
@@ -436,14 +342,19 @@ mod tests {
                 "internal secret {secret} must still be placed"
             );
         }
-        for (_, token, principal, role) in REVIEWER_IDENTITIES {
-            assert!(!token.is_empty() && !principal.is_empty() && !role.is_empty());
-            assert!(
-                placements()
-                    .iter()
-                    .any(|placement| placement.contains(token)),
-                "reviewer token {token} must be placed"
-            );
-        }
+        assert!(REVIEWER_SECRETS.contains(&"reviewer.token"));
+        assert!(
+            placements()
+                .iter()
+                .any(|placement| placement.contains(&"reviewer.token"))
+        );
+    }
+
+    #[test]
+    fn supervisor_admin_token_is_not_shared_with_the_worker() {
+        assert!(WORKER_SECRETS.contains(&"supervisor-worker.token"));
+        assert!(!WORKER_SECRETS.contains(&"supervisor.token"));
+        assert!(SUPERVISOR_SECRETS.contains(&"supervisor.token"));
+        assert!(SUPERVISOR_SECRETS.contains(&"supervisor-worker.token"));
     }
 }

@@ -9,10 +9,90 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::agent_handoff::HandoffState;
+use crate::agent_roles::ReviewerSpecialization;
 use crate::db::{
     AgentCampaignFactsView, AgentCampaignRuntimeState, AgentHandoffReceiptView, AgentHandoffRecord,
     AgentLease, AgentSchedulerPolicy, AgentSession, AgentSupervisionRecords, NewRoleUsageOwned,
+    RoleVerdict,
 };
+use crate::execution_profile::ReviewMode;
+
+/// Wire projection of the reviewer execution mode. It mirrors
+/// `execution_profile::ReviewMode` without requiring a ts-rs derive on the
+/// domain type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReviewerMode {
+    Combined,
+    Independent,
+}
+
+impl ReviewerMode {
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "COMBINED" => Some(Self::Combined),
+            "INDEPENDENT" => Some(Self::Independent),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Combined => "COMBINED",
+            Self::Independent => "INDEPENDENT",
+        }
+    }
+}
+
+impl From<ReviewMode> for ReviewerMode {
+    fn from(mode: ReviewMode) -> Self {
+        match mode {
+            ReviewMode::Combined => Self::Combined,
+            ReviewMode::Independent => Self::Independent,
+        }
+    }
+}
+
+/// Exact frozen skill revision + content digest used by a role session.
+/// Persisted rows store `skill_id@revision_id` in `skill_revisions_json` and
+/// the parallel content digest in `skill_hashes_json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenSkillRevision {
+    pub revision_id: String,
+    pub skill_id: String,
+    pub content_sha256: String,
+}
+
+fn optional_text(value: &str) -> Option<String> {
+    if value.trim().is_empty() {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+fn project_skill_revisions(revisions: &[String], hashes: &[String]) -> Vec<FrozenSkillRevision> {
+    revisions
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let (skill_id, revision_id) = match value.split_once('@') {
+                Some((skill_id, revision_id)) => (skill_id.to_owned(), revision_id.to_owned()),
+                None => (value.clone(), String::new()),
+            };
+            FrozenSkillRevision {
+                revision_id,
+                skill_id,
+                content_sha256: hashes.get(index).cloned().unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+fn parse_reviewer_specialization(value: &str) -> Option<ReviewerSpecialization> {
+    ReviewerSpecialization::parse(value)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -176,6 +256,13 @@ pub struct AgentSessionDto {
     pub state: String,
     pub provider: String,
     pub model: String,
+    pub prompt_bundle_revision: Option<String>,
+    pub prompt_bundle_sha256: Option<String>,
+    pub schema_id: Option<String>,
+    pub schema_sha256: Option<String>,
+    pub skill_revisions: Vec<FrozenSkillRevision>,
+    pub reviewer_mode: Option<ReviewerMode>,
+    pub reviewer_specialization: Option<ReviewerSpecialization>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -195,6 +282,18 @@ impl From<&AgentSession> for AgentSessionDto {
             state: session.state.clone(),
             provider: session.provider.clone(),
             model: session.model.clone(),
+            prompt_bundle_revision: optional_text(&session.prompt_bundle_revision),
+            prompt_bundle_sha256: optional_text(&session.prompt_bundle_sha256),
+            schema_id: optional_text(&session.schema_id),
+            schema_sha256: optional_text(&session.schema_sha256),
+            skill_revisions: project_skill_revisions(
+                &session.skill_revisions,
+                &session.skill_hashes,
+            ),
+            reviewer_mode: ReviewerMode::from_stored(&session.reviewer_mode),
+            reviewer_specialization: parse_reviewer_specialization(
+                &session.reviewer_specialization,
+            ),
             created_at: session.created_at.clone(),
             updated_at: session.updated_at.clone(),
         }
@@ -371,6 +470,14 @@ pub struct AgentRoleUsageDto {
     pub provider: String,
     pub model: String,
     pub purpose: String,
+    pub role_definition_revision: u32,
+    pub prompt_bundle_revision: Option<String>,
+    pub prompt_bundle_sha256: Option<String>,
+    pub schema_id: Option<String>,
+    pub schema_sha256: Option<String>,
+    pub skill_revisions: Vec<FrozenSkillRevision>,
+    pub reviewer_mode: Option<ReviewerMode>,
+    pub reviewer_specialization: Option<ReviewerSpecialization>,
     #[ts(type = "number")]
     pub input_tokens: u64,
     #[ts(type = "number")]
@@ -396,6 +503,14 @@ impl From<&NewRoleUsageOwned> for AgentRoleUsageDto {
             provider: usage.provider.clone(),
             model: usage.model.clone(),
             purpose: usage.purpose.clone(),
+            role_definition_revision: usage.role_definition_revision,
+            prompt_bundle_revision: optional_text(&usage.prompt_bundle_revision),
+            prompt_bundle_sha256: optional_text(&usage.prompt_bundle_sha256),
+            schema_id: optional_text(&usage.schema_id),
+            schema_sha256: optional_text(&usage.schema_sha256),
+            skill_revisions: project_skill_revisions(&usage.skill_revisions, &usage.skill_hashes),
+            reviewer_mode: ReviewerMode::from_stored(&usage.reviewer_mode),
+            reviewer_specialization: parse_reviewer_specialization(&usage.reviewer_specialization),
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             cost_micros: usage.cost_micros,
@@ -403,6 +518,62 @@ impl From<&NewRoleUsageOwned> for AgentRoleUsageDto {
             usage_known: usage.usage_known,
             outcome: usage.outcome.clone(),
             created_at: usage.created_at.clone(),
+        }
+    }
+}
+
+/// Read-only projection of one durable `role_verdicts` row. It never exposes
+/// the raw output body; callers that need the output use the Core-owned
+/// `role_verdict_with_output` path after authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentVerdictDto {
+    pub verdict_id: String,
+    pub handoff_id: String,
+    pub role: String,
+    pub session_id: String,
+    pub schema: String,
+    pub output_sha256: String,
+    pub validation: String,
+    pub detail: String,
+    pub role_definition_revision: u32,
+    pub route_revision: u32,
+    pub prompt_bundle_revision: Option<String>,
+    pub prompt_bundle_sha256: Option<String>,
+    pub schema_id: Option<String>,
+    pub schema_sha256: Option<String>,
+    pub skill_revisions: Vec<FrozenSkillRevision>,
+    pub reviewer_mode: Option<ReviewerMode>,
+    pub reviewer_specialization: Option<ReviewerSpecialization>,
+    pub created_at: String,
+}
+
+impl From<&RoleVerdict> for AgentVerdictDto {
+    fn from(verdict: &RoleVerdict) -> Self {
+        Self {
+            verdict_id: verdict.verdict_id.clone(),
+            handoff_id: verdict.handoff_id.clone(),
+            role: verdict.role.clone(),
+            session_id: verdict.session_id.clone(),
+            schema: verdict.schema.clone(),
+            output_sha256: verdict.output_sha256.clone(),
+            validation: verdict.validation.clone(),
+            detail: verdict.detail.clone(),
+            role_definition_revision: verdict.role_definition_revision,
+            route_revision: verdict.route_revision,
+            prompt_bundle_revision: optional_text(&verdict.prompt_bundle_revision),
+            prompt_bundle_sha256: optional_text(&verdict.prompt_bundle_sha256),
+            schema_id: optional_text(&verdict.schema_id),
+            schema_sha256: optional_text(&verdict.schema_sha256),
+            skill_revisions: project_skill_revisions(
+                &verdict.skill_revisions,
+                &verdict.skill_hashes,
+            ),
+            reviewer_mode: ReviewerMode::from_stored(&verdict.reviewer_mode),
+            reviewer_specialization: parse_reviewer_specialization(
+                &verdict.reviewer_specialization,
+            ),
+            created_at: verdict.created_at.clone(),
         }
     }
 }
@@ -690,9 +861,11 @@ mod bindings {
         let path = directory.join("agentRuntime.ts");
         let cfg = Config::default();
         let mut output = String::from(
-            "// @generated by the repository ts-rs codegen test from\n// native/src/agent_runtime/api.rs. Do not edit.\n// Regenerate with scripts/ci/check-agent-runtime-generated.sh when the Office lane consumes these DTOs.\n\n",
+            "// @generated by the repository ts-rs codegen test from\n// native/src/agent_runtime/api.rs. Do not edit.\n// Regenerate with scripts/ci/check-agent-runtime-generated.sh when the Office lane consumes these DTOs.\n\nimport type { ReviewerSpecialization } from \"./agentRoles\";\n\n",
         );
         for declaration in [
+            ReviewerMode::decl(&cfg),
+            FrozenSkillRevision::decl(&cfg),
             AgentHandoffSummaryDto::decl(&cfg),
             AgentHandoffReceiptDto::decl(&cfg),
             AgentHandoffDetailDto::decl(&cfg),
@@ -702,6 +875,7 @@ mod bindings {
             AgentRuntimeStateDto::decl(&cfg),
             AgentSchedulerPolicyDto::decl(&cfg),
             AgentRoleUsageDto::decl(&cfg),
+            AgentVerdictDto::decl(&cfg),
             AgentRuntimeStatusDto::decl(&cfg),
             AgentFindingDto::decl(&cfg),
             AgentProposalDto::decl(&cfg),
@@ -710,9 +884,190 @@ mod bindings {
             AgentWorkUnitRecord::decl(&cfg),
             AgentWorkGraphMaterialization::decl(&cfg),
         ] {
+            output.push_str("export ");
             output.push_str(&declaration);
-            output.push('\n');
+            output.push_str("\n\n");
         }
-        std::fs::write(path, output).expect("agent runtime bindings");
+        let body = output
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let normalized = format!("{}\n", body.trim_end());
+        std::fs::write(path, normalized).expect("agent runtime bindings");
+    }
+
+    fn session_fixture() -> AgentSession {
+        AgentSession {
+            session_id: "session-1".into(),
+            campaign_id: "campaign-1".into(),
+            operation_id: "operation-1".into(),
+            role: "reviewer".into(),
+            identity_id: "identity-1".into(),
+            principal_id: "principal-1".into(),
+            role_definition_revision: 1,
+            route_revision: 4,
+            tool_pack: "REVIEW".into(),
+            state: "ACTIVE".into(),
+            provider: "opencode-go".into(),
+            model: "deepseek-v4.1-flash".into(),
+            prompt_bundle_revision: "bundle-rev-1".into(),
+            prompt_bundle_sha256: "a".repeat(64),
+            skill_revisions: vec![
+                "role/reviewer/base@rev-1".into(),
+                "role/reviewer/security@rev-2".into(),
+            ],
+            skill_hashes: vec!["b".repeat(64), "c".repeat(64)],
+            schema_id: "factory.review_receipt.v1".into(),
+            schema_sha256: "d".repeat(64),
+            reviewer_mode: "INDEPENDENT".into(),
+            reviewer_specialization: "security".into(),
+            created_at: "2026-12-23T00:00:00Z".into(),
+            updated_at: "2026-12-23T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn session_projection_exposes_persisted_bundle_schema_skill_and_reviewer_metadata() {
+        let dto = AgentSessionDto::from(&session_fixture());
+        assert_eq!(dto.prompt_bundle_revision.as_deref(), Some("bundle-rev-1"));
+        assert_eq!(
+            dto.prompt_bundle_sha256.as_deref(),
+            Some("a".repeat(64).as_str())
+        );
+        assert_eq!(dto.schema_id.as_deref(), Some("factory.review_receipt.v1"));
+        assert_eq!(dto.schema_sha256.as_deref(), Some("d".repeat(64).as_str()));
+        assert_eq!(
+            dto.skill_revisions,
+            vec![
+                FrozenSkillRevision {
+                    revision_id: "rev-1".into(),
+                    skill_id: "role/reviewer/base".into(),
+                    content_sha256: "b".repeat(64),
+                },
+                FrozenSkillRevision {
+                    revision_id: "rev-2".into(),
+                    skill_id: "role/reviewer/security".into(),
+                    content_sha256: "c".repeat(64),
+                },
+            ]
+        );
+        assert_eq!(dto.reviewer_mode, Some(ReviewerMode::Independent));
+        assert_eq!(
+            dto.reviewer_specialization,
+            Some(ReviewerSpecialization::Security)
+        );
+        let json = serde_json::to_value(&dto).expect("session projection JSON");
+        assert_eq!(json["reviewerMode"], "INDEPENDENT");
+    }
+
+    #[test]
+    fn empty_session_metadata_projects_as_absent_not_invented() {
+        let mut session = session_fixture();
+        session.prompt_bundle_revision.clear();
+        session.prompt_bundle_sha256.clear();
+        session.skill_revisions.clear();
+        session.skill_hashes.clear();
+        session.schema_id.clear();
+        session.schema_sha256.clear();
+        session.reviewer_mode.clear();
+        session.reviewer_specialization.clear();
+        let dto = AgentSessionDto::from(&session);
+        assert_eq!(dto.prompt_bundle_revision, None);
+        assert_eq!(dto.prompt_bundle_sha256, None);
+        assert_eq!(dto.schema_id, None);
+        assert_eq!(dto.schema_sha256, None);
+        assert!(dto.skill_revisions.is_empty());
+        assert_eq!(dto.reviewer_mode, None);
+        assert_eq!(dto.reviewer_specialization, None);
+    }
+
+    #[test]
+    fn role_usage_and_verdict_project_the_same_frozen_metadata() {
+        let session = session_fixture();
+        let usage = NewRoleUsageOwned {
+            role: session.role.clone(),
+            session_id: Some(session.session_id.clone()),
+            handoff_id: Some("handoff-1".into()),
+            campaign_id: session.campaign_id.clone(),
+            operation_id: session.operation_id.clone(),
+            route_revision: session.route_revision,
+            provider: session.provider.clone(),
+            model: session.model.clone(),
+            purpose: "review".into(),
+            input_tokens: 10,
+            output_tokens: 20,
+            cost_micros: 30,
+            latency_ms: 40,
+            usage_known: true,
+            outcome: "COMPLETED".into(),
+            created_at: "2026-12-23T00:00:01Z".into(),
+            role_definition_revision: session.role_definition_revision,
+            prompt_bundle_revision: session.prompt_bundle_revision.clone(),
+            prompt_bundle_sha256: session.prompt_bundle_sha256.clone(),
+            skill_revisions: session.skill_revisions.clone(),
+            skill_hashes: session.skill_hashes.clone(),
+            schema_id: session.schema_id.clone(),
+            schema_sha256: session.schema_sha256.clone(),
+            reviewer_mode: session.reviewer_mode.clone(),
+            reviewer_specialization: session.reviewer_specialization.clone(),
+        };
+        let usage_dto = AgentRoleUsageDto::from(&usage);
+        assert_eq!(usage_dto.role_definition_revision, 1);
+        assert_eq!(
+            usage_dto.prompt_bundle_sha256.as_deref(),
+            Some("a".repeat(64).as_str())
+        );
+        assert_eq!(
+            usage_dto.schema_id.as_deref(),
+            Some("factory.review_receipt.v1")
+        );
+        assert_eq!(usage_dto.skill_revisions.len(), 2);
+        assert_eq!(usage_dto.reviewer_mode, Some(ReviewerMode::Independent));
+        assert_eq!(
+            usage_dto.reviewer_specialization,
+            Some(ReviewerSpecialization::Security)
+        );
+
+        let verdict = RoleVerdict {
+            verdict_id: "verdict-1".into(),
+            handoff_id: "handoff-1".into(),
+            role: session.role.clone(),
+            session_id: session.session_id.clone(),
+            schema: session.schema_id.clone(),
+            output_sha256: "e".repeat(64),
+            validation: "VALID".into(),
+            detail: "validated".into(),
+            role_definition_revision: session.role_definition_revision,
+            route_revision: session.route_revision,
+            prompt_bundle_revision: session.prompt_bundle_revision.clone(),
+            prompt_bundle_sha256: session.prompt_bundle_sha256.clone(),
+            skill_revisions: session.skill_revisions.clone(),
+            skill_hashes: session.skill_hashes.clone(),
+            schema_id: session.schema_id.clone(),
+            schema_sha256: session.schema_sha256.clone(),
+            reviewer_mode: session.reviewer_mode.clone(),
+            reviewer_specialization: session.reviewer_specialization.clone(),
+            created_at: "2026-12-23T00:00:02Z".into(),
+        };
+        let verdict_dto = AgentVerdictDto::from(&verdict);
+        assert_eq!(
+            verdict_dto.schema_id.as_deref(),
+            Some(session.schema_id.as_str())
+        );
+        assert_eq!(
+            verdict_dto.schema_sha256.as_deref(),
+            Some("d".repeat(64).as_str())
+        );
+        assert_eq!(
+            verdict_dto.prompt_bundle_revision.as_deref(),
+            Some("bundle-rev-1")
+        );
+        assert_eq!(verdict_dto.skill_revisions, usage_dto.skill_revisions);
+        assert_eq!(verdict_dto.reviewer_mode, Some(ReviewerMode::Independent));
+        assert_eq!(
+            verdict_dto.reviewer_specialization,
+            Some(ReviewerSpecialization::Security)
+        );
     }
 }

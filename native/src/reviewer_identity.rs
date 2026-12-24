@@ -1,7 +1,8 @@
 //! Trusted reviewer identity configuration.
 //!
-//! Compose provisions one token, principal and role per reviewer process. Core
-//! authenticates the token and derives the principal and role from this trusted
+//! Compose provisions one canonical reviewer token and principal. Reviewer
+//! specializations are Core-issued sessions/principals, not process roles. Core
+//! authenticates the process token and derives the principal from this trusted
 //! configuration; a receipt can never choose its own identity. Tokens are held
 //! only in memory and are registered with telemetry redaction by the caller.
 
@@ -21,14 +22,15 @@ const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ReviewerIdentityConfig {
     principal_id: String,
-    role: ReviewerRole,
+    #[serde(default)]
+    role: Option<ReviewerRole>,
     token_file: String,
 }
 
 #[derive(Clone)]
 pub struct ReviewerIdentity {
     principal_id: String,
-    role: ReviewerRole,
+    role: Option<ReviewerRole>,
     token: String,
 }
 
@@ -37,7 +39,7 @@ impl ReviewerIdentity {
         &self.principal_id
     }
 
-    pub fn role(&self) -> ReviewerRole {
+    pub fn role(&self) -> Option<ReviewerRole> {
         self.role
     }
 }
@@ -49,9 +51,8 @@ pub struct ReviewerIdentitySet {
 
 impl ReviewerIdentitySet {
     /// Load trusted identities from `FACTORY_REVIEWER_IDENTITIES_JSON` or
-    /// `FACTORY_REVIEWER_IDENTITIES_FILE`. A single legacy identity is accepted
-    /// only when neither variable is configured; it is always Functional and
-    /// therefore cannot staff a multi-role plan.
+    /// `FACTORY_REVIEWER_IDENTITIES_FILE`, or from the single canonical process
+    /// credential when neither variable is configured.
     pub fn from_env() -> Result<Self, String> {
         let raw = std::env::var("FACTORY_REVIEWER_IDENTITIES_JSON").ok();
         let file = std::env::var("FACTORY_REVIEWER_IDENTITIES_FILE").ok();
@@ -95,11 +96,20 @@ impl ReviewerIdentitySet {
             )?;
             material.push((config.principal_id, config.role, token));
         }
-        Self::from_material(material)
+        Self::from_entries(material)
     }
 
     /// Validated constructor shared by configuration loading and tests.
     pub fn from_material(material: Vec<(String, ReviewerRole, String)>) -> Result<Self, String> {
+        Self::from_entries(
+            material
+                .into_iter()
+                .map(|(principal, role, token)| (principal, Some(role), token))
+                .collect(),
+        )
+    }
+
+    fn from_entries(material: Vec<(String, Option<ReviewerRole>, String)>) -> Result<Self, String> {
         if material.is_empty() || material.len() > MAX_IDENTITIES {
             return Err("reviewer identities configuration is empty or exceeds its bound".into());
         }
@@ -117,8 +127,10 @@ impl ReviewerIdentitySet {
             if !principals.insert(principal_id.clone()) {
                 return Err("reviewer principals must be unique".into());
             }
-            if !roles.insert(role) {
-                return Err("each reviewer role must have exactly one identity".into());
+            if let Some(role) = role
+                && !roles.insert(role)
+            {
+                return Err("each reviewer specialization must have at most one identity".into());
             }
             if token.len() < MIN_TOKEN_BYTES {
                 return Err("reviewer identity token is too short".into());
@@ -148,7 +160,7 @@ impl ReviewerIdentitySet {
         Ok(Self {
             identities: vec![ReviewerIdentity {
                 principal_id: principal,
-                role: ReviewerRole::Functional,
+                role: None,
                 token,
             }],
         })
@@ -175,32 +187,22 @@ impl ReviewerIdentitySet {
     pub fn role_principals(&self) -> BTreeMap<ReviewerRole, String> {
         self.identities
             .iter()
-            .map(|identity| (identity.role, identity.principal_id.clone()))
+            .filter_map(|identity| {
+                identity
+                    .role
+                    .map(|role| (role, identity.principal_id.clone()))
+            })
             .collect()
     }
 
-    /// Fail closed unless every required role has one distinct identity.
-    /// The message describes identity/process independence only.
+    /// Fail closed unless the deployment has at least one authenticated
+    /// reviewer identity and the plan itself is valid. Independence is bound
+    /// to Core sessions/principals and receipts per specialization, not to
+    /// provider/model or a process per specialization.
     pub fn validate_plan(&self, plan: &ReviewerPlan) -> Result<(), String> {
         plan.validate()?;
-        let principals = self.role_principals();
-        let missing = plan
-            .required
-            .iter()
-            .filter(|role| !principals.contains_key(role))
-            .map(|role| format!("{role:?}"))
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            return Err(format!(
-                "reviewer independence requires {} distinct authenticated reviewer identities in separate processes for roles {}; this deployment is missing {}",
-                plan.required_count(),
-                plan.required
-                    .iter()
-                    .map(|role| format!("{role:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                missing.join(", ")
-            ));
+        if self.identities.is_empty() {
+            return Err("reviewer independence requires an authenticated reviewer identity".into());
         }
         Ok(())
     }
@@ -212,7 +214,24 @@ impl ReviewerIdentitySet {
         model: &str,
     ) -> Result<Vec<ReviewerIdentityAssignment>, String> {
         self.validate_plan(plan)?;
-        identity_assignments(plan, provider, model, &self.role_principals())
+        let base = self
+            .identities
+            .first()
+            .map(|identity| identity.principal_id.clone())
+            .ok_or_else(|| "reviewer identity is missing".to_string())?;
+        let principal = self
+            .identities
+            .iter()
+            .find(|identity| identity.role.is_none())
+            .map(|identity| identity.principal_id.clone())
+            .unwrap_or(base);
+        let mut principals = self.role_principals();
+        for role in &plan.required {
+            principals.entry(*role).or_insert_with(|| {
+                format!("{principal}:{}", crate::review_roles::role_slug(*role))
+            });
+        }
+        identity_assignments(plan, provider, model, &principals)
     }
 }
 
@@ -242,18 +261,14 @@ mod tests {
         )
     }
 
-    fn config(token: &std::path::Path, principal: &str, role: &str) -> String {
-        format!("[{}]", config_entry(token, principal, role))
-    }
-
     #[test]
     fn parses_unique_identities_and_authenticates_each_token() {
         let functional = token_file("functional-token-aaaaaaaaaaaaaaaaaaaa");
         let security = token_file("security-token-bbbbbbbbbbbbbbbbbbbbbb");
         let raw = format!(
             "[{},{}]",
-            config_entry(&functional, "reviewer-functional", "FUNCTIONAL"),
-            config_entry(&security, "reviewer-security", "SECURITY")
+            config_entry(&functional, "reviewer-specialty-functional", "FUNCTIONAL"),
+            config_entry(&security, "reviewer-specialty-security", "SECURITY")
         );
         let set = ReviewerIdentitySet::from_json(&raw).unwrap();
         assert_eq!(set.principals().count(), 2);
@@ -261,7 +276,7 @@ mod tests {
             set.authenticate("security-token-bbbbbbbbbbbbbbbbbbbbbb")
                 .unwrap()
                 .role(),
-            ReviewerRole::Security
+            Some(ReviewerRole::Security)
         );
         assert!(set.authenticate("unknown").is_none());
         let _ = std::fs::remove_file(functional);
@@ -274,8 +289,8 @@ mod tests {
         let second = token_file("shared-token-aaaaaaaaaaaaaaaaaaaaaa");
         let duplicate_token = format!(
             "[{},{}]",
-            config_entry(&first, "reviewer-functional", "FUNCTIONAL"),
-            config_entry(&second, "reviewer-security", "SECURITY")
+            config_entry(&first, "reviewer-specialty-functional", "FUNCTIONAL"),
+            config_entry(&second, "reviewer-specialty-security", "SECURITY")
         );
         assert!(ReviewerIdentitySet::from_json(&duplicate_token).is_err());
         let other = token_file("other-token-ccccccccccccccccccccccc");
@@ -291,19 +306,24 @@ mod tests {
     }
 
     #[test]
-    fn plan_validation_fails_closed_for_a_missing_role() {
-        let functional = token_file("functional-token-aaaaaaaaaaaaaaaaaaaa");
-        let set = ReviewerIdentitySet::from_json(&config(
-            &functional,
-            "reviewer-functional",
-            "FUNCTIONAL",
-        ))
-        .unwrap();
+    fn single_reviewer_identity_covers_the_plan_with_core_sessions() {
+        let reviewer = token_file("reviewer-token-aaaaaaaaaaaaaaaaaaaaaa");
+        let raw = format!(
+            r#"[{{"principalId":"reviewer-process","tokenFile":"{}"}}]"#,
+            reviewer.display()
+        );
+        let set = ReviewerIdentitySet::from_json(&raw).unwrap();
         let plan = ReviewerPlan::for_lane(crate::planning::PlanningLane::FormalSpec, false);
-        let error = set.validate_plan(&plan).unwrap_err();
-        assert!(error.contains("distinct authenticated reviewer identities"));
-        assert!(!error.to_lowercase().contains("model"));
-        assert!(!error.to_lowercase().contains("provider"));
-        let _ = std::fs::remove_file(functional);
+        set.validate_plan(&plan).unwrap();
+        let assignments = set
+            .assignments_for_plan(&plan, "codex", "gpt-6-luna")
+            .unwrap();
+        assert_eq!(assignments.len(), plan.required.len());
+        let principals = assignments
+            .iter()
+            .map(|assignment| assignment.principal_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(principals.len(), assignments.len());
+        let _ = std::fs::remove_file(reviewer);
     }
 }

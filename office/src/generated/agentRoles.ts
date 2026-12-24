@@ -18,7 +18,7 @@ export type SupervisorInterventionMode = "PROPOSAL_ONLY" | "PROPOSAL_WITH_BOUNDE
 
 export type AgentConcurrencyLimitSource = "ROLE" | "IMPLEMENTER_POLICY" | "REVIEWER_POLICY";
 
-export type AgentRoleBlockerCode = "ROLE_DISABLED" | "PROVIDER_NOT_CONFIGURED" | "PROVIDER_DISABLED" | "PROVIDER_CREDENTIAL_MISSING" | "MODEL_NOT_ADVERTISED" | "MODEL_CAPABILITY_UNKNOWN" | "ROLE_CAPABILITY_UNVERIFIED" | "ROLE_CAPABILITY_FAILED" | "STRUCTURED_OUTPUT_UNSUPPORTED" | "TOOL_CALLS_UNSUPPORTED" | "FALLBACK_NOT_PERMITTED" | "FALLBACK_UNAVAILABLE";
+export type AgentRoleBlockerCode = "ROLE_DISABLED" | "PROVIDER_NOT_CONFIGURED" | "PROVIDER_DISABLED" | "PROVIDER_CREDENTIAL_MISSING" | "MODEL_NOT_ADVERTISED" | "MODEL_CAPABILITY_UNKNOWN" | "ROLE_CAPABILITY_UNVERIFIED" | "ROLE_CAPABILITY_FAILED" | "STRUCTURED_OUTPUT_UNSUPPORTED" | "TOOL_CALLS_UNSUPPORTED" | "FALLBACK_NOT_PERMITTED" | "FALLBACK_UNAVAILABLE" | "ADAPTER_UNSUPPORTED";
 
 export type AgentValueSource = "EXPLICIT" | "DEFAULT" | "SEEDED_DEFAULT" | "POLICY_CEILING" | "MODEL_CAPABILITY" | "ROLE_DEFINITION";
 
@@ -42,7 +42,11 @@ export type AgentCapabilityProbeView = { probeId: string, provider: string, mode
 
 export type AgentModelCapabilities = { provider: string, model: string, declaredSupportsStructuredOutput: boolean, declaredSupportsToolCalls: boolean, declaredMaxContextTokens: number, declaredMaxOutputTokens: number, declarationSource: string, verifiedSupportsStructuredOutput: boolean, verifiedSupportsToolCalls: boolean, verifiedAt: string, verificationSource: string, evidenceRef: string, verificationState: AgentCapabilityVerificationState, lastProbeId: string | null, lastProbeAt: string | null, updatedAt: string, };
 
-export type AgentRoleConfigView = { role: string, definition: AgentRoleDefinition, configuredRoute: AgentRoleRoute, effectiveRoute: AgentRoleRoute, defaultRoute: AgentRoleRoute, source: AgentConfigSource, isDefault: boolean, revision: number, currentUpdatedAt: string, defaultRevision: number, defaultUpdatedAt: string, capabilities: AgentModelCapabilities | null, fieldSources: AgentRoleFieldSources, executable: boolean, blockers: Array<AgentRoleBlocker>, effectiveMaxConcurrency: number, concurrencyLimitSource: AgentConcurrencyLimitSource, };
+export type ReviewerSpecialization = "functional" | "architecture" | "code_quality" | "security" | "testing" | "operability";
+
+export type ReviewerRouteOverride = { specialization: ReviewerSpecialization, provider: string, model: string, thinking: AgentThinking, revision: number, source: AgentConfigSource, updatedAt: string, };
+
+export type AgentRoleConfigView = { role: string, definition: AgentRoleDefinition, configuredRoute: AgentRoleRoute, effectiveRoute: AgentRoleRoute, defaultRoute: AgentRoleRoute, source: AgentConfigSource, isDefault: boolean, revision: number, currentUpdatedAt: string, defaultRevision: number, defaultUpdatedAt: string, capabilities: AgentModelCapabilities | null, fieldSources: AgentRoleFieldSources, executable: boolean, blockers: Array<AgentRoleBlocker>, effectiveMaxConcurrency: number, concurrencyLimitSource: AgentConcurrencyLimitSource, reviewerSpecializationOverrides?: Array<ReviewerRouteOverride> | null, };
 
 export type AgentRuntimePolicy = { maxImplementerConcurrency: number, maxReviewerConcurrency: number, defaultTimeoutSeconds: number, defaultMaxRetries: number, handoffTtlSeconds: number, noProgressThresholdPercent: number, fallbackMode: AgentFallbackMode, };
 
@@ -61,7 +65,7 @@ budgetWarningPercent: number, specAmbiguity: boolean,
  */
 providerFailureThreshold: number | null, ownerMessage: boolean, };
 
-export type AgentSupervisorPolicy = { enabled: boolean, triggers: AgentSupervisorTriggers, maxInterventionsPerCampaign: number, interventionMode: SupervisorInterventionMode, cooldownSeconds: number, escalateToOwner: boolean, };
+export type AgentSupervisorPolicy = { triggers: AgentSupervisorTriggers, maxInterventionsPerCampaign: number, interventionMode: SupervisorInterventionMode, cooldownSeconds: number, escalateToOwner: boolean, };
 
 export type SupervisorInterventionAction = "CONTINUE" | "RETRY" | "REPLAN" | "ESCALATE" | "PAUSE" | "ABORT";
 

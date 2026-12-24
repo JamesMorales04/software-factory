@@ -151,12 +151,21 @@ bash scripts/ci/mutation-sample.sh       # PR-scoped mutation sample
 
 Candidate self-test uses a read-only export of the exact git object, a stripped
 environment, and cargo targets outside the candidate. It is explicitly **not**
-independent verification or acceptance:
+independent verification or acceptance and it is not isolation:
 
 ```sh
 scripts/ci/verify-candidate.sh <sha> --office
 scripts/ci/verify-candidate.sh <sha> --skip-native --office   # PARTIAL, exit 3
 ```
+
+Limits recorded by the script: the host Rust/Cargo toolchain and cache paths
+(`RUSTUP_HOME`, `CARGO_HOME`, `PATH`) remain available for the diagnostic and
+the script prints the resolved tool binaries, versions and SHA-256 hashes. With
+`--office`, it copies the exported `office/` tree into the disposable work area
+and runs `npm ci` there; it never links or reuses the host `office/node_modules`
+and prints the toolchain, `package-lock.json`, `node_modules/.package-lock.json`
+and installed `node_modules` tree hashes. Use the canonical containerized
+development lanes for toolchain-isolated evidence.
 
 The script is development infrastructure, not isolation or acceptance. Only
 the full native + Office invocation is `SELF_TEST_PASS`; a skipped lane is

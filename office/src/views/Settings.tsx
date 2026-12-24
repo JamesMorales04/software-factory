@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { StatusBadge } from "../components/office/StatusBadge";
 import { Button } from "../components/ui/Button";
 import { Checkbox, Input, Select } from "../components/ui/Field";
@@ -14,12 +14,12 @@ import { type TabItem, Tabs } from "../components/ui/Tabs";
 import {
   CoreApiError,
   coreApi,
-  type FactorySettings,
   type ProviderAudit,
   type ProviderModelCatalogEntry,
   type ProviderView,
 } from "../coreApi";
 import { formatTimestamp } from "../format";
+import { useTabParam } from "../hooks/useTabParam";
 import { LanguageSwitcher, useI18n } from "../i18n";
 import { AccessStatus } from "./AccessStatus";
 import { AgentRoles } from "./AgentRoles";
@@ -28,12 +28,6 @@ import { ProviderFundingStatus } from "./ProviderFundingStatus";
 
 const TABS = ["profiles", "providers", "runtime", "agents", "access"] as const;
 type SettingsTab = (typeof TABS)[number];
-
-function resolveTab(value: string | null): SettingsTab {
-  return TABS.includes(value as SettingsTab)
-    ? (value as SettingsTab)
-    : "providers";
-}
 
 function uniqueModels(models: string[]): string[] {
   const seen = new Set<string>();
@@ -91,7 +85,7 @@ function ProviderCard({
   provider: ProviderView;
   onChanged: () => Promise<void>;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [model, setModel] = useState(provider.model);
   const [baseUrl, setBaseUrl] = useState(provider.baseUrl);
   const [maxInput, setMaxInput] = useState(
@@ -314,7 +308,7 @@ function ProviderCard({
           status={catalog?.status ?? "NOT_TESTED"}
           detail={
             catalog
-              ? `${catalog.detail} · ${formatTimestamp(catalog.discoveredAt)}`
+              ? `${catalog.detail} · ${formatTimestamp(catalog.discoveredAt, locale)}`
               : t("settings.provider.verification.catalogNotRun")
           }
         />
@@ -407,7 +401,8 @@ function ProviderCard({
             <p aria-live="polite">
               <StatusBadge status={catalog.status} />{" "}
               <span className="muted">
-                {catalog.detail} · {formatTimestamp(catalog.discoveredAt)}
+                {catalog.detail} ·{" "}
+                {formatTimestamp(catalog.discoveredAt, locale)}
               </span>
             </p>
             <p className="muted">
@@ -433,7 +428,7 @@ function ProviderCard({
               <p className="muted">
                 {t("settings.provider.catalog.lastKnown", {
                   count: catalog.lastKnown.models.length,
-                  date: formatTimestamp(catalog.lastKnown.observedAt),
+                  date: formatTimestamp(catalog.lastKnown.observedAt, locale),
                 })}
               </p>
             )}
@@ -553,7 +548,7 @@ function ProviderCard({
             </div>
             <div>
               <dt>{t("settings.provider.updated")}</dt>
-              <dd>{formatTimestamp(provider.updatedAt)}</dd>
+              <dd>{formatTimestamp(provider.updatedAt, locale)}</dd>
             </div>
           </dl>
         </details>
@@ -646,7 +641,9 @@ function ProviderCard({
                   <td>{entry.action}</td>
                   <td>{entry.actor}</td>
                   <td>{entry.detail}</td>
-                  <td className="muted">{formatTimestamp(entry.createdAt)}</td>
+                  <td className="muted">
+                    {formatTimestamp(entry.createdAt, locale)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -658,30 +655,18 @@ function ProviderCard({
 }
 
 export function Settings() {
-  const { t } = useI18n();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const tab = resolveTab(searchParams.get("tab"));
-  const needsProviderSettings = tab === "providers" || tab === "runtime";
+  const { t, locale } = useI18n();
+  const [tab, selectTab] = useTabParam<SettingsTab>(TABS, "providers");
+  const needsProviderSettings = tab === "providers";
   const [providers, setProviders] = useState<ProviderView[]>([]);
-  const [runtime, setRuntime] = useState<FactorySettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
 
-  const selectTab = (next: string) => {
-    const params = new URLSearchParams(searchParams);
-    params.set("tab", resolveTab(next));
-    setSearchParams(params);
-  };
-
   const load = useCallback(async () => {
     try {
-      const [providerResponse, runtimeSettings] = await Promise.all([
-        coreApi.listProviders(),
-        coreApi.getRuntimeSettings(),
-      ]);
+      const providerResponse = await coreApi.listProviders();
       setProviders(providerResponse.providers);
-      setRuntime(runtimeSettings);
       setLastLoadedAt(new Date().toISOString());
       setLoaded(true);
       setError(null);
@@ -732,9 +717,11 @@ export function Settings() {
             ? t("settings.description.access")
             : tab === "profiles"
               ? t("settings.description.profiles")
-              : tab === "agents"
-                ? t("settings.description.agents")
-                : t("settings.description.providers")
+              : tab === "runtime"
+                ? t("settings.description.runtime")
+                : tab === "agents"
+                  ? t("settings.description.agents")
+                  : t("settings.description.providers")
         }
         meta={
           <>
@@ -746,7 +733,9 @@ export function Settings() {
             {needsProviderSettings && (
               <span>
                 {t("settings.meta.fetched", {
-                  date: lastLoadedAt ? formatTimestamp(lastLoadedAt) : "—",
+                  date: lastLoadedAt
+                    ? formatTimestamp(lastLoadedAt, locale)
+                    : "—",
                 })}
               </span>
             )}
@@ -823,14 +812,6 @@ export function Settings() {
             <p className="muted">{t("settings.runtime.description")}</p>
             <p className="ui-callout ui-callout--info" role="status">
               {t("settings.runtime.alwaysOn")}
-            </p>
-            <p className="muted">
-              {runtime
-                ? t("settings.runtime.current", {
-                    mechanism: "MODEL",
-                    date: formatTimestamp(runtime.updatedAt),
-                  })
-                : t("settings.runtime.notLoaded")}
             </p>
           </Panel>
           <Panel>

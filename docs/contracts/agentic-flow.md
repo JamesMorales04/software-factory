@@ -4,13 +4,30 @@
 agentic-flow records and the deterministic boundaries they must preserve. It
 does not claim that every role or provider is implemented.
 
-**Current implementation note — 2026-11-25:** The "Lead structured output
-bounds" section below describes the current bounded Lead calls. The
+**Cutover supersession — 2026-12-23:** [ADR-0052](../architecture/decisions/ADR-0052-agent-execution-cutover.md)
+and the [agent execution cutover contract](agent-execution-cutover.md) supersede
+the "Lead structured output bounds" current bounded-Lead path below, the
+migration-era role/route vocabulary and the old `supervisor_policy.enabled`
+semantics. Target topology: ten canonical model roles (`lead`, `triage`,
+`planner`, `spec_manager`, `explorer`, `librarian`, `implementer`, `repairer`,
+`reviewer`, `operation_manager`), routes only from `agents.routes`,
+policy-only execution profiles, always-active supervision without
+`supervisorPolicy.enabled`, single `reviewer` role with `COMBINED`/`INDEPENDENT`
+modes, Planner-declared `reviewPlan` validated against a Core floor,
+`semantic_reviewer`/`semanticReviewer` and `reviewer_*` roles removed, and
+code-owned prompts/skills/outputs per the
+[prompts, skills and outputs contract](agent-prompts-skills-outputs.md). The
+bounded Lead sections below are historical; the cutover is implemented in
+`rework/agent-execution-cutover` with deterministic package tests and real
+Compose/browser/independent acceptance still `NOT_TESTED`/`BLOCKED`.
+
+**Historical implementation note — 2026-11-25:** The "Lead structured output
+bounds" section below described the pre-cutover bounded Lead calls. The
 [agent roles contract](agent-roles.md) and
 [ADR-0049](../architecture/decisions/ADR-0049-per-role-agents-and-operation-supervision.md)
-propose replacing those calls with independent Triage, Planner and Spec Manager
-agents. Until that cutover lands, this section remains the current normative
-behavior; the new contract is the target.
+proposed replacing those calls with independent Triage, Planner and Spec Manager
+agents; the execution cutover implemented that replacement and retired the
+bounded Lead path. The section is retained as historical rationale.
 
 ## Authority
 
@@ -81,15 +98,17 @@ revision. A local board is the fallback when GitHub is unavailable.
 
 ## Lead structured output bounds
 
-**Current-path note:** the numeric bounds in this section are the current
-implementation of the bounded Lead path, not target product caps. ADR-0049
-replaces Triage, Planner and Spec Manager with independent per-role agents and
-forbids fixed model-request deadlines, schema/truncation retry counts and
-output-token product caps; the target uses verified provider capability,
-liveness guards that reset on progress and the deterministic no-progress stop.
-This section remains the current behavior until the cutover.
+**Historical bounded-Lead note:** the numeric bounds below described the
+pre-cutover bounded Lead path. The execution cutover (ADR-0051) replaced that
+path with independent per-role Triage, Planner and Spec Manager sessions using
+code-owned frozen bundles; the bounded Lead path is retired, not the current
+behavior. ADR-0049/ADR-0051 forbid fixed model-request deadlines,
+schema/truncation retry counts and output-token product caps; the target uses
+verified provider capability, liveness guards that reset on progress and the
+deterministic no-progress stop. The rest of this section is retained as
+historical rationale.
 
-Planner, Semantic Triage and Spec Manager are bounded Lead structured calls. A
+Historically, Planner, Semantic Triage and Spec Manager were bounded Lead structured calls. A
 reasoning model spends `reasoning_content` inside the same `max_tokens`
 envelope, so a 4,096-token request can be exhausted before the assistant emits
 any JSON; the upstream then returns empty content with `finish_reason=length`.
@@ -201,11 +220,13 @@ no-progress thresholds/actions come from the frozen progress policy above. These
 deterministic no-progress breaker remains the hard stop. No model/tool stall
 guard is implemented in S1; later runtime work must use streaming/heartbeat
 liveness, process/transport liveness and explicit cancellation, never a total
-deadline on a progressing non-streaming call. `supervisor_policy` configures
-enabled triggers, intervention bound, mode, cooldown and owner escalation;
-enabling it requires an executable `supervisor` role route. The Supervisor only
-diagnoses and proposes. Under `PROPOSAL_ONLY`, only the Owner decides; the Lead
-never applies a proposal. A bounded-pause mode lets Core apply a pause only.
+deadline on a progressing non-streaming call. `supervisor_policy` (pre-cutover name) configured triggers, intervention bound,
+mode, cooldown and owner escalation; **the implemented cutover changes this**:
+supervision is always active with no `enabled` field, the role is
+`operation_manager` (mandatory with `lead`), and the process
+`factory-supervisor` is unrelated. The operation_manager only diagnoses and
+proposes. Under `PROPOSAL_ONLY`, only the Owner decides; the Lead never applies
+a proposal. A bounded-pause mode lets Core apply a pause only.
 
 Handoff replay is validated as: schema first, then
 `(campaign_id, idempotency_key)` and canonical digest, then expiry/lease/state.

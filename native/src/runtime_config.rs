@@ -278,9 +278,6 @@ pub struct RuntimeConfig {
     /// `FACTORY_PORT`) overrides this configured value.
     #[serde(default = "default_office_port")]
     pub office_port: u16,
-    /// Default execution profile id, or empty when no global default is bound.
-    #[serde(default)]
-    pub default_execution_profile: String,
     #[serde(default)]
     pub storage: StoragePolicy,
     #[serde(default)]
@@ -293,7 +290,6 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             office_port: DEFAULT_OFFICE_PORT,
-            default_execution_profile: String::new(),
             storage: StoragePolicy::default(),
             progress: ProgressPolicy::default(),
             environment_builder: EnvironmentBuilderSettings::default(),
@@ -305,12 +301,6 @@ impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.office_port == 0 {
             return Err("runtime.officePort must be between 1 and 65535".into());
-        }
-        if self.default_execution_profile.len() > 128
-            || self.default_execution_profile.chars().any(char::is_control)
-            || self.default_execution_profile.trim() != self.default_execution_profile
-        {
-            return Err("runtime.defaultExecutionProfile is invalid".into());
         }
         self.storage.validate()?;
         if self.progress.identical_failure_threshold.get() > PROGRESS_THRESHOLD_HARD_MAX
@@ -411,11 +401,6 @@ impl RuntimeConfig {
                 .ok()
                 .filter(|port| *port > 0)
                 .ok_or_else(|| "FACTORY_OFFICE_PORT must be a port in 1..=65535".to_string())?;
-        }
-        if let Some(raw) =
-            env("FACTORY_DEFAULT_EXECUTION_PROFILE").filter(|value| !value.trim().is_empty())
-        {
-            config.default_execution_profile = raw.trim().to_owned();
         }
         if let Some(raw) = env("FACTORY_PROGRESS_ENABLED").filter(|value| !value.trim().is_empty())
         {

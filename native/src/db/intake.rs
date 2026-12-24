@@ -14,7 +14,7 @@ use sqlx::row::Row;
 use sqlx_sqlite::SqliteConnection;
 use uuid::Uuid;
 
-use crate::execution_profile::{ExecutionProfileContent, evaluate_executability};
+use crate::execution_profile::ExecutionProfileContent;
 use crate::intake::{
     IntakeAuthorizationReason, IntakeAuthorizationState, IntakeExecutionScope, IntakeMode,
     execution_policy_terms, grant_matches_profile_autonomy, validate_execution_scope,
@@ -27,9 +27,7 @@ use crate::lead::{
 use super::delegations::{
     DelegationUsage, create_standing_delegation_v2_in_tx, load_delegation_v2,
 };
-use super::execution_profiles::{
-    insert_audit, load_bound_profile, load_current_content, load_provider_availability,
-};
+use super::execution_profiles::{insert_audit, load_bound_profile, load_current_content};
 use super::lead::{
     create_draft_lead_request_in_tx, load_action_binding, load_frozen_plan_by_id,
     load_lead_request, prepare_draft_lead_request, withdrawal_in_tx,
@@ -238,7 +236,7 @@ impl Database {
             environment_constraints,
         )?;
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(id) = replay(
             &mut transaction,
             idempotency_key,
@@ -345,7 +343,8 @@ impl Database {
                 code: "INTAKE_PROFILE_CONTEXT_MISSING",
                 message: "the request has no frozen execution profile context".into(),
             })?;
-        let profile = load_frozen_profile_content(&mut connection, &context).await?;
+        let _profile = load_frozen_profile_content(&mut connection, &context).await?;
+        let (provider, model) = role_provider_model(&mut connection, "implementer").await?;
         Ok(ActionSpec {
             schema_version: 1,
             project_id: config.project_id.clone(),
@@ -353,8 +352,8 @@ impl Database {
             base_commit: config.base_commit.clone(),
             objective_sha256: sha256_hex(lead.objective.as_bytes()),
             objective: lead.objective,
-            provider: profile.roles.implementer.provider.clone(),
-            model: profile.roles.implementer.model.clone(),
+            provider,
+            model,
             allowed_paths: config.allowed_paths,
             excluded_paths: config.excluded_paths.clone(),
             checks: Vec::new(),
@@ -532,7 +531,7 @@ impl Database {
         }
         let body_sha256 = sha256_hex(body.as_bytes());
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(id) = replay(
             &mut transaction,
             idempotency_key,
@@ -688,7 +687,7 @@ impl Database {
         validate_execution_policy_input(&input)?;
         let digest = execution_policy_digest(&input);
         let _write = self.write_lock.lock().await;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.begin_write().await?;
         if let Some(delegation_id) = replay(
             &mut transaction,
             input.idempotency_key,
@@ -717,14 +716,7 @@ impl Database {
             });
         }
         let current = load_current_content(&mut transaction, input.profile_id).await?;
-        let Some(profile) = current.content.v2().cloned() else {
-            return Err(Error::IntakeConflict {
-                code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-                message:
-                    "a legacy V1 execution profile is historical evidence and cannot authorize new work"
-                        .into(),
-            });
-        };
+        let profile = current.content.clone();
         if current.revision != input.expected_revision {
             return Err(Error::IntakeConflict {
                 code: "EXECUTION_PROFILE_STALE",
@@ -740,7 +732,7 @@ impl Database {
         .bind(&current.revision_id)
         .fetch_one(&mut *transaction)
         .await?;
-        if current.content.content_hash() != profile_hash.0
+        if profile.compute_content_hash() != profile_hash.0
             || profile_hash.0 != input.expected_revision_hash
         {
             return Err(Error::IntakeConflict {
@@ -748,18 +740,8 @@ impl Database {
                 message: "the acknowledged profile revision hash is stale".into(),
             });
         }
-        let availability =
-            load_provider_availability(&mut transaction, &self.provider_model_cache()).await?;
-        let (executable, warnings) = evaluate_executability(&profile, &availability);
-        if !executable {
-            return Err(Error::IntakeConflict {
-                code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-                message: format!(
-                    "the execution profile is not executable: {}",
-                    warnings.join("; ")
-                ),
-            });
-        }
+        validate_intake_profile_executability_in_tx(&mut transaction, &self.provider_model_cache())
+            .await?;
         let terms = execution_policy_terms(&profile);
         if !terms.autonomous_start {
             return Err(Error::IntakeConflict {
@@ -786,6 +768,9 @@ impl Database {
                 created: false,
             });
         }
+        let terms = execution_policy_terms(&profile);
+        let (implementer_provider, implementer_model) =
+            role_provider_model(&mut transaction, "implementer").await?;
         let mut delegation = StandingDelegationV2 {
             id: Uuid::new_v4().to_string(),
             principal_id: input.principal_id.into(),
@@ -800,8 +785,8 @@ impl Database {
             autonomous_start: true,
             autonomous_risk_classes: terms.risk_classes.clone(),
             route: crate::lead::ProviderRoute {
-                provider: profile.roles.implementer.provider.clone(),
-                model: profile.roles.implementer.model.clone(),
+                provider: implementer_provider,
+                model: implementer_model,
                 mode: "build".into(),
             },
             max_timeout_secs: terms.max_timeout_secs,
@@ -1627,30 +1612,13 @@ async fn resolve_intake_profile_in_tx(
     .bind(&current.revision_id)
     .fetch_one(&mut *connection)
     .await?;
-    if current.content.content_hash() != content_hash.0 {
+    if current.content.compute_content_hash() != content_hash.0 {
         return Err(Error::Conflict(
             "stored execution profile hash is inconsistent",
         ));
     }
-    let Some(content) = current.content.v2().cloned() else {
-        return Err(Error::IntakeConflict {
-            code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message:
-                "a legacy V1 execution profile is historical evidence and cannot authorize new work"
-                    .into(),
-        });
-    };
-    let availability = load_provider_availability(connection, cache).await?;
-    let (executable, warnings) = evaluate_executability(&content, &availability);
-    if !executable {
-        return Err(Error::IntakeConflict {
-            code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message: format!(
-                "the selected execution profile is not executable: {}",
-                warnings.join("; ")
-            ),
-        });
-    }
+    let content = current.content.clone();
+    validate_intake_profile_executability_in_tx(connection, cache).await?;
     Ok(ResolvedIntakeProfile {
         profile_id,
         revision_id: current.revision_id,
@@ -1658,6 +1626,28 @@ async fn resolve_intake_profile_in_tx(
         content_hash: content_hash.0,
         content,
     })
+}
+
+/// Re-evaluate the canonical execution routes required by an intake request
+/// against current provider availability and verified capabilities inside the
+/// caller's transaction. A disabled/unverified provider fails closed instead
+/// of accepting a request that cannot execute.
+async fn validate_intake_profile_executability_in_tx(
+    connection: &mut SqliteConnection,
+    cache: &crate::provider_catalog::ProviderModelCache,
+) -> Result<(), Error> {
+    let blockers =
+        super::agent_roles::intake_execution_route_blockers_in_tx(connection, cache).await?;
+    if !blockers.is_empty() {
+        return Err(Error::IntakeConflict {
+            code: crate::intake::IntakeAuthorizationReason::ExecutionProfileNotExecutable.as_str(),
+            message: format!(
+                "the execution profile has no executable canonical route: {}",
+                blockers.join("; ")
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Load and validate one exact immutable profile revision. This is used by
@@ -1699,31 +1689,14 @@ pub(super) async fn load_exact_intake_profile_in_tx(
         schema_version,
         &row.try_get::<String, _>("content_json")?,
     )?;
-    if decoded.content_hash() != content_hash {
+    if decoded.compute_content_hash() != content_hash {
         return Err(Error::IntakeConflict {
             code: "EXECUTION_PROFILE_STALE",
             message: "stored execution profile content does not match its hash".into(),
         });
     }
-    let Some(content) = decoded.v2().cloned() else {
-        return Err(Error::IntakeConflict {
-            code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message:
-                "a legacy V1 execution profile is historical evidence and cannot authorize new work"
-                    .into(),
-        });
-    };
-    let availability = load_provider_availability(connection, cache).await?;
-    let (executable, warnings) = evaluate_executability(&content, &availability);
-    if !executable {
-        return Err(Error::IntakeConflict {
-            code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
-            message: format!(
-                "the acknowledged execution profile is not executable: {}",
-                warnings.join("; ")
-            ),
-        });
-    }
+    validate_intake_profile_executability_in_tx(connection, cache).await?;
+    let content = decoded;
     Ok(ResolvedIntakeProfile {
         profile_id: profile_id.into(),
         revision_id: revision_id.into(),
@@ -1806,8 +1779,6 @@ fn delegation_matches_policy_scope(
 ) -> bool {
     let _ = mode;
     grant_matches_profile_autonomy(&profile.content, grant)
-        && grant.route.provider == profile.content.roles.implementer.provider
-        && grant.route.model == profile.content.roles.implementer.model
         && grant.route.mode == "build"
         && grant.allowed_paths == config.allowed_paths
         && grant.capabilities == config.capabilities
@@ -2050,8 +2021,6 @@ async fn load_intake_approval_context(
         .allowed_paths
         .iter()
         .any(|path| !crate::workspace::path_covered(path, &grant.allowed_paths))
-        || action_spec.provider != profile.roles.implementer.provider
-        || action_spec.model != profile.roles.implementer.model
     {
         return Err(Error::IntakeConflict {
             code: IntakeAuthorizationReason::ExecutionPolicyScopeChanged.as_str(),
@@ -2067,18 +2036,8 @@ async fn load_intake_approval_context(
     if !matches!(mechanism.0.as_str(), "MODEL" | "FIXTURE") {
         return Err(Error::Invalid("stored lead assessment mechanism"));
     }
-    if !allow_started && mechanism.0 == "MODEL" {
-        let availability = load_provider_availability(connection, cache).await?;
-        let (executable, warnings) = evaluate_executability(&profile, &availability);
-        if !executable {
-            return Err(Error::IntakeConflict {
-                code: IntakeAuthorizationReason::ExecutionProfileNotExecutable.as_str(),
-                message: format!(
-                    "the frozen execution profile is not executable: {}",
-                    warnings.join("; ")
-                ),
-            });
-        }
+    if !allow_started {
+        validate_intake_profile_executability_in_tx(connection, cache).await?;
     }
     let usage = load_delegation_usage(connection, &grant.id).await?;
     let scope =
@@ -2112,8 +2071,6 @@ fn delegation_matches_frozen_profile(
 ) -> bool {
     let _ = mode;
     grant_matches_profile_autonomy(profile, grant)
-        && grant.route.provider == profile.roles.implementer.provider
-        && grant.route.model == profile.roles.implementer.model
         && grant.route.mode == "build"
         && grant.max_timeout_secs <= profile.operations.tool_call_timeout_secs.get()
         && grant.max_parallel == execution_policy_terms(profile).max_parallel
@@ -2143,10 +2100,10 @@ pub(super) async fn load_frozen_profile_content(
     }
     let schema_version = u32::try_from(row.3)
         .map_err(|_| Error::Invalid("stored execution profile schema version"))?;
-    if schema_version != 2 {
+    if schema_version != super::execution_profiles::EXECUTION_PROFILE_SCHEMA_VERSION {
         return Err(Error::IntakeConflict {
             code: "INTAKE_PROFILE_CONTEXT_MISMATCH",
-            message: "a legacy V1 profile cannot authorize a V2 Campaign".into(),
+            message: "the frozen profile schema version is unsupported".into(),
         });
     }
     let content: ExecutionProfileContent = serde_json::from_str(&row.0)
@@ -2416,6 +2373,18 @@ pub(super) async fn load_execution_policy_grant(
     })
 }
 
+async fn role_provider_model(
+    connection: &mut SqliteConnection,
+    role: &str,
+) -> Result<(String, String), Error> {
+    Ok(
+        super::agent_roles::load_current_role_route(connection, role)
+            .await?
+            .map(|route| (route.provider, route.model))
+            .unwrap_or_default(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2423,10 +2392,7 @@ mod tests {
         ExpectedStartBinding, NewProjectConfig, ProviderSettingsWrite, StartAuthority,
     };
     use crate::execution_policy::{OperationLimits, ProgressPolicy};
-    use crate::execution_profile::{
-        AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileRoles, ExecutionRoleRoute,
-        ReasoningEffort,
-    };
+    use crate::execution_profile::{AutoStartPolicy, ExecutionProfileCategory, ReviewPolicy};
     use crate::lead::{
         ActionBinding, AssessmentInput, LeadRequestState, QualityPolicy, RiskClass, SpecCheck,
     };
@@ -2435,14 +2401,6 @@ mod tests {
 
     fn temp_path(prefix: &str) -> PathBuf {
         std::env::temp_dir().join(format!("{prefix}-{}.sqlite", Uuid::new_v4()))
-    }
-
-    fn route() -> ExecutionRoleRoute {
-        ExecutionRoleRoute {
-            provider: "opencode".into(),
-            model: "deepseek-v4.1-flash".into(),
-            reasoning: Some(ReasoningEffort::Medium),
-        }
     }
 
     fn operations() -> OperationLimits {
@@ -2471,17 +2429,13 @@ mod tests {
             name: name.into(),
             description: "test profile".into(),
             category: ExecutionProfileCategory::Balanced,
-            roles: ExecutionProfileRoles {
-                lead: route(),
-                implementer: route(),
-                semantic_reviewer: route(),
-            },
             operations: operations(),
             progress: progress(),
             auto_start: AutoStartPolicy {
                 enabled: true,
                 risk_classes: vec![RiskClass::R0],
             },
+            review_policy: ReviewPolicy::default(),
         }
     }
 
@@ -2508,6 +2462,13 @@ mod tests {
         )
         .await
         .unwrap();
+        if matches!(provider, "opencode-go" | "opencode") {
+            for role in ["lead", "implementer"] {
+                db.seed_agent_role_route_fixture(role, provider, model)
+                    .await
+                    .unwrap();
+            }
+        }
     }
 
     async fn fixture() -> (
@@ -2753,8 +2714,8 @@ mod tests {
             actor: "operator-token".into(),
             rationale: "reviewed".into(),
             authorized_paths: context.action_spec.allowed_paths.clone(),
-            provider: context.profile.roles.implementer.provider.clone(),
-            model: context.profile.roles.implementer.model.clone(),
+            provider: context.action_spec.provider.clone(),
+            model: context.action_spec.model.clone(),
             provider_mode: "build".into(),
             delegation_id: context.grant.id.clone(),
             allowed_tools: Vec::new(),
@@ -3190,16 +3151,23 @@ mod tests {
 
     #[tokio::test]
     async fn knowledge_skill_promotion_follows_the_trust_gate() {
+        use crate::agent_runtime::discovery::KnowledgeProvenance;
+        use crate::output_contracts::{
+            SCHEMA_SKILL_PROPOSAL, SkillCompatibility, SkillContentSections, SkillProposal,
+            SkillSourceRef,
+        };
+        use crate::skill_registry::{
+            PersistedKnowledgePack, ProjectLicensePolicy, SkillPolicyRevision, SkillScope,
+            SkillStatus, SkillValidationFacts, validate_skill_proposal,
+        };
+
         let (path, db, profile, config) = fixture().await;
         let policy = create_policy(&db, &profile, &config).await;
         let _ = policy;
         let request = create_request(&db, &profile, "skill-request").await;
-        // Fixture dates are relative to the test clock. A hardcoded expiry
-        // would silently turn this trust-gate test into an expired-skill test
-        // as wall time advances; this does not extend any product policy.
         let fixture_now = chrono::Utc::now();
         let created_at = (fixture_now - chrono::Duration::days(1)).to_rfc3339();
-        let expires_at = (fixture_now + chrono::Duration::days(30)).to_rfc3339();
+        let review_after = (fixture_now + chrono::Duration::days(30)).to_rfc3339();
         let pack = crate::knowledge::KnowledgePack {
             library: "chrono".into(),
             library_id: "/chronotope/chrono".into(),
@@ -3227,30 +3195,82 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved.pack_sha256, pack.pack_sha256);
-        let manifest = crate::knowledge::derive_skill_manifest(
-            &pack,
-            &["rust".into()],
-            &created_at,
-            &expires_at,
+        let source = &pack.sources[0];
+        let mut proposal = SkillProposal {
+            schema: SCHEMA_SKILL_PROPOSAL.into(),
+            skill_id: "chrono-export".into(),
+            name: "Chrono export guidance".into(),
+            description: "Advisory chronology guidance derived from persisted evidence.".into(),
+            capability: "chrono-time".into(),
+            compatibility: SkillCompatibility {
+                languages: vec!["rust".into()],
+                frameworks: vec![],
+                versions: vec![],
+            },
+            sections: SkillContentSections {
+                purpose: "Format ICS timestamps as RFC 3339 UTC.".into(),
+                best_practices: vec!["Validate parsed timestamps.".into()],
+                anti_patterns: vec![],
+                security_notes: vec![],
+                deprecations: vec![],
+                verification: vec!["cargo test".into()],
+            },
+            source_refs: vec![SkillSourceRef {
+                source_ref: source.source_ref(),
+                sha256: source.content_sha256(),
+            }],
+            provenance: KnowledgeProvenance::OfficialDocumentation,
+            license: "MIT".into(),
+            review_after: review_after.clone(),
+            content_sha256: String::new(),
+            supersedes_revision_id: None,
+        };
+        proposal.content_sha256 = proposal.canonical_content_sha256();
+        let mut skill_policy = SkillPolicyRevision::default_v1();
+        skill_policy.allowed_licenses = vec!["MIT".into()];
+        skill_policy.seal();
+        let license_policy = ProjectLicensePolicy::allow_only(&["MIT"]);
+        let facts = SkillValidationFacts {
+            project_id: Some("project".into()),
+            request_id: Some(request.id.clone()),
+            languages: vec!["rust".into()],
+            frameworks: vec![],
+            versions: vec![],
+            catalog_capabilities: vec!["chrono-time".into()],
+            pinned_libraries: vec![],
+        };
+        let revision = validate_skill_proposal(
+            &proposal,
+            &skill_policy,
+            &[PersistedKnowledgePack::from_knowledge_pack(&pack)],
+            &license_policy,
+            &facts,
+            &fixture_now.to_rfc3339(),
         )
         .unwrap();
+        let skill = db.save_skill_revision(&revision).await.unwrap();
+        assert_eq!(skill.scope, SkillScope::Run);
+        assert_eq!(skill.status, SkillStatus::Candidate);
         let skill = db
-            .create_agentic_skill(&crate::db::NewAgenticSkill {
+            .review_skill_license(&skill.revision_id, "owner", "MIT")
+            .await
+            .unwrap();
+        let skill = db
+            .activate_skill_revision(&skill.revision_id, "core")
+            .await
+            .unwrap();
+        assert_eq!(skill.status, SkillStatus::Active);
+        let pin = db
+            .pin_skill_revision(&crate::db::NewSkillSessionPin {
+                session_id: "skill-session-1",
+                revision_id: &skill.revision_id,
                 project_id: "project",
-                request_id: &request.id,
-                manifest: &manifest,
-                manifest_sha256: &crate::knowledge::skill_manifest_sha256(&manifest),
-                status: "ACTIVE",
+                request_id: Some(&request.id),
+                role: "implementer",
             })
             .await
             .unwrap();
-        assert_eq!(skill.scope, "RUN");
-        assert_eq!(skill.status, "ACTIVE");
-        let adoption = db
-            .adopt_agentic_skill(&request.id, &skill.id, "implementer")
-            .await
-            .unwrap();
-        assert_eq!(adoption.role, "implementer");
+        assert_eq!(pin.role, "implementer");
         let now = chrono::Utc::now().to_rfc3339();
         let action_id: (String,) =
             sqlx::query_as::query_as("SELECT action_id FROM intake_requests WHERE id=?1")
@@ -3277,59 +3297,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(assignment_skills.len(), 1);
-        assert_eq!(assignment_skills[0].name, "context7-chrono");
-        assert!(assignment_skills[0].instructions.contains("Context7"));
-        assert_eq!(
-            assignment_skills[0].tools,
-            vec!["context-read", "repository-read"]
-        );
-        assert!(
-            db.record_agentic_skill_use(&skill.id, &request.id, "SUCCESS", "unlicensed")
-                .await
-                .is_err(),
-            "a NOASSERTION skill cannot be used before license review"
-        );
+        assert_eq!(assignment_skills[0].skill_id, "chrono-export");
+        assert_eq!(assignment_skills[0].content_sha256, skill.content_sha256);
+        assert!(assignment_skills[0].content.contains("ICS timestamps"));
         let skill = db
-            .review_agentic_skill_license(&skill.id, "owner", "MIT")
+            .record_skill_use(&crate::db::NewSkillUse {
+                revision_id: &skill.revision_id,
+                request_id: &request.id,
+                session_id: Some("skill-session-1"),
+                role: "implementer",
+                outcome: "SUCCESS",
+                verified: true,
+                evidence: "candidate accepted after using the docs",
+            })
             .await
             .unwrap();
-        assert_eq!(skill.scope, "RUN");
+        assert_eq!(skill.scope, SkillScope::Run);
         let skill = db
-            .record_agentic_skill_use(
-                &skill.id,
-                &request.id,
-                "SUCCESS",
-                "candidate accepted after using the docs",
-            )
+            .record_skill_use(&crate::db::NewSkillUse {
+                revision_id: &skill.revision_id,
+                request_id: &request.id,
+                session_id: Some("skill-session-1"),
+                role: "implementer",
+                outcome: "SUCCESS",
+                verified: true,
+                evidence: "second verified use",
+            })
             .await
             .unwrap();
-        assert_eq!(skill.success_count, 1);
-        assert_eq!(skill.scope, "RUN");
+        assert_eq!(skill.scope, SkillScope::Project);
+        assert_eq!(skill.status, SkillStatus::Active);
         let skill = db
-            .record_agentic_skill_use(&skill.id, &request.id, "SUCCESS", "second accepted use")
+            .review_skill_revision(&skill.revision_id, "owner")
             .await
             .unwrap();
-        assert_eq!(skill.success_count, 2);
-        assert_eq!(skill.scope, "PROJECT");
-        assert_eq!(skill.status, "ACTIVE");
-        let skill = db.review_agentic_skill(&skill.id, "owner").await.unwrap();
         assert!(skill.last_reviewed_at.is_some());
         let skill = db
-            .promote_agentic_skill(&skill.id, "GLOBAL", "owner", true)
+            .promote_skill_revision(&skill.revision_id, "GLOBAL", "owner", true)
             .await
             .unwrap();
-        assert_eq!(skill.scope, "GLOBAL");
+        assert_eq!(skill.scope, SkillScope::Global);
         assert_eq!(skill.owner_approved_by.as_deref(), Some("owner"));
-        assert_eq!(db.agentic_skill_uses(&skill.id).await.unwrap().len(), 2);
+        assert_eq!(db.skill_uses(&skill.revision_id).await.unwrap().len(), 2);
         let skill = db
-            .revoke_agentic_skill(&skill.id, "superseded")
+            .revoke_skill_revision(&skill.revision_id, "superseded")
             .await
             .unwrap();
-        assert_eq!(skill.status, "REVOKED");
+        assert_eq!(skill.status, SkillStatus::Revoked);
         assert!(
-            db.adopt_agentic_skill(&request.id, &skill.id, "implementer")
-                .await
-                .is_err()
+            db.pin_skill_revision(&crate::db::NewSkillSessionPin {
+                session_id: "skill-session-2",
+                revision_id: &skill.revision_id,
+                project_id: "project",
+                request_id: Some(&request.id),
+                role: "implementer",
+            })
+            .await
+            .is_err()
         );
         db.close().await;
         let _ = std::fs::remove_file(path);
@@ -3492,8 +3516,6 @@ mod tests {
             enabled: true,
             risk_classes: vec![RiskClass::R0, RiskClass::R1],
         };
-        content.roles.lead.provider = "opencode".into();
-        content.roles.implementer.provider = "opencode".into();
         let profile = db
             .create_execution_profile(&content, "owner")
             .await
@@ -3562,8 +3584,8 @@ mod tests {
             autonomous_start: true,
             autonomous_risk_classes: vec![RiskClass::R0],
             route: crate::lead::ProviderRoute {
-                provider: content.roles.implementer.provider.clone(),
-                model: content.roles.implementer.model.clone(),
+                provider: "opencode".into(),
+                model: "deepseek-v4.1-flash".into(),
                 mode: "build".into(),
             },
             max_timeout_secs: content.operations.tool_call_timeout_secs.get(),
@@ -4708,6 +4730,61 @@ mod tests {
                 ..
             }
         ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn disabled_provider_fails_intake_profile_executability_closed() {
+        let (path, db, profile, config) = fixture().await;
+        let _policy = create_policy(&db, &profile, &config).await;
+        let settings = db.provider_settings("opencode").await.unwrap();
+        db.save_provider_settings(
+            &ProviderSettingsWrite {
+                provider: settings.provider.clone(),
+                kind: settings.kind.clone(),
+                model: settings.model.clone(),
+                base_url: settings.base_url.clone(),
+                auth_mode: settings.auth_mode.clone(),
+                credential_secret: String::new(),
+                credential_fingerprint: settings.credential_fingerprint.clone(),
+                enabled: false,
+                is_default: settings.is_default,
+                max_turns: settings.max_turns,
+                max_input_tokens: settings.max_input_tokens,
+                max_output_tokens: settings.max_output_tokens,
+                max_cost_micros: settings.max_cost_micros,
+                input_micros_per_million: settings.input_micros_per_million,
+                output_micros_per_million: settings.output_micros_per_million,
+            },
+            "test-operator",
+        )
+        .await
+        .unwrap();
+        let error = db
+            .create_intake_request(
+                "project",
+                "Implement a bounded intake endpoint.",
+                Some(&profile.id),
+                IntakeMode::Autonomous,
+                "disabled-provider-request",
+                "operator-token",
+                &[],
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::IntakeConflict {
+                    code: "EXECUTION_PROFILE_NOT_EXECUTABLE",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        let count = db.intake_requests().await.unwrap().len();
+        assert_eq!(count, 0, "no intake row may be committed on a closed route");
+        db.close().await;
         let _ = std::fs::remove_file(path);
     }
 }

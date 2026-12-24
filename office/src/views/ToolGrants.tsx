@@ -97,7 +97,7 @@ function errorText(cause: unknown, t: ReturnType<typeof useI18n>["t"]): string {
 }
 
 export function ToolGrants() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [policy, setPolicy] = useState<AgentToolGrantPolicyView | null>(null);
   const [policyLoading, setPolicyLoading] = useState(true);
   const [policyLoadError, setPolicyLoadError] = useState<string | null>(null);
@@ -581,7 +581,9 @@ export function ToolGrants() {
           <>
             <span>
               {t("toolGrants.meta.fetched", {
-                date: lastLoadedAt ? formatTimestamp(lastLoadedAt) : "—",
+                date: lastLoadedAt
+                  ? formatTimestamp(lastLoadedAt, locale)
+                  : "—",
               })}
             </span>
             <span>

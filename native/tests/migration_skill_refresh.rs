@@ -8,9 +8,10 @@
 use std::path::Path;
 
 use factory_native::db::Database;
+use sha2::{Digest, Sha256};
 use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-async fn pre_change_database(root: &Path) -> std::path::PathBuf {
+async fn pre_change_database(root: &Path) -> (std::path::PathBuf, String) {
     let migrations = root.join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
@@ -59,6 +60,10 @@ async fn pre_change_database(root: &Path) -> std::path::PathBuf {
         "provenance":"official",
         "contentSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     }"#;
+    let legacy_hash = Sha256::digest(legacy_json.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     sqlx::query::query(
         "INSERT INTO skill_packs
          (id,technology,version,content_json,content_sha256,source_urls_json,
@@ -68,12 +73,12 @@ async fn pre_change_database(root: &Path) -> std::path::PathBuf {
                  '2026-01-01T00:00:00Z')",
     )
     .bind(legacy_json)
-    .bind("a".repeat(64))
+    .bind(&legacy_hash)
     .execute(&pool)
     .await
     .unwrap();
     pool.close().await;
-    database
+    (database, legacy_hash)
 }
 
 #[tokio::test]
@@ -84,7 +89,7 @@ async fn migration_0067_cursor_and_0068_review_split_preserve_history() {
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    let database = pre_change_database(&root).await;
+    let (database, legacy_hash) = pre_change_database(&root).await;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -94,21 +99,29 @@ async fn migration_0067_cursor_and_0068_review_split_preserve_history() {
     let db = Database::open(&database).await.unwrap();
     assert_eq!(db.skill_refresh_project_offset().await.unwrap(), 0);
     db.set_skill_refresh_project_offset(37).await.unwrap();
-    let packs = db.skill_packs().await.unwrap();
-    assert_eq!(packs.len(), 1);
-    assert_eq!(packs[0].id, "historical");
-    assert_eq!(packs[0].source_checked_at, "2026-01-01T00:00:00Z");
-    assert_eq!(packs[0].content_reviewed_at, "");
-    let legacy =
-        factory_native::planning::SkillPack::from_persisted_json(&packs[0].content_json).unwrap();
-    assert_eq!(legacy.source_checked_at, "2026-01-01T00:00:00Z");
-    assert_eq!(legacy.content_reviewed_at, "");
-    assert_eq!(legacy.review_after, "");
+    let revisions = db.skill_revisions(None).await.unwrap();
+    assert_eq!(revisions.len(), 1);
+    let historical = &revisions[0];
+    assert_eq!(historical.revision_id, "skill-pack:historical");
+    assert_eq!(historical.legacy_id.as_deref(), Some("historical"));
     assert_eq!(
-        legacy.review_basis,
-        factory_native::planning::SkillReviewBasis::SourceAvailabilityOnly
+        historical.source_kind,
+        factory_native::skill_registry::SkillRevisionSource::LegacySkillPack
     );
-    assert!(legacy.is_stale("2026-11-09T00:00:00Z"));
+    assert_eq!(historical.skill_id, "rust");
+    assert_eq!(historical.license, "MIT");
+    assert_eq!(historical.content_sha256, legacy_hash);
+    assert_eq!(
+        historical.review_after, "2026-01-01T00:00:00Z",
+        "a source-only legacy pack keeps its source-check date as the review boundary"
+    );
+    assert_eq!(
+        historical.status,
+        factory_native::skill_registry::SkillStatus::Candidate,
+        "an unreviewed legacy pack fails closed as CANDIDATE"
+    );
+    assert!(historical.license_reviewed_at.is_none());
+    assert!(historical.is_stale("2026-11-09T00:00:00Z"));
     db.close().await;
 
     let reopened = Database::open(&database).await.unwrap();

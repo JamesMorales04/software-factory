@@ -7,34 +7,44 @@ import { LoadingState, Panel } from "../components/ui/Surface";
 import {
   type AgenticKnowledgeResponse,
   type AgenticKnowledgeSource,
-  type AgenticSkillRecord,
-  CoreApiError,
   coreApi,
+  type KnowledgeGap,
+  type KnowledgeGapRecord,
+  type SkillGapRecord,
+  type SkillRevision,
 } from "../coreApi";
-import { shortId } from "../format";
+import { formatTimestamp, shortId } from "../format";
 import { useI18n } from "../i18n";
+import { errorText } from "../lib/errors";
 import "./knowledge.css";
 
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
-}
-
-function skillTone(skill: AgenticSkillRecord) {
-  switch (skill.status) {
+function revisionTone(revision: SkillRevision) {
+  switch (revision.status) {
     case "ACTIVE":
       return "success" as const;
-    case "PROMOTION_READY":
+    case "CANDIDATE":
       return "attention" as const;
-    case "REVOKED":
-    case "EXPIRED":
-      return "danger" as const;
     default:
-      return "neutral" as const;
+      return "danger" as const;
+  }
+}
+
+function parseSources(packJson: string): AgenticKnowledgeSource[] {
+  try {
+    const parsed: unknown = JSON.parse(packJson);
+    if (typeof parsed !== "object" || parsed === null) return [];
+    const sources = (parsed as { sources?: unknown }).sources;
+    return Array.isArray(sources) ? (sources as AgenticKnowledgeSource[]) : [];
+  } catch {
+    return [];
   }
 }
 
 function Sources({ sources }: { sources: AgenticKnowledgeSource[] }) {
   const { t } = useI18n();
+  if (sources.length === 0) {
+    return <p className="muted">{t("knowledge.readOnly")}</p>;
+  }
   return (
     <ul className="knowledge-sources">
       {sources.map((source) => (
@@ -58,8 +68,82 @@ function Sources({ sources }: { sources: AgenticKnowledgeSource[] }) {
   );
 }
 
-export function KnowledgePanel({ requestId }: { requestId: string }) {
+function Gaps({
+  knowledgeGaps,
+  skillGaps,
+}: {
+  knowledgeGaps: KnowledgeGapRecord[] | null | undefined;
+  skillGaps: SkillGapRecord[] | null | undefined;
+}) {
   const { t } = useI18n();
+  if (
+    (knowledgeGaps === undefined || knowledgeGaps === null) &&
+    (skillGaps === undefined || skillGaps === null)
+  ) {
+    return (
+      <p className="muted" role="status">
+        {t("knowledge.gaps.unavailable")}
+      </p>
+    );
+  }
+  return (
+    <div className="knowledge-gaps">
+      <h3>{t("skills.gaps.knowledge")}</h3>
+      {knowledgeGaps === undefined || knowledgeGaps === null ? (
+        <p className="muted" role="status">
+          {t("knowledge.gaps.unavailable")}
+        </p>
+      ) : knowledgeGaps.length === 0 ? (
+        <p className="muted">{t("skills.gaps.none")}</p>
+      ) : (
+        <ul className="knowledge-sources">
+          {knowledgeGaps.map((gap) => (
+            <li key={gap.id}>
+              <strong>{gap.library}</strong>
+              <p>
+                {gap.reasons.length > 0
+                  ? gap.reasons.join(" · ")
+                  : t("agentRuntime.value.notRecorded")}
+              </p>
+              <p className="muted">
+                {t("skills.gaps.query")}: {gap.query}
+              </p>
+              {gap.evidenceRefs.length > 0 && (
+                <p className="muted">
+                  {t("skills.gaps.evidence")}: {gap.evidenceRefs.join(", ")}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3>{t("skills.gaps.skills")}</h3>
+      {skillGaps === undefined || skillGaps === null ? (
+        <p className="muted" role="status">
+          {t("knowledge.gaps.unavailable")}
+        </p>
+      ) : skillGaps.length === 0 ? (
+        <p className="muted">{t("skills.gaps.none")}</p>
+      ) : (
+        <ul className="knowledge-sources">
+          {skillGaps.map((gap) => (
+            <li key={gap.id}>
+              <strong>{gap.capability}</strong> <code>{gap.reason}</code>
+              {gap.library && (
+                <p className="muted">
+                  {t("skills.gaps.library")}: {gap.library}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function KnowledgePanel({ requestId }: { requestId: string }) {
+  const { t, locale } = useI18n();
   const [data, setData] = useState<AgenticKnowledgeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [library, setLibrary] = useState("");
@@ -69,6 +153,7 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [license, setLicense] = useState("");
   const [evidence, setEvidence] = useState("");
+  const [lastGap, setLastGap] = useState<KnowledgeGap | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -83,11 +168,8 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
     void load();
   }, [load]);
 
-  const skill = data?.skills[0] ?? null;
-  const adopted = skill
-    ? (data?.adoptions.some((adoption) => adoption.skillId === skill.id) ??
-      false)
-    : false;
+  const revisionEntry = data?.revisions?.[0] ?? null;
+  const revision = revisionEntry?.revision ?? null;
 
   async function research() {
     if (!library.trim() || !query.trim()) {
@@ -98,11 +180,12 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
     setActionError(null);
     setNotice(null);
     try {
-      await coreApi.researchAgenticKnowledge(
+      const result = await coreApi.researchAgenticKnowledge(
         requestId,
         library.trim(),
         query.trim(),
       );
+      setLastGap(result.gap);
       await load();
       setNotice(t("knowledge.research.done"));
     } catch (cause) {
@@ -112,23 +195,8 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
     }
   }
 
-  async function adopt() {
-    if (!skill) return;
-    setBusy("adopt");
-    setActionError(null);
-    try {
-      await coreApi.adoptAgenticSkill(requestId, skill.id);
-      await load();
-      setNotice(t("knowledge.adopt.done"));
-    } catch (cause) {
-      setActionError(errorText(cause, t("knowledge.adopt.error")));
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function recordUse(outcome: "SUCCESS" | "FAILURE") {
-    if (!skill) return;
+    if (!revision) return;
     if (!evidence.trim()) {
       setActionError(t("knowledge.use.evidenceRequired"));
       return;
@@ -137,7 +205,7 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
     setActionError(null);
     setNotice(null);
     try {
-      await coreApi.recordAgenticSkillUse(skill.id, {
+      await coreApi.recordAgenticSkillUse(revision.revisionId, {
         request_id: requestId,
         outcome,
         evidence: evidence.trim(),
@@ -157,7 +225,7 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
   }
 
   async function reviewLicense() {
-    if (!skill) return;
+    if (!revision) return;
     if (!license.trim()) {
       setActionError(t("knowledge.license.required"));
       return;
@@ -165,7 +233,10 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
     setBusy("license");
     setActionError(null);
     try {
-      await coreApi.reviewAgenticSkillLicense(skill.id, license.trim());
+      await coreApi.reviewAgenticSkillLicense(
+        revision.revisionId,
+        license.trim(),
+      );
       await load();
       setNotice(t("knowledge.license.done"));
     } catch (cause) {
@@ -195,13 +266,26 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
     );
   }
 
+  const compatibility = revision
+    ? [
+        ...revision.compatibility.languages,
+        ...revision.compatibility.frameworks,
+        ...revision.compatibility.versions,
+      ]
+    : [];
+
   return (
     <Panel>
       <div className="section-heading">
         <h2>{t("knowledge.title")}</h2>
-        {skill && <Badge tone={skillTone(skill)}>{skill.status}</Badge>}
+        {revision && (
+          <Badge tone={revisionTone(revision)}>{revision.status}</Badge>
+        )}
       </div>
       <p className="muted">{t("knowledge.description")}</p>
+      <p className="ui-callout ui-callout--info">
+        {t("skills.advisoryBoundary")}
+      </p>
 
       {actionError && (
         <p className="ui-callout ui-callout--danger" role="alert">
@@ -213,6 +297,19 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
           {notice}
         </p>
       )}
+
+      <section aria-label={t("knowledge.gaps.title")}>
+        <h3>{t("knowledge.gaps.title")}</h3>
+        <Gaps knowledgeGaps={data.knowledgeGaps} skillGaps={data.skillGaps} />
+        {lastGap && (
+          <p className="muted">
+            {t("knowledge.gaps.last", {
+              library: lastGap.library,
+              code: lastGap.reasons.join("; ") || "KNOWLEDGE_GAP",
+            })}
+          </p>
+        )}
+      </section>
 
       {data.inventory && (
         <div className="knowledge-inventory">
@@ -237,7 +334,7 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
         </div>
       )}
 
-      {data.pack && skill ? (
+      {data.pack ? (
         <>
           <div className="knowledge-pack">
             <div>
@@ -253,91 +350,144 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
               {t("knowledge.pack.openSource")}
             </a>
           </div>
-          <Sources
-            sources={
-              JSON.parse(data.pack.packJson).sources as AgenticKnowledgeSource[]
-            }
-          />
-          <dl className="knowledge-facts">
-            <div>
-              <dt>{t("knowledge.skill.scope")}</dt>
-              <dd>{skill.scope}</dd>
-            </div>
-            <div>
-              <dt>{t("knowledge.skill.status")}</dt>
-              <dd>{skill.status}</dd>
-            </div>
-            <div>
-              <dt>{t("knowledge.skill.uses")}</dt>
-              <dd>
-                {skill.successCount} / {skill.failureCount}
-              </dd>
-            </div>
-            <div>
-              <dt>{t("knowledge.skill.expires")}</dt>
-              <dd>{skill.expiresAt}</dd>
-            </div>
-          </dl>
-          {adopted ? (
-            <p className="ui-callout ui-callout--success" role="status">
-              {t("knowledge.adopt.active")}
-            </p>
+          <Sources sources={parseSources(data.pack.packJson)} />
+          {revision && revisionEntry ? (
+            <>
+              <dl className="knowledge-facts">
+                <div>
+                  <dt>{t("knowledge.skill.revision")}</dt>
+                  <dd>
+                    <code>{revision.revisionId}</code>
+                    {revision.supersedesRevisionId && (
+                      <span className="muted">
+                        {" "}
+                        · {t("skills.supersedes")}{" "}
+                        <code>{revision.supersedesRevisionId}</code>
+                      </span>
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t("knowledge.skill.scope")}</dt>
+                  <dd>{revision.scope}</dd>
+                </div>
+                <div>
+                  <dt>{t("knowledge.skill.status")}</dt>
+                  <dd>
+                    {revision.status}
+                    {revisionEntry.stale ? ` · ${t("skills.reviewDue")}` : ""}
+                    {revisionEntry.expired ? ` · ${t("skills.expires")}` : ""}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t("knowledge.skill.reviewAfter")}</dt>
+                  <dd>
+                    {revision.reviewAfter
+                      ? formatTimestamp(revision.reviewAfter, locale)
+                      : t("skills.notScheduled")}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t("knowledge.skill.provenance")}</dt>
+                  <dd>{revision.provenance}</dd>
+                </div>
+                <div>
+                  <dt>{t("knowledge.skill.license")}</dt>
+                  <dd>
+                    {revision.license} ·{" "}
+                    {revisionEntry.licenseReviewed ? "REVIEWED" : "UNREVIEWED"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t("knowledge.skill.contentHash")}</dt>
+                  <dd>
+                    <code title={revision.contentSha256}>
+                      {shortId(revision.contentSha256, 16)}
+                    </code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t("skills.compatibility")}</dt>
+                  <dd>
+                    {compatibility.length > 0
+                      ? compatibility.join(", ")
+                      : t("skills.none")}
+                  </dd>
+                </div>
+              </dl>
+              <div className="knowledge-sources">
+                <h3>{t("skills.sources")}</h3>
+                {revision.sourceRefs.length === 0 ? (
+                  <p className="muted">{t("skills.sources.none")}</p>
+                ) : (
+                  <ul>
+                    {revision.sourceRefs.map((source) => (
+                      <li key={`${source.sourceRef}:${source.sha256}`}>
+                        <code>{source.sourceRef}</code>
+                        <span className="muted">
+                          {" "}
+                          · <code>{shortId(source.sha256, 12)}</code>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="knowledge-actions">
+                <Textarea
+                  label={t("knowledge.use.evidence")}
+                  value={evidence}
+                  onChange={(event) => setEvidence(event.target.value)}
+                  rows={2}
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  busy={busy === "SUCCESS"}
+                  disabled={busy !== null}
+                  onClick={() => void recordUse("SUCCESS")}
+                >
+                  {t("knowledge.use.successAction")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  busy={busy === "FAILURE"}
+                  disabled={busy !== null}
+                  onClick={() => void recordUse("FAILURE")}
+                >
+                  {t("knowledge.use.failureAction")}
+                </Button>
+              </div>
+              <div className="knowledge-actions">
+                <Input
+                  label={t("knowledge.license.label")}
+                  value={license}
+                  onChange={(event) => setLicense(event.target.value)}
+                  placeholder="MIT"
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  busy={busy === "license"}
+                  disabled={busy !== null}
+                  onClick={() => void reviewLicense()}
+                >
+                  {t("knowledge.license.action")}
+                </Button>
+                <Link
+                  className="button button--secondary button--md"
+                  to="/skills"
+                >
+                  {t("knowledge.openRegistry")}
+                </Link>
+              </div>
+            </>
           ) : (
-            <Button
-              size="sm"
-              busy={busy === "adopt"}
-              disabled={busy !== null}
-              onClick={() => void adopt()}
-            >
-              {t("knowledge.adopt.action")}
-            </Button>
+            <p className="muted" role="status">
+              {t("knowledge.skill.missing")}
+            </p>
           )}
-          <div className="knowledge-actions">
-            <Textarea
-              label={t("knowledge.use.evidence")}
-              value={evidence}
-              onChange={(event) => setEvidence(event.target.value)}
-              rows={2}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              busy={busy === "SUCCESS"}
-              disabled={busy !== null}
-              onClick={() => void recordUse("SUCCESS")}
-            >
-              {t("knowledge.use.successAction")}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              busy={busy === "FAILURE"}
-              disabled={busy !== null}
-              onClick={() => void recordUse("FAILURE")}
-            >
-              {t("knowledge.use.failureAction")}
-            </Button>
-          </div>
-          <div className="knowledge-actions">
-            <Input
-              label={t("knowledge.license.label")}
-              value={license}
-              onChange={(event) => setLicense(event.target.value)}
-              placeholder="MIT"
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              busy={busy === "license"}
-              disabled={busy !== null}
-              onClick={() => void reviewLicense()}
-            >
-              {t("knowledge.license.action")}
-            </Button>
-            <Link className="button button--secondary button--md" to="/skills">
-              {t("knowledge.openRegistry")}
-            </Link>
-          </div>
         </>
       ) : (
         <div className="knowledge-gap">

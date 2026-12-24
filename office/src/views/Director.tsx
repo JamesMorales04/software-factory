@@ -10,7 +10,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { DirectorTableRegion } from "../components/office/DirectorTableRegion";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
-import { Input, Select, Textarea } from "../components/ui/Field";
+import { Input, Textarea } from "../components/ui/Field";
 import {
   EmptyState,
   ErrorState,
@@ -19,120 +19,47 @@ import {
   Panel,
 } from "../components/ui/Surface";
 import {
-  type AgenticAssurance,
-  type AgenticParticipantPlan,
   type AgenticPlanningProjection,
   type AgenticPortfolioEntry,
-  type AgenticRequestDetail,
-  type AgenticRoute,
   type AgenticSpecDetail,
-  type AgenticWorkGraph,
   type AgenticWorkGraphRecord,
   CoreApiError,
   coreApi,
   recordedPlanReview,
 } from "../coreApi";
 import { shortId } from "../format";
+import { useCorePolling } from "../hooks/useCorePolling";
 import { useI18n } from "../i18n";
+import { errorText } from "../lib/errors";
+import {
+  arrayField,
+  parseAgenticWorkGraph,
+  parseJsonValue,
+  stringArrayField,
+  stringField,
+} from "../lib/validation";
+import { DirectorFindingsPanel } from "./director/DirectorFindingsPanel";
+import {
+  assuranceTone,
+  type NormalizedRequestDetail,
+  type PreparationPhase,
+  reviewerAssignmentsMatch,
+  reviewerReceiptTone,
+  routeTone,
+  withParticipantFallback,
+} from "./director/directorModel";
 import { EnvironmentPanel, environmentStatusLabel } from "./EnvironmentPanel";
 import { KnowledgePanel } from "./KnowledgePanel";
 import { currentPlanningReview, isTerminalIntakeState } from "./RequestState";
+
+export {
+  type NormalizedRequestDetail,
+  reviewerAssignmentsMatch,
+  withParticipantFallback,
+} from "./director/directorModel";
+
 import "./director.css";
 import "./specs.css";
-
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
-}
-
-/// Core reports an absent validated WorkGraph as a typed state, not as a
-/// fabricated one-unit plan. The UI keeps an empty, clearly non-executable
-/// participant shape so existing layout code stays total, while every pending
-/// surface is driven by `participantState`/`workGraphState`.
-const EMPTY_PARTICIPANT_PLAN: AgenticParticipantPlan = {
-  route: "NO_AGENT",
-  assurance: "NONE",
-  assignments: [],
-  contextPolicy: {
-    compactAtPercent: 70,
-    maxConsecutiveCompactions: 2,
-    handoffAtStableMilestone: true,
-    requireProbeAfterHandoff: true,
-  },
-  reasons: [],
-  unitAssignments: [],
-  reviewerCount: 0,
-  reviewerRoles: [],
-  reviewerAssignments: [],
-};
-
-export type NormalizedRequestDetail = AgenticRequestDetail & {
-  participants: AgenticParticipantPlan;
-};
-
-export function withParticipantFallback(
-  detail: AgenticRequestDetail,
-): NormalizedRequestDetail {
-  return detail.participants
-    ? (detail as NormalizedRequestDetail)
-    : { ...detail, participants: EMPTY_PARTICIPANT_PLAN };
-}
-
-function routeTone(route: AgenticRoute) {
-  switch (route) {
-    case "NO_AGENT":
-      return "neutral" as const;
-    case "DIRECT":
-      return "info" as const;
-    case "DELEGATED":
-      return "attention" as const;
-    case "FORMAL_SPEC":
-      return "success" as const;
-    case "REPAIR":
-      return "danger" as const;
-  }
-}
-
-function assuranceTone(assurance: AgenticAssurance) {
-  switch (assurance) {
-    case "NONE":
-      return "neutral" as const;
-    case "STANDARD":
-      return "info" as const;
-    case "ELEVATED":
-      return "attention" as const;
-    case "CRITICAL":
-      return "danger" as const;
-  }
-}
-
-function reviewerReceiptTone(result: string) {
-  if (result === "PASS") return "success" as const;
-  if (result === "FAIL" || result === "CHANGES_REQUESTED") {
-    return "danger" as const;
-  }
-  return "attention" as const;
-}
-
-type PreparationPhase =
-  | "PREPARING"
-  | "WAITING_OWNER"
-  | "REVIEW_REJECTED"
-  | "RECOVERABLE_FAILURE"
-  | "EXECUTING"
-  | "TERMINAL"
-  | "READY";
-
-export function reviewerAssignmentsMatch(
-  detail: AgenticRequestDetail,
-): boolean {
-  const roles = detail.participants?.reviewerRoles ?? [];
-  const assignments = detail.participants?.reviewerAssignments ?? [];
-  if (roles.length === 0) return assignments.length === 0;
-  return (
-    assignments.length === roles.length &&
-    roles.every((role) => assignments.some((entry) => entry.role === role))
-  );
-}
 
 export function Director() {
   const { t, formatDate } = useI18n();
@@ -200,43 +127,46 @@ export function Director() {
   const [findingError, setFindingError] = useState<string | null>(null);
   const [findingNotice, setFindingNotice] = useState<string | null>(null);
 
-  const loadPortfolio = useCallback(async () => {
-    try {
-      const next = await coreApi.listAgenticPortfolio();
-      setPortfolio(next);
-      setPortfolioError(null);
-      setLastLoadedAt(new Date().toISOString());
-    } catch (cause) {
-      setPortfolioError(errorText(cause, t("director.error.portfolio")));
-    }
-  }, [t]);
-
-  useEffect(() => {
-    void loadPortfolio();
-    const timer = window.setInterval(() => void loadPortfolio(), 8000);
-    return () => window.clearInterval(timer);
-  }, [loadPortfolio]);
-  useEffect(() => {
-    const load = async () => {
+  const loadPortfolio = useCallback(
+    async (poll = false) => {
       try {
-        setScheduler(await coreApi.getAgenticScheduler());
-      } catch {
-        setScheduler(null);
+        const next = await coreApi.listAgenticPortfolio();
+        setPortfolio(next);
+        setPortfolioError(null);
+        setLastLoadedAt(new Date().toISOString());
+      } catch (cause) {
+        setPortfolioError(errorText(cause, t("director.error.portfolio")));
+        if (poll) throw cause;
       }
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), 5000);
-    return () => window.clearInterval(timer);
-  }, []);
+    },
+    [t],
+  );
 
-  const graph = useMemo<AgenticWorkGraph | null>(() => {
-    if (!plan) return null;
+  useCorePolling(() => loadPortfolio(true), { intervalMs: 8000 });
+
+  const loadScheduler = useCallback(async () => {
     try {
-      return JSON.parse(plan.graphJson) as AgenticWorkGraph;
-    } catch {
-      return null;
+      setScheduler(await coreApi.getAgenticScheduler());
+    } catch (cause) {
+      setScheduler(null);
+      throw cause;
     }
+  }, []);
+  useCorePolling(loadScheduler, { intervalMs: 5000 });
+
+  const graphParse = useMemo(() => {
+    if (!plan) return { graph: null, invalid: false };
+    const parsed = parseAgenticWorkGraph(plan.graphJson);
+    return { graph: parsed, invalid: parsed === null };
   }, [plan]);
+  const graph = graphParse.graph;
+  const graphInvalid = graphParse.invalid;
+  const invalidArtifacts = useMemo(() => {
+    if (!planning) return [];
+    return planning.artifacts
+      .filter((artifact) => parseJsonValue(artifact.contentJson) === null)
+      .map((artifact) => artifact.kind);
+  }, [planning]);
 
   const activeId =
     selectedId ||
@@ -502,10 +432,8 @@ export function Director() {
     queuedOrStarting &&
     (preparationPhase === "PREPARING" || startsPending);
 
-  useEffect(() => {
-    if (!preparationPending) return;
-    const timer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
+  useCorePolling(
+    async () => {
       if (startsPending) {
         startPollCount.current += 1;
         if (startPollCount.current >= 6) {
@@ -513,10 +441,10 @@ export function Director() {
           return;
         }
       }
-      void reloadDirector();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [preparationPending, startsPending, reloadDirector]);
+      await reloadDirector();
+    },
+    { intervalMs: 5000, enabled: preparationPending, immediate: false },
+  );
 
   // A stopped wait must still observe an approval recorded by another tab or
   // device. Focus/visibility are existing browser signals, not a new
@@ -805,16 +733,24 @@ export function Director() {
     }
   }
 
-  function artifact<T>(kind: string): T | null {
+  function artifact(kind: string): unknown | null {
     const record = planning?.artifacts.find(
       (candidate) => candidate.kind === kind,
     );
     if (!record) return null;
-    try {
-      return JSON.parse(record.contentJson) as T;
-    } catch {
-      return null;
-    }
+    return parseJsonValue(record.contentJson);
+  }
+
+  function artifactString(kind: string, field: string): string {
+    return stringField(artifact(kind), field) ?? "—";
+  }
+
+  function artifactList(kind: string, field: string): string[] {
+    return stringArrayField(artifact(kind), field) ?? [];
+  }
+
+  function artifactCount(kind: string, field: string): number {
+    return arrayField(artifact(kind), field)?.length ?? 0;
   }
 
   function selectRequest(id: string) {
@@ -1194,6 +1130,11 @@ export function Director() {
                       {planNotice}
                     </p>
                   )}
+                  {plan && graphInvalid && (
+                    <p className="ui-callout ui-callout--danger" role="alert">
+                      {t("director.plan.graphInvalid")}
+                    </p>
+                  )}
                   {plan && graph ? (
                     <>
                       <dl className="director-facts">
@@ -1331,7 +1272,7 @@ export function Director() {
                         ))}
                       </ul>
                     </>
-                  ) : (
+                  ) : plan && graphInvalid ? null : (
                     <p className="muted">{t("director.plan.empty")}</p>
                   )}
                   {assessmentError && (
@@ -1765,59 +1706,53 @@ export function Director() {
                             </div>
                           </div>
                         ))}
+                      {invalidArtifacts.length > 0 && (
+                        <p
+                          className="ui-callout ui-callout--danger"
+                          role="alert"
+                        >
+                          {t("director.planning.artifactInvalid")}{" "}
+                          {invalidArtifacts.join(", ")}
+                        </p>
+                      )}
                       <dl className="director-facts director-facts--wide">
                         <div>
                           <dt>{t("director.planning.stack")}</dt>
                           <dd>
-                            {artifact<{
-                              selected: string;
-                              source: string;
-                              requiredCapabilities: string[];
-                            }>("STACK")?.selected ?? "—"}{" "}
-                            ·{" "}
-                            {artifact<{ source: string }>("STACK")?.source ??
-                              "—"}
+                            {artifactString("STACK", "selected")} ·{" "}
+                            {artifactString("STACK", "source")}
                           </dd>
                         </div>
                         <div>
                           <dt>{t("director.planning.architecture")}</dt>
                           <dd>
-                            {artifact<{ components: string[] }>("ARCHITECTURE")
-                              ?.components.length ?? 0}{" "}
+                            {artifactCount("ARCHITECTURE", "components")}{" "}
                             {t("director.planning.components")}
                           </dd>
                         </div>
                         <div>
                           <dt>{t("director.planning.documentation")}</dt>
                           <dd>
-                            {artifact<{ required: unknown[] }>("DOCUMENTATION")
-                              ?.required.length ?? 0}{" "}
+                            {artifactCount("DOCUMENTATION", "required")}{" "}
                             {t("director.planning.requiredDocs")}
                           </dd>
                         </div>
                         <div>
                           <dt>{t("director.planning.skills")}</dt>
                           <dd>
-                            {artifact<{ needs: string[] }>("SKILL")?.needs.join(
-                              ", ",
-                            ) ?? "—"}
+                            {artifactList("SKILL", "needs").join(", ") || "—"}
                           </dd>
                         </div>
                         <div>
                           <dt>{t("director.planning.dod")}</dt>
                           <dd>
-                            {artifact<{ projectChecks: unknown[] }>("DOD")
-                              ?.projectChecks.length ?? 0}{" "}
+                            {artifactCount("DOD", "projectChecks")}{" "}
                             {t("director.planning.checks")}
                           </dd>
                         </div>
                         <div>
                           <dt>{t("director.planning.openspec")}</dt>
-                          <dd>
-                            {artifact<{ changeId: string; revision: number }>(
-                              "OPENSPEC",
-                            )?.changeId ?? "—"}
-                          </dd>
+                          <dd>{artifactString("OPENSPEC", "changeId")}</dd>
                         </div>
                       </dl>
                     </>
@@ -1838,134 +1773,20 @@ export function Director() {
                   onPlanRecompiled={() => void reloadDirector()}
                 />
 
-                <Panel>
-                  <div className="section-heading">
-                    <h2>{t("director.findings.title")}</h2>
-                    <Badge
-                      tone={
-                        detail.findings.some(
-                          (finding) => finding.status === "OPEN",
-                        )
-                          ? "attention"
-                          : "success"
-                      }
-                    >
-                      {t("director.findings.open", {
-                        count: detail.findings.filter(
-                          (finding) => finding.status === "OPEN",
-                        ).length,
-                      })}
-                    </Badge>
-                  </div>
-                  {findingError && (
-                    <p className="ui-callout ui-callout--danger" role="alert">
-                      {findingError}
-                    </p>
-                  )}
-                  {findingNotice && (
-                    <p className="notice" role="status">
-                      {findingNotice}
-                    </p>
-                  )}
-                  {detail.findings.length === 0 ? (
-                    <p className="muted">{t("director.findings.empty")}</p>
-                  ) : (
-                    <ul className="director-findings">
-                      {detail.findings.map((finding) => (
-                        <li key={finding.id}>
-                          <div className="director-finding-head">
-                            <code>{finding.findingId}</code>
-                            <Badge
-                              tone={
-                                finding.status === "OPEN"
-                                  ? "attention"
-                                  : "success"
-                              }
-                            >
-                              {finding.status}
-                            </Badge>
-                            <span className="muted">{finding.route}</span>
-                          </div>
-                          <p className="muted">
-                            {t("director.findings.reviewer", {
-                              value: finding.reviewerPrincipal,
-                            })}
-                          </p>
-                          {finding.evidenceRefs.length > 0 && (
-                            <p className="muted">
-                              {t("director.findings.evidence", {
-                                value: finding.evidenceRefs.join(", "),
-                              })}
-                            </p>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {detail.findings.some(
-                    (finding) => finding.status === "OPEN",
-                  ) && (
-                    <div className="director-finding-form">
-                      <Select
-                        label={t("director.findings.select")}
-                        value={findingId}
-                        onChange={(event) => setFindingId(event.target.value)}
-                        disabled={findingBusy !== null}
-                      >
-                        <option value="">
-                          {t("director.findings.selectPlaceholder")}
-                        </option>
-                        {detail.findings
-                          .filter((finding) => finding.status === "OPEN")
-                          .map((finding) => (
-                            <option key={finding.id} value={finding.findingId}>
-                              {finding.findingId} · {finding.route}
-                            </option>
-                          ))}
-                      </Select>
-                      <Textarea
-                        label={t("director.findings.evidenceLabel")}
-                        value={findingEvidence}
-                        onChange={(event) =>
-                          setFindingEvidence(event.target.value)
-                        }
-                        disabled={findingBusy !== null}
-                      />
-                      <Input
-                        label={t("director.findings.ownerDecision")}
-                        help={t("director.findings.ownerDecisionHelp")}
-                        value={findingOwnerDecision}
-                        onChange={(event) =>
-                          setFindingOwnerDecision(event.target.value)
-                        }
-                        disabled={findingBusy !== null}
-                      />
-                      <div className="director-priority">
-                        <Button
-                          size="sm"
-                          busy={findingBusy === "RESOLVED"}
-                          disabled={findingBusy !== null || findingId === ""}
-                          onClick={() => void disposeFinding("RESOLVED")}
-                        >
-                          {t("director.findings.resolve")}
-                        </Button>
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          busy={findingBusy === "REFUTED"}
-                          disabled={
-                            findingBusy !== null ||
-                            findingId === "" ||
-                            findingOwnerDecision.trim() === ""
-                          }
-                          onClick={() => void disposeFinding("REFUTED")}
-                        >
-                          {t("director.findings.refute")}
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </Panel>
+                <DirectorFindingsPanel
+                  findings={detail.findings}
+                  findingId={findingId}
+                  findingEvidence={findingEvidence}
+                  findingOwnerDecision={findingOwnerDecision}
+                  findingBusy={findingBusy}
+                  findingError={findingError}
+                  findingNotice={findingNotice}
+                  onFindingIdChange={setFindingId}
+                  onFindingEvidenceChange={setFindingEvidence}
+                  onFindingOwnerDecisionChange={setFindingOwnerDecision}
+                  onResolve={() => void disposeFinding("RESOLVED")}
+                  onRefute={() => void disposeFinding("REFUTED")}
+                />
 
                 <Panel>
                   <div className="section-heading">

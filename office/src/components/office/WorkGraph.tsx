@@ -140,7 +140,7 @@ function WorkUnitInspector({
   receipts: QualityReceipt[];
   onClose: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const node = layout.nodes.find((item) => item.task.unit_id === task.unit_id);
   const session =
     sessions
@@ -208,7 +208,7 @@ function WorkUnitInspector({
         </div>
         <div>
           <dt>{t("workgraph.fact.updated")}</dt>
-          <dd>{formatTimestamp(task.updated_at)}</dd>
+          <dd>{formatTimestamp(task.updated_at, locale)}</dd>
         </div>
         <div>
           <dt>{t("workgraph.fact.run")}</dt>
@@ -385,7 +385,7 @@ export function WorkGraphPanel({
   stale?: boolean;
   selectedUnitMissing?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const markerId = `workgraph-arrow-${useId().replaceAll(/[^a-zA-Z0-9]/g, "")}`;
   const refs = useRef<Record<string, HTMLButtonElement | null>>({});
   const layout = buildWorkGraphLayout(tasks);
@@ -699,7 +699,9 @@ export function WorkGraphPanel({
                       "—"
                     )}
                   </td>
-                  <td className="muted">{formatTimestamp(task.updated_at)}</td>
+                  <td className="muted">
+                    {formatTimestamp(task.updated_at, locale)}
+                  </td>
                   <td>
                     <button
                       type="button"

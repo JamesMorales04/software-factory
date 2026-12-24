@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useI18n } from "../i18n";
 
 const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown", ".mdown"]);
 
@@ -17,10 +18,18 @@ export function isMarkdownPath(path: string): boolean {
  * `dangerouslySetInnerHTML`.
  */
 export function Markdown({ source }: { source: string }) {
-  return <div className="project-markdown">{renderBlocks(source)}</div>;
+  const { t } = useI18n();
+  return (
+    <div className="project-markdown">
+      {renderBlocks(source, t("projectFiles.markdown.linkUnavailable"))}
+    </div>
+  );
 }
 
-function renderBlocks(source: string): ReactNode[] {
+function renderBlocks(
+  source: string,
+  linkUnavailableTitle: string,
+): ReactNode[] {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let index = 0;
@@ -65,7 +74,11 @@ function renderBlocks(source: string): ReactNode[] {
     if (heading) {
       const level = Math.min(heading[1].length + 1, 6);
       const Tag = `h${level}` as "h2" | "h3" | "h4" | "h5" | "h6";
-      blocks.push(<Tag key={`block-${key++}`}>{renderInline(heading[2])}</Tag>);
+      blocks.push(
+        <Tag key={`block-${key++}`}>
+          {renderInline(heading[2], linkUnavailableTitle)}
+        </Tag>,
+      );
       index += 1;
       continue;
     }
@@ -84,7 +97,7 @@ function renderBlocks(source: string): ReactNode[] {
       }
       blocks.push(
         <blockquote key={`block-${key++}`}>
-          <p>{renderInline(quote.join(" "))}</p>
+          <p>{renderInline(quote.join(" "), linkUnavailableTitle)}</p>
         </blockquote>,
       );
       continue;
@@ -102,7 +115,9 @@ function renderBlocks(source: string): ReactNode[] {
       blocks.push(
         <ul key={nextKey("list")}>
           {items.map((item) => (
-            <li key={nextKey("item")}>{renderInline(item)}</li>
+            <li key={nextKey("item")}>
+              {renderInline(item, linkUnavailableTitle)}
+            </li>
           ))}
         </ul>,
       );
@@ -122,7 +137,9 @@ function renderBlocks(source: string): ReactNode[] {
       blocks.push(
         <ol key={nextKey("list")} start={start}>
           {items.map((item) => (
-            <li key={nextKey("item")}>{renderInline(item)}</li>
+            <li key={nextKey("item")}>
+              {renderInline(item, linkUnavailableTitle)}
+            </li>
           ))}
         </ol>,
       );
@@ -144,7 +161,7 @@ function renderBlocks(source: string): ReactNode[] {
               <tr>
                 {header.map((cell) => (
                   <th scope="col" key={nextKey("head")}>
-                    {renderInline(cell)}
+                    {renderInline(cell, linkUnavailableTitle)}
                   </th>
                 ))}
               </tr>
@@ -154,7 +171,7 @@ function renderBlocks(source: string): ReactNode[] {
                 <tr key={nextKey("row")}>
                   {header.map((_, cellIndex) => (
                     <td key={nextKey("cell")}>
-                      {renderInline(row[cellIndex] ?? "")}
+                      {renderInline(row[cellIndex] ?? "", linkUnavailableTitle)}
                     </td>
                   ))}
                 </tr>
@@ -173,7 +190,9 @@ function renderBlocks(source: string): ReactNode[] {
       index += 1;
     }
     blocks.push(
-      <p key={`block-${key++}`}>{renderInline(paragraph.join(" "))}</p>,
+      <p key={`block-${key++}`}>
+        {renderInline(paragraph.join(" "), linkUnavailableTitle)}
+      </p>,
     );
   }
 
@@ -223,7 +242,7 @@ function splitTableRow(line: string): string[] {
 const INLINE_PATTERN =
   /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\s]+\)|\*[^*\n]+\*|_[^_\n]+_)/g;
 
-function renderInline(text: string): ReactNode[] {
+function renderInline(text: string, linkUnavailableTitle: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   let cursor = 0;
   let key = 0;
@@ -234,7 +253,7 @@ function renderInline(text: string): ReactNode[] {
     if (offset > cursor) {
       nodes.push(text.slice(cursor, offset));
     }
-    nodes.push(renderInlineToken(token, key));
+    nodes.push(renderInlineToken(token, key, linkUnavailableTitle));
     key += 1;
     cursor = offset + token.length;
   }
@@ -244,17 +263,27 @@ function renderInline(text: string): ReactNode[] {
   return nodes;
 }
 
-function renderInlineToken(token: string, key: number): ReactNode {
+function renderInlineToken(
+  token: string,
+  key: number,
+  linkUnavailableTitle: string,
+): ReactNode {
   if (token.startsWith("`") && token.endsWith("`")) {
     return <code key={`inline-${key}`}>{token.slice(1, -1)}</code>;
   }
   if (token.startsWith("**") || token.startsWith("__")) {
     return (
-      <strong key={`inline-${key}`}>{renderInline(token.slice(2, -2))}</strong>
+      <strong key={`inline-${key}`}>
+        {renderInline(token.slice(2, -2), linkUnavailableTitle)}
+      </strong>
     );
   }
   if (token.startsWith("*") || token.startsWith("_")) {
-    return <em key={`inline-${key}`}>{renderInline(token.slice(1, -1))}</em>;
+    return (
+      <em key={`inline-${key}`}>
+        {renderInline(token.slice(1, -1), linkUnavailableTitle)}
+      </em>
+    );
   }
   const link = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
   if (link) {
@@ -267,7 +296,7 @@ function renderInlineToken(token: string, key: number): ReactNode {
           target="_blank"
           rel="noreferrer noopener"
         >
-          {renderInline(link[1])}
+          {renderInline(link[1], linkUnavailableTitle)}
         </a>
       );
     }
@@ -275,9 +304,9 @@ function renderInlineToken(token: string, key: number): ReactNode {
       <span
         key={`inline-${key}`}
         className="project-markdown-link-unavailable"
-        title="Only absolute http(s) links are rendered; relative and script URLs are not followed."
+        title={linkUnavailableTitle}
       >
-        {renderInline(link[1])}
+        {renderInline(link[1], linkUnavailableTitle)}
       </span>
     );
   }

@@ -25,7 +25,7 @@ export function AgentRoleMatrix({
   probingRole: string | null;
   disabled: boolean;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, locale } = useI18n();
 
   return (
     <section
@@ -224,6 +224,7 @@ export function AgentRoleMatrix({
                           ? t("agentRoles.matrix.lastProbe", {
                               date: formatTimestamp(
                                 role.capabilities.lastProbeAt,
+                                locale,
                               ),
                             })
                           : t("agentRoles.matrix.neverProbed")}

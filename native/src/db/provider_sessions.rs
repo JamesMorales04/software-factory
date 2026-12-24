@@ -821,6 +821,7 @@ impl Database {
                     scope_sha256,
                     worker_id: Some(input.worker_id.clone()),
                     generation: Some(input.generation),
+                    execution_metadata: Default::default(),
                 },
                 now_ms,
             )
@@ -3864,6 +3865,7 @@ mod ledger_link_tests {
                 scope_sha256: "a".repeat(64),
                 worker_id: Some("worker".into()),
                 generation: Some(1),
+                execution_metadata: Default::default(),
             })
             .await
             .unwrap();
@@ -4120,6 +4122,7 @@ mod ledger_link_tests {
                 scope_sha256: "a".repeat(64),
                 worker_id: Some("worker".into()),
                 generation: Some(1),
+                execution_metadata: Default::default(),
             })
             .await;
         assert!(

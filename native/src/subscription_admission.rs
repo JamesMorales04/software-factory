@@ -24,7 +24,7 @@ pub const MAX_STATEMENT_CHARS: usize = 2_000;
 pub enum TestModelRole {
     Lead,
     Implementer,
-    SemanticReviewer,
+    Reviewer,
 }
 
 impl TestModelRole {
@@ -32,7 +32,7 @@ impl TestModelRole {
         match self {
             Self::Lead => "lead",
             Self::Implementer => "implementer",
-            Self::SemanticReviewer => "semanticReviewer",
+            Self::Reviewer => "reviewer",
         }
     }
 }
@@ -76,7 +76,7 @@ pub fn adapter_allows_role(adapter: ProviderAdapter, role: TestModelRole) -> boo
     match role {
         TestModelRole::Lead => adapter.supports_chat_completions(),
         TestModelRole::Implementer => adapter.supports_provider_session(),
-        TestModelRole::SemanticReviewer => {
+        TestModelRole::Reviewer => {
             matches!(
                 adapter.review_transport(),
                 Some(ReviewTransport::ChatCompletions | ReviewTransport::NativeAdapter)
@@ -240,7 +240,7 @@ mod tests {
         for role in [
             TestModelRole::Lead,
             TestModelRole::Implementer,
-            TestModelRole::SemanticReviewer,
+            TestModelRole::Reviewer,
         ] {
             assert_eq!(
                 binding(role).validate(&registry, None),

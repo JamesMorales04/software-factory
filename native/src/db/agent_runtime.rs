@@ -65,8 +65,35 @@ pub struct AgentSession {
     pub state: String,
     pub provider: String,
     pub model: String,
+    pub prompt_bundle_revision: String,
+    pub prompt_bundle_sha256: String,
+    pub skill_revisions: Vec<String>,
+    pub skill_hashes: Vec<String>,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    pub reviewer_mode: String,
+    pub reviewer_specialization: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl AgentSession {
+    pub fn metadata(&self) -> crate::agent_runtime::RoleExecutionMetadata {
+        crate::agent_runtime::RoleExecutionMetadata {
+            role_definition_revision: self.role_definition_revision,
+            route_revision: self.route_revision,
+            prompt_bundle_revision: self.prompt_bundle_revision.clone(),
+            prompt_bundle_sha256: self.prompt_bundle_sha256.clone(),
+            skill_revisions: self.skill_revisions.clone(),
+            skill_hashes: self.skill_hashes.clone(),
+            schema_id: self.schema_id.clone(),
+            schema_sha256: self.schema_sha256.clone(),
+            reviewer_mode: crate::execution_profile::ReviewMode::parse(&self.reviewer_mode),
+            reviewer_specialization: crate::agent_roles::ReviewerSpecialization::parse(
+                &self.reviewer_specialization,
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +273,16 @@ pub struct RoleVerdict {
     pub output_sha256: String,
     pub validation: String,
     pub detail: String,
+    pub role_definition_revision: u32,
+    pub route_revision: u32,
+    pub prompt_bundle_revision: String,
+    pub prompt_bundle_sha256: String,
+    pub skill_revisions: Vec<String>,
+    pub skill_hashes: Vec<String>,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    pub reviewer_mode: String,
+    pub reviewer_specialization: String,
     pub created_at: String,
 }
 
@@ -266,6 +303,7 @@ pub struct NewRoleUsage<'a> {
     pub latency_ms: u64,
     pub usage_known: bool,
     pub outcome: &'a str,
+    pub metadata: &'a crate::agent_runtime::RoleExecutionMetadata,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -435,7 +473,7 @@ impl Database {
             ("triage", "fake-triage", "triage-model"),
             ("planner", "fake-planner", "planner-model"),
             ("spec_manager", "fake-spec", "spec-model"),
-            ("supervisor", "fake-supervisor", "supervisor-model"),
+            ("operation_manager", "fake-supervisor", "supervisor-model"),
         ] {
             self.seed_agent_role_route_fixture(role, provider, model)
                 .await?;
@@ -480,7 +518,7 @@ impl Database {
     pub async fn seed_agent_supervision_proposal_fixture(&self) -> Result<String, Error> {
         let session: Option<(String, String, String)> = sqlx::query_as::query_as(
             "SELECT session_id,campaign_id,operation_id FROM agent_sessions
-             WHERE role='supervisor' AND state='ACTIVE' ORDER BY created_at DESC LIMIT 1",
+             WHERE role='operation_manager' AND state='ACTIVE' ORDER BY created_at DESC LIMIT 1",
         )
         .fetch_optional(&self.pool)
         .await?;
@@ -488,9 +526,6 @@ impl Database {
             return Err(Error::NotFound);
         };
         let policy = self.agent_supervisor_policy_view().await?;
-        if !policy.effective_policy.enabled {
-            return Err(Error::Forbidden("supervisor policy is disabled".into()));
-        }
         let now = Utc::now();
         let created_at = now.to_rfc3339();
         let expires_at = (now + chrono::Duration::seconds(300)).to_rfc3339();
@@ -781,6 +816,8 @@ impl Database {
         let row = sqlx::query::query(
             "SELECT session_id,campaign_id,operation_id,role,identity_id,principal_id,
                     role_definition_revision,route_revision,tool_pack,state,provider,model,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization,
                     created_at,updated_at
              FROM agent_sessions WHERE session_id=?1",
         )
@@ -814,6 +851,74 @@ impl Database {
             .execute(&self.pool)
             .await?;
         self.agent_session(session_id).await
+    }
+
+    /// Freeze the exact prompt bundle/schema/skill metadata for a session the
+    /// first time it executes. A later attempt must present the same frozen
+    /// bundle; a mismatch fails closed with `AGENT_BUNDLE_FROZEN`.
+    pub async fn freeze_agent_session_metadata(
+        &self,
+        session_id: &str,
+        metadata: &crate::agent_runtime::RoleExecutionMetadata,
+    ) -> Result<AgentSession, Error> {
+        if metadata.prompt_bundle_revision.trim().is_empty()
+            || metadata.prompt_bundle_sha256.len() != 64
+            || metadata.schema_id.trim().is_empty()
+            || metadata.schema_sha256.len() != 64
+        {
+            return Err(Error::Invalid("agent session execution metadata"));
+        }
+        let session = self.agent_session(session_id).await?;
+        if session.prompt_bundle_sha256.is_empty() {
+            let skill_revisions_json = serde_json::to_string(&metadata.skill_revisions)
+                .map_err(|_| Error::Invalid("agent session skill revisions"))?;
+            let skill_hashes_json = serde_json::to_string(&metadata.skill_hashes)
+                .map_err(|_| Error::Invalid("agent session skill hashes"))?;
+            let now = Utc::now().to_rfc3339();
+            let _write = self.write_lock.lock().await;
+            sqlx::query::query(
+                "UPDATE agent_sessions
+                 SET role_definition_revision=?1,route_revision=?2,
+                     prompt_bundle_revision=?3,prompt_bundle_sha256=?4,
+                     skill_revisions_json=?5,skill_hashes_json=?6,
+                     schema_id=?7,schema_sha256=?8,reviewer_mode=?9,
+                     reviewer_specialization=?10,updated_at=?11
+                 WHERE session_id=?12 AND prompt_bundle_sha256=''",
+            )
+            .bind(i64::from(metadata.role_definition_revision))
+            .bind(i64::from(metadata.route_revision))
+            .bind(&metadata.prompt_bundle_revision)
+            .bind(&metadata.prompt_bundle_sha256)
+            .bind(&skill_revisions_json)
+            .bind(&skill_hashes_json)
+            .bind(&metadata.schema_id)
+            .bind(&metadata.schema_sha256)
+            .bind(metadata.reviewer_mode_str())
+            .bind(metadata.reviewer_specialization_str())
+            .bind(&now)
+            .bind(session_id)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sql)?;
+            return self.agent_session(session_id).await;
+        }
+        if session.role_definition_revision != metadata.role_definition_revision
+            || session.route_revision != metadata.route_revision
+            || session.prompt_bundle_sha256 != metadata.prompt_bundle_sha256
+            || session.prompt_bundle_revision != metadata.prompt_bundle_revision
+            || session.schema_id != metadata.schema_id
+            || session.schema_sha256 != metadata.schema_sha256
+            || session.skill_revisions != metadata.skill_revisions
+            || session.skill_hashes != metadata.skill_hashes
+            || session.reviewer_mode != metadata.reviewer_mode_str()
+            || session.reviewer_specialization != metadata.reviewer_specialization_str()
+        {
+            return Err(Error::Validation(format!(
+                "AGENT_BUNDLE_FROZEN: session {session_id} is frozen to bundle {} and cannot execute a different bundle",
+                session.prompt_bundle_sha256
+            )));
+        }
+        Ok(session)
     }
 
     pub async fn create_agent_lease(&self, input: NewAgentLease<'_>) -> Result<AgentLease, Error> {
@@ -2381,6 +2486,8 @@ impl Database {
         .bind(&now)
         .execute(&self.pool)
         .await?;
+        self.seed_agent_role_route_fixture("lead", "fake-lead", "lead-model")
+            .await?;
         self.seed_agent_role_route_fixture("planner", "fake-planner", "planner-model")
             .await?;
         self.seed_agent_role_route_fixture("triage", "fake-triage", "triage-model")
@@ -2391,12 +2498,8 @@ impl Database {
             .await?;
         self.seed_agent_role_route_fixture("repairer", "fake-repairer", "repairer-model")
             .await?;
-        self.seed_agent_role_route_fixture(
-            "reviewer_functional",
-            "fake-reviewer",
-            "reviewer-model",
-        )
-        .await?;
+        self.seed_agent_role_route_fixture("reviewer", "fake-reviewer", "reviewer-model")
+            .await?;
         let signals = crate::agentic::TriageSignals {
             objective: "change one bounded module".into(),
             files: vec!["native/src/agent_runtime/mod.rs".into()],
@@ -2442,7 +2545,6 @@ impl Database {
         )
         .await?;
         self.seed_agent_supervisor_policy_fixture(&AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -3886,7 +3988,11 @@ impl Database {
     }
 
     /// Record a decoded/domain-validated role output. A handoff has at most one
-    /// verdict; the unique index makes a duplicate a conflict, never a rewrite.
+    /// verdict. The writer lock and one `BEGIN IMMEDIATE` transaction cover
+    /// reading the handoff/session, validating the output and inserting the
+    /// verdict, so a concurrent cancel/complete or duplicate call cannot record
+    /// a verdict on a terminal handoff or insert a second row. A duplicate
+    /// always conflicts and is never a rewrite.
     // Each argument is one bound identity of the verdict; a struct would only
     // move the same required fields one call away.
     #[allow(clippy::too_many_arguments)]
@@ -3903,7 +4009,45 @@ impl Database {
         if !matches!(validation, "VALID" | "REJECTED") {
             return Err(Error::Invalid("role verdict validation"));
         }
-        let handoff = self.agent_handoff(handoff_id).await?;
+        let output_sha256 = super::sha256_hex(output_json.as_bytes());
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let handoff_row = sqlx::query::query(
+            "SELECT envelope_json,state,created_at,updated_at FROM agent_handoffs
+             WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let envelope_json: String = handoff_row.try_get("envelope_json")?;
+        let envelope: HandoffEnvelope = serde_json::from_str(&envelope_json)
+            .map_err(|_| Error::Invalid("stored handoff envelope encoding"))?;
+        let state_text: String = handoff_row.try_get("state")?;
+        let state =
+            HandoffState::parse(&state_text).ok_or(Error::Invalid("stored handoff state"))?;
+        let handoff = AgentHandoffRecord {
+            envelope,
+            state,
+            core_actor: "core".into(),
+            created_at: handoff_row.try_get("created_at")?,
+            updated_at: handoff_row.try_get("updated_at")?,
+        };
+        let existing_row = sqlx::query::query(
+            "SELECT verdict_id,handoff_id,role,session_id,schema,output_sha256,validation,
+                    detail,role_definition_revision,route_revision,prompt_bundle_revision,
+                    prompt_bundle_sha256,skill_revisions_json,skill_hashes_json,schema_id,
+                    schema_sha256,reviewer_mode,reviewer_specialization,created_at
+             FROM role_verdicts WHERE handoff_id=?1",
+        )
+        .bind(handoff_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if existing_row.is_some() {
+            return Err(Error::Conflict(
+                "role verdict already recorded for this handoff",
+            ));
+        }
         if handoff.state.is_terminal()
             || !matches!(
                 handoff.state,
@@ -3926,15 +4070,34 @@ impl Database {
                 "role verdict does not match the frozen handoff".into(),
             ));
         }
-        let session = self.agent_session(session_id).await?;
-        let principal = self
-            .agent_principal(&session.role, &session.identity_id)
-            .await?;
+        let session_row = sqlx::query::query(
+            "SELECT session_id,campaign_id,operation_id,role,identity_id,principal_id,
+                    role_definition_revision,route_revision,tool_pack,state,provider,model,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization,
+                    created_at,updated_at
+             FROM agent_sessions WHERE session_id=?1",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(Error::NotFound)?;
+        let session = session_from_row(&session_row)?;
+        let principal_id: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT principal_id FROM agent_principals WHERE role=?1 AND identity_id=?2",
+        )
+        .bind(&session.role)
+        .bind(&session.identity_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let principal_id = principal_id
+            .map(|(principal_id,)| principal_id)
+            .ok_or(Error::NotFound)?;
         if session.state != "ACTIVE"
             || session.role != role
             || session.campaign_id != handoff.envelope.campaign_id
             || session.operation_id != handoff.envelope.operation_id
-            || principal.principal_id != session.principal_id
+            || principal_id != session.principal_id
         {
             return Err(Error::Forbidden(
                 "role verdict session does not match the handoff".into(),
@@ -4076,13 +4239,33 @@ impl Database {
         }
         let verdict_id = format!("verdict-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
-        let output_sha256 = super::sha256_hex(output_json.as_bytes());
-        let _write = self.write_lock.lock().await;
+        let contract_metadata = crate::model_output::output_contract_metadata_by_schema_id(schema);
+        let schema_id = if session.schema_id.is_empty() {
+            schema.to_owned()
+        } else {
+            session.schema_id.clone()
+        };
+        let schema_sha256 = if session.schema_sha256.is_empty() {
+            contract_metadata
+                .map(|metadata| metadata.schema_sha256)
+                .unwrap_or_default()
+        } else {
+            session.schema_sha256.clone()
+        };
+        let prompt_bundle_revision = session.prompt_bundle_revision.clone();
+        let prompt_bundle_sha256 = session.prompt_bundle_sha256.clone();
+        let skill_revisions_json = serde_json::to_string(&session.skill_revisions)
+            .map_err(|_| Error::Invalid("agent verdict skill revisions"))?;
+        let skill_hashes_json = serde_json::to_string(&session.skill_hashes)
+            .map_err(|_| Error::Invalid("agent verdict skill hashes"))?;
+        let detail = detail.chars().take(1_024).collect::<String>();
         sqlx::query::query(
             "INSERT INTO role_verdicts
              (verdict_id,handoff_id,role,session_id,schema,output_json,output_sha256,
-              validation,detail,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+              validation,detail,created_at,role_definition_revision,route_revision,
+              prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+              skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
         )
         .bind(&verdict_id)
         .bind(handoff_id)
@@ -4092,11 +4275,22 @@ impl Database {
         .bind(output_json)
         .bind(&output_sha256)
         .bind(validation)
-        .bind(detail.chars().take(1_024).collect::<String>())
+        .bind(&detail)
         .bind(&now)
-        .execute(&self.pool)
+        .bind(i64::from(session.role_definition_revision))
+        .bind(i64::from(session.route_revision))
+        .bind(&prompt_bundle_revision)
+        .bind(&prompt_bundle_sha256)
+        .bind(&skill_revisions_json)
+        .bind(&skill_hashes_json)
+        .bind(&schema_id)
+        .bind(&schema_sha256)
+        .bind(&session.reviewer_mode)
+        .bind(&session.reviewer_specialization)
+        .execute(&mut *transaction)
         .await
         .map_err(map_sql)?;
+        transaction.commit().await?;
         Ok(RoleVerdict {
             verdict_id,
             handoff_id: handoff_id.into(),
@@ -4105,7 +4299,17 @@ impl Database {
             schema: schema.into(),
             output_sha256,
             validation: validation.into(),
-            detail: detail.chars().take(1_024).collect(),
+            detail,
+            role_definition_revision: session.role_definition_revision,
+            route_revision: session.route_revision,
+            prompt_bundle_revision,
+            prompt_bundle_sha256,
+            skill_revisions: session.skill_revisions,
+            skill_hashes: session.skill_hashes,
+            schema_id,
+            schema_sha256,
+            reviewer_mode: session.reviewer_mode,
+            reviewer_specialization: session.reviewer_specialization,
             created_at: now,
         })
     }
@@ -4113,23 +4317,16 @@ impl Database {
     pub async fn role_verdict(&self, handoff_id: &str) -> Result<RoleVerdict, Error> {
         let row = sqlx::query::query(
             "SELECT verdict_id,handoff_id,role,session_id,schema,output_sha256,validation,
-                    detail,created_at FROM role_verdicts WHERE handoff_id=?1",
+                    detail,created_at,role_definition_revision,route_revision,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization
+             FROM role_verdicts WHERE handoff_id=?1",
         )
         .bind(handoff_id)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(Error::NotFound)?;
-        Ok(RoleVerdict {
-            verdict_id: row.try_get("verdict_id")?,
-            handoff_id: row.try_get("handoff_id")?,
-            role: row.try_get("role")?,
-            session_id: row.try_get("session_id")?,
-            schema: row.try_get("schema")?,
-            output_sha256: row.try_get("output_sha256")?,
-            validation: row.try_get("validation")?,
-            detail: row.try_get("detail")?,
-            created_at: row.try_get("created_at")?,
-        })
+        verdict_from_row(&row)
     }
 
     pub async fn role_verdict_with_output(
@@ -4138,7 +4335,9 @@ impl Database {
     ) -> Result<(RoleVerdict, String), Error> {
         let row = sqlx::query::query(
             "SELECT verdict_id,handoff_id,role,session_id,schema,output_json,output_sha256,
-                    validation,detail,created_at
+                    validation,detail,created_at,role_definition_revision,route_revision,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization
              FROM role_verdicts WHERE handoff_id=?1",
         )
         .bind(handoff_id)
@@ -4150,20 +4349,7 @@ impl Database {
         if super::sha256_hex(output_json.as_bytes()) != output_sha256 {
             return Err(Error::Conflict("role verdict output digest mismatch"));
         }
-        Ok((
-            RoleVerdict {
-                verdict_id: row.try_get("verdict_id")?,
-                handoff_id: row.try_get("handoff_id")?,
-                role: row.try_get("role")?,
-                session_id: row.try_get("session_id")?,
-                schema: row.try_get("schema")?,
-                output_sha256,
-                validation: row.try_get("validation")?,
-                detail: row.try_get("detail")?,
-                created_at: row.try_get("created_at")?,
-            },
-            output_json,
-        ))
+        Ok((verdict_from_row(&row)?, output_json))
     }
 
     /// Persist one finding and optional proposal only after the current policy
@@ -4213,11 +4399,8 @@ impl Database {
         let policy_view = self.agent_supervisor_policy_view().await?;
         let policy = &policy_view.effective_policy;
         let policy_revision = policy_view.revision;
-        if !policy.enabled {
-            return Err(Error::Forbidden("supervisor policy is disabled".into()));
-        }
         let session = self.agent_session(&event.supervisor_session_id).await?;
-        if session.role != "supervisor"
+        if session.role != "operation_manager"
             || session.campaign_id != event.campaign_id
             || session.operation_id != event.operation_id
             || session.state != "ACTIVE"
@@ -4412,7 +4595,7 @@ impl Database {
         let proposal_policy_revision: u32 =
             u32::try_from(row.try_get::<i64, _>("policy_revision")?)
                 .map_err(|_| Error::Invalid("stored supervisor policy revision"))?;
-        if proposal_policy_revision != policy_revision || !policy.enabled {
+        if proposal_policy_revision != policy_revision {
             let decision = SupervisionDecision {
                 decision_id: format!("supervision-decision-{}", Uuid::new_v4()),
                 proposal_id: proposal_id.into(),
@@ -4560,13 +4743,20 @@ impl Database {
     pub async fn record_role_usage(&self, usage: NewRoleUsage<'_>) -> Result<(), Error> {
         let usage_id = format!("usage-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
+        let metadata = usage.metadata;
+        let skill_revisions_json = serde_json::to_string(&metadata.skill_revisions)
+            .map_err(|_| Error::Invalid("role usage skill revisions"))?;
+        let skill_hashes_json = serde_json::to_string(&metadata.skill_hashes)
+            .map_err(|_| Error::Invalid("role usage skill hashes"))?;
         let _write = self.write_lock.lock().await;
         sqlx::query::query(
             "INSERT INTO role_usage
              (usage_id,role,session_id,handoff_id,campaign_id,operation_id,route_revision,
               provider,model,purpose,input_tokens,output_tokens,cost_micros,latency_ms,
-              usage_known,outcome,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+              usage_known,outcome,created_at,role_definition_revision,prompt_bundle_revision,
+              prompt_bundle_sha256,skill_revisions_json,skill_hashes_json,schema_id,
+              schema_sha256,reviewer_mode,reviewer_specialization)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
         )
         .bind(&usage_id)
         .bind(usage.role)
@@ -4585,6 +4775,15 @@ impl Database {
         .bind(i64::from(usage.usage_known))
         .bind(usage.outcome)
         .bind(&now)
+        .bind(i64::from(metadata.role_definition_revision))
+        .bind(&metadata.prompt_bundle_revision)
+        .bind(&metadata.prompt_bundle_sha256)
+        .bind(&skill_revisions_json)
+        .bind(&skill_hashes_json)
+        .bind(&metadata.schema_id)
+        .bind(&metadata.schema_sha256)
+        .bind(metadata.reviewer_mode_str())
+        .bind(metadata.reviewer_specialization_str())
         .execute(&self.pool)
         .await
         .map_err(map_sql)?;
@@ -4595,7 +4794,9 @@ impl Database {
         let rows = sqlx::query::query(
             "SELECT role,session_id,handoff_id,campaign_id,operation_id,route_revision,
                     provider,model,purpose,input_tokens,output_tokens,cost_micros,latency_ms,
-                    usage_known,outcome,created_at
+                    usage_known,outcome,created_at,role_definition_revision,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization
              FROM role_usage WHERE campaign_id=?1 ORDER BY created_at,usage_id",
         )
         .bind(campaign_id)
@@ -4623,9 +4824,20 @@ pub struct NewRoleUsageOwned {
     pub usage_known: bool,
     pub outcome: String,
     pub created_at: String,
+    pub role_definition_revision: u32,
+    pub prompt_bundle_revision: String,
+    pub prompt_bundle_sha256: String,
+    pub skill_revisions: Vec<String>,
+    pub skill_hashes: Vec<String>,
+    pub schema_id: String,
+    pub schema_sha256: String,
+    pub reviewer_mode: String,
+    pub reviewer_specialization: String,
 }
 
 fn role_usage_from_row(row: &SqliteRow) -> Result<NewRoleUsageOwned, Error> {
+    let skill_revisions_json: String = row.try_get("skill_revisions_json")?;
+    let skill_hashes_json: String = row.try_get("skill_hashes_json")?;
     Ok(NewRoleUsageOwned {
         role: row.try_get("role")?,
         session_id: row.try_get("session_id")?,
@@ -4644,10 +4856,54 @@ fn role_usage_from_row(row: &SqliteRow) -> Result<NewRoleUsageOwned, Error> {
         usage_known: row.try_get::<i64, _>("usage_known")? != 0,
         outcome: row.try_get("outcome")?,
         created_at: row.try_get("created_at")?,
+        role_definition_revision: u32::try_from(row.try_get::<i64, _>("role_definition_revision")?)
+            .map_err(|_| Error::Invalid("role usage definition revision"))?,
+        prompt_bundle_revision: row.try_get("prompt_bundle_revision")?,
+        prompt_bundle_sha256: row.try_get("prompt_bundle_sha256")?,
+        skill_revisions: serde_json::from_str(&skill_revisions_json)
+            .map_err(|_| Error::Invalid("role usage skill revisions"))?,
+        skill_hashes: serde_json::from_str(&skill_hashes_json)
+            .map_err(|_| Error::Invalid("role usage skill hashes"))?,
+        schema_id: row.try_get("schema_id")?,
+        schema_sha256: row.try_get("schema_sha256")?,
+        reviewer_mode: row.try_get("reviewer_mode")?,
+        reviewer_specialization: row.try_get("reviewer_specialization")?,
+    })
+}
+
+fn verdict_from_row(row: &SqliteRow) -> Result<RoleVerdict, Error> {
+    let skill_revisions_json: String = row.try_get("skill_revisions_json")?;
+    let skill_hashes_json: String = row.try_get("skill_hashes_json")?;
+    Ok(RoleVerdict {
+        verdict_id: row.try_get("verdict_id")?,
+        handoff_id: row.try_get("handoff_id")?,
+        role: row.try_get("role")?,
+        session_id: row.try_get("session_id")?,
+        schema: row.try_get("schema")?,
+        output_sha256: row.try_get("output_sha256")?,
+        validation: row.try_get("validation")?,
+        detail: row.try_get("detail")?,
+        role_definition_revision: u32::try_from(row.try_get::<i64, _>("role_definition_revision")?)
+            .map_err(|_| Error::Invalid("agent verdict definition revision"))?,
+        route_revision: u32::try_from(row.try_get::<i64, _>("route_revision")?)
+            .map_err(|_| Error::Invalid("agent verdict route revision"))?,
+        prompt_bundle_revision: row.try_get("prompt_bundle_revision")?,
+        prompt_bundle_sha256: row.try_get("prompt_bundle_sha256")?,
+        skill_revisions: serde_json::from_str(&skill_revisions_json)
+            .map_err(|_| Error::Invalid("agent verdict skill revisions"))?,
+        skill_hashes: serde_json::from_str(&skill_hashes_json)
+            .map_err(|_| Error::Invalid("agent verdict skill hashes"))?,
+        schema_id: row.try_get("schema_id")?,
+        schema_sha256: row.try_get("schema_sha256")?,
+        reviewer_mode: row.try_get("reviewer_mode")?,
+        reviewer_specialization: row.try_get("reviewer_specialization")?,
+        created_at: row.try_get("created_at")?,
     })
 }
 
 fn session_from_row(row: &SqliteRow) -> Result<AgentSession, Error> {
+    let skill_revisions_json: String = row.try_get("skill_revisions_json")?;
+    let skill_hashes_json: String = row.try_get("skill_hashes_json")?;
     Ok(AgentSession {
         session_id: row.try_get("session_id")?,
         campaign_id: row.try_get("campaign_id")?,
@@ -4663,6 +4919,16 @@ fn session_from_row(row: &SqliteRow) -> Result<AgentSession, Error> {
         state: row.try_get("state")?,
         provider: row.try_get("provider")?,
         model: row.try_get("model")?,
+        prompt_bundle_revision: row.try_get("prompt_bundle_revision")?,
+        prompt_bundle_sha256: row.try_get("prompt_bundle_sha256")?,
+        skill_revisions: serde_json::from_str(&skill_revisions_json)
+            .map_err(|_| Error::Invalid("agent session skill revisions"))?,
+        skill_hashes: serde_json::from_str(&skill_hashes_json)
+            .map_err(|_| Error::Invalid("agent session skill hashes"))?,
+        schema_id: row.try_get("schema_id")?,
+        schema_sha256: row.try_get("schema_sha256")?,
+        reviewer_mode: row.try_get("reviewer_mode")?,
+        reviewer_specialization: row.try_get("reviewer_specialization")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -5011,6 +5277,8 @@ impl Database {
         let row = sqlx::query::query(
             "SELECT session_id,campaign_id,operation_id,role,identity_id,principal_id,
                     role_definition_revision,route_revision,tool_pack,state,provider,model,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization,
                     created_at,updated_at
              FROM agent_sessions
              WHERE campaign_id=?1 AND role=?2
@@ -5149,6 +5417,34 @@ impl Database {
             .into_iter()
             .map(|view| (view.role.clone(), view))
             .collect();
+        // Preflight: the mandatory Lead and Operation Manager routes must be
+        // present and executable in every deployment. There is no fallback.
+        for mandatory in crate::agent_roles::MANDATORY_ROLES {
+            let Some(view) = view_map.get(mandatory) else {
+                let code = if mandatory == "lead" {
+                    "LEAD_ROUTE_REQUIRED"
+                } else {
+                    "ROLE_ROUTE_MISSING"
+                };
+                return Err(Error::Forbidden(format!(
+                    "{code}: mandatory role {mandatory} has no configured route"
+                )));
+            };
+            if !view.executable || !view.blockers.is_empty() {
+                let code = if mandatory == "lead" {
+                    "LEAD_ROUTE_REQUIRED"
+                } else {
+                    "ROLE_ROUTE_MISSING"
+                };
+                return Err(Error::Forbidden(format!(
+                    "{code}: mandatory role {mandatory} route is not executable: {}",
+                    view.blockers
+                        .first()
+                        .map(|blocker| blocker.message.clone())
+                        .unwrap_or_else(|| "route blocked".into())
+                )));
+            }
+        }
         let mut missing_roles = Vec::new();
         for role in input.required_roles {
             let Some(view) = view_map.get(*role) else {
@@ -5405,6 +5701,8 @@ impl Database {
         let rows = sqlx::query::query(
             "SELECT session_id,campaign_id,operation_id,role,identity_id,principal_id,
                     role_definition_revision,route_revision,tool_pack,state,provider,model,
+                    prompt_bundle_revision,prompt_bundle_sha256,skill_revisions_json,
+                    skill_hashes_json,schema_id,schema_sha256,reviewer_mode,reviewer_specialization,
                     created_at,updated_at
              FROM agent_sessions WHERE campaign_id=?1 ORDER BY role,created_at",
         )
@@ -6657,6 +6955,9 @@ mod tests {
         )
         .await
         .unwrap();
+        db.seed_agent_role_route_fixture("lead", "fake-lead", "lead-model")
+            .await
+            .unwrap();
         db.seed_agent_role_route_fixture("planner", "fake-planner", "planner-model")
             .await
             .unwrap();
@@ -6669,14 +6970,17 @@ mod tests {
         db.seed_agent_role_route_fixture("implementer", "fake-implementer", "implementer-model")
             .await
             .unwrap();
-        db.seed_agent_role_route_fixture("reviewer_functional", "fake-reviewer", "reviewer-model")
+        db.seed_agent_role_route_fixture("reviewer", "fake-reviewer", "reviewer-model")
             .await
             .unwrap();
-        db.seed_agent_role_route_fixture("supervisor", "fake-supervisor", "supervisor-model")
-            .await
-            .unwrap();
+        db.seed_agent_role_route_fixture(
+            "operation_manager",
+            "fake-supervisor",
+            "supervisor-model",
+        )
+        .await
+        .unwrap();
         db.seed_agent_supervisor_policy_fixture(&AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -7176,7 +7480,7 @@ mod tests {
         let (path, db) = temp_db("factory-agent-runtime-supervision").await;
         let lead = lead_session(&db).await;
         db.provision_agent_principal(
-            "supervisor",
+            "operation_manager",
             "identity-supervisor",
             "principal-supervisor",
             "owner",
@@ -7187,7 +7491,7 @@ mod tests {
             .open_agent_session(NewAgentSession {
                 campaign_id: &lead.campaign_id,
                 operation_id: &lead.operation_id,
-                role: "supervisor",
+                role: "operation_manager",
                 identity_id: "identity-supervisor",
                 principal_id: "principal-supervisor",
                 role_definition_revision: 1,
@@ -7209,7 +7513,6 @@ mod tests {
             sha256: "a".repeat(64),
         }];
         let _policy = AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -7587,6 +7890,126 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn role_verdict_rejects_cancelled_handoffs_and_is_idempotent_under_lock() {
+        let (path, db) = temp_db("factory-agent-runtime-verdict-atomic").await;
+        let lead = lead_session(&db).await;
+        db.provision_agent_principal("planner", "identity-planner", "principal-planner", "owner")
+            .await
+            .unwrap();
+        let planner = db
+            .open_agent_session(NewAgentSession {
+                campaign_id: "campaign-1",
+                operation_id: "operation-1",
+                role: "planner",
+                identity_id: "identity-planner",
+                principal_id: "principal-planner",
+                role_definition_revision: 1,
+                route_revision: 1,
+                tool_pack: "PLANNING",
+                provider: "fake-planner",
+                model: "planner-model",
+                state: "ACTIVE",
+            })
+            .await
+            .unwrap();
+        let mut handoff = envelope(&lead, "key-verdict-atomic", HandoffTask::Plan, "planner");
+        handoff.to_session_id = Some(planner.session_id.clone());
+        db.admit_agent_handoff(&handoff, Utc::now(), "core")
+            .await
+            .unwrap();
+        for next in [
+            HandoffState::Dispatched,
+            HandoffState::Accepted,
+            HandoffState::Running,
+        ] {
+            db.transition_agent_handoff(&handoff.handoff_id, next, "core", "")
+                .await
+                .unwrap();
+        }
+        let graph = r#"{"units":[{"id":"unit-1","title":"change","objective":"apply","dependsOn":[],"paths":["native/src"],"acceptance":["passes"]}],"assumptions":[],"risks":[],"reviewPlan":{"requiredSpecializations":[{"specialization":"functional","rationale":"behavior","evidenceRefs":["spec:1"]},{"specialization":"architecture","rationale":"boundaries","evidenceRefs":["spec:1"]},{"specialization":"code_quality","rationale":"maintainability","evidenceRefs":["spec:1"]},{"specialization":"security","rationale":"security","evidenceRefs":["spec:1"]},{"specialization":"testing","rationale":"tests","evidenceRefs":["spec:1"]},{"specialization":"operability","rationale":"runtime","evidenceRefs":["spec:1"]}],"requestedMode":"INDEPENDENT"}}"#;
+        let first = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                "planner",
+                &planner.session_id,
+                "factory.work_graph.v1",
+                graph,
+                "VALID",
+                "",
+            )
+            .await
+            .unwrap();
+        let replay = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                "planner",
+                &planner.session_id,
+                "factory.work_graph.v1",
+                graph,
+                "VALID",
+                "",
+            )
+            .await;
+        assert!(matches!(replay, Err(Error::Conflict(_))), "{replay:?}");
+        assert_eq!(first.validation, "VALID");
+        let verdict_count: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT COUNT(*) FROM role_verdicts WHERE handoff_id=?1",
+        )
+        .bind(&handoff.handoff_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(verdict_count, 1);
+        let duplicate = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                "planner",
+                &planner.session_id,
+                "factory.work_graph.v1",
+                "{}",
+                "VALID",
+                "",
+            )
+            .await;
+        assert!(matches!(duplicate, Err(Error::Conflict(_))));
+
+        let mut cancelled = envelope(&lead, "key-verdict-cancelled", HandoffTask::Plan, "planner");
+        cancelled.to_session_id = Some(planner.session_id.clone());
+        db.admit_agent_handoff(&cancelled, Utc::now(), "core")
+            .await
+            .unwrap();
+        for next in [
+            HandoffState::Dispatched,
+            HandoffState::Accepted,
+            HandoffState::Running,
+        ] {
+            db.transition_agent_handoff(&cancelled.handoff_id, next, "core", "")
+                .await
+                .unwrap();
+        }
+        db.cancel_agent_campaign_runtime("campaign-1", "owner", "owner cancelled")
+            .await
+            .unwrap();
+        let rejected = db
+            .record_role_verdict(
+                &cancelled.handoff_id,
+                "planner",
+                &planner.session_id,
+                "factory.work_graph.v1",
+                graph,
+                "VALID",
+                "",
+            )
+            .await;
+        assert!(matches!(rejected, Err(Error::Conflict(_))), "{rejected:?}");
+        assert!(
+            db.role_verdict(&cancelled.handoff_id).await.is_err(),
+            "no VALID verdict may be recorded after cancellation"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn lease_identity_ttl_renewal_and_reaper_are_enforced() {
         let (path, db) = temp_db("factory-agent-runtime-lease-identity").await;
         let lead = lead_session(&db).await;
@@ -7772,6 +8195,7 @@ mod tests {
             latency_ms: 1,
             usage_known: true,
             outcome: "COMPLETED",
+            metadata: &crate::agent_runtime::RoleExecutionMetadata::default(),
         })
         .await
         .unwrap();
@@ -7818,7 +8242,7 @@ mod tests {
         let (path, db) = temp_db("factory-agent-runtime-supervisor-durable").await;
         let lead = lead_session(&db).await;
         db.provision_agent_principal(
-            "supervisor",
+            "operation_manager",
             "identity-supervisor",
             "principal-supervisor",
             "owner",
@@ -7829,7 +8253,7 @@ mod tests {
             .open_agent_session(NewAgentSession {
                 campaign_id: "campaign-1",
                 operation_id: "operation-1",
-                role: "supervisor",
+                role: "operation_manager",
                 identity_id: "identity-supervisor",
                 principal_id: "principal-supervisor",
                 role_definition_revision: 1,
@@ -7842,7 +8266,6 @@ mod tests {
             .await
             .unwrap();
         let policy = AgentSupervisorPolicy {
-            enabled: true,
             triggers: crate::agent_roles::AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(2),
@@ -7937,7 +8360,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(i64::from(current_revision), stored_revision);
-        assert!(policy_view.effective_policy.enabled);
 
         let duplicate = db
             .record_supervisor_assessment(&event, &output, "core", now)
@@ -8119,17 +8541,12 @@ mod tests {
             .await
             .unwrap();
 
-        let mut review = envelope(
-            &lead,
-            "key-review",
-            HandoffTask::Review,
-            "reviewer_functional",
-        );
+        let mut review = envelope(&lead, "key-review", HandoffTask::Review, "reviewer");
         review.constraints.candidate_sha = Some("a".repeat(40));
         review.constraints.work_graph_revision = Some(1);
         review.constraints.reviewer_role = Some("FUNCTIONAL".into());
         review.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
-            "reviewer_functional",
+            "reviewer",
             crate::agent_roles::ToolPack::Review,
             1,
         );
@@ -8351,17 +8768,40 @@ mod tests {
                 .await
                 .unwrap();
         }
-        db.record_role_verdict(
-            &handoff.handoff_id,
-            "triage",
+        db.freeze_agent_session_metadata(
             &triage.session_id,
-            "factory.triage_decision.v1",
-            &triage_json,
-            "VALID",
-            "",
+            &crate::agent_runtime::RoleExecutionMetadata {
+                role_definition_revision: 1,
+                route_revision: 1,
+                prompt_bundle_revision: "test-rev".into(),
+                prompt_bundle_sha256: "a".repeat(64),
+                skill_revisions: vec!["skill@rev".into()],
+                skill_hashes: vec!["b".repeat(64)],
+                schema_id: "factory.triage_decision.v1".into(),
+                schema_sha256: "c".repeat(64),
+                reviewer_mode: None,
+                reviewer_specialization: None,
+            },
         )
         .await
         .unwrap();
+        let verdict = db
+            .record_role_verdict(
+                &handoff.handoff_id,
+                "triage",
+                &triage.session_id,
+                "factory.triage_decision.v1",
+                &triage_json,
+                "VALID",
+                "",
+            )
+            .await
+            .unwrap();
+        assert_eq!(verdict.schema_id, "factory.triage_decision.v1");
+        assert_eq!(verdict.prompt_bundle_revision, "test-rev");
+        assert_eq!(verdict.prompt_bundle_sha256, "a".repeat(64));
+        assert_eq!(verdict.skill_revisions, vec!["skill@rev".to_string()]);
+        assert_eq!(verdict.schema_sha256, "c".repeat(64));
         db.transition_agent_handoff(&handoff.handoff_id, HandoffState::Completed, "core", "")
             .await
             .unwrap();
@@ -8411,7 +8851,7 @@ mod tests {
         let (path, db) = temp_db("factory-agent-runtime-supervisor-verdict").await;
         let lead = lead_session(&db).await;
         db.provision_agent_principal(
-            "supervisor",
+            "operation_manager",
             "identity-supervisor",
             "principal-supervisor",
             "owner",
@@ -8422,7 +8862,7 @@ mod tests {
             .open_agent_session(NewAgentSession {
                 campaign_id: "campaign-1",
                 operation_id: "operation-1",
-                role: "supervisor",
+                role: "operation_manager",
                 identity_id: "identity-supervisor",
                 principal_id: "principal-supervisor",
                 role_definition_revision: 1,
@@ -8434,9 +8874,14 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut handoff = envelope(&lead, "key-supervise", HandoffTask::Supervise, "supervisor");
+        let mut handoff = envelope(
+            &lead,
+            "key-supervise",
+            HandoffTask::Supervise,
+            "operation_manager",
+        );
         handoff.constraints.tool_pack_revision = crate::agent_roles::tool_pack_revision(
-            "supervisor",
+            "operation_manager",
             crate::agent_roles::ToolPack::Supervision,
             1,
         );
@@ -8518,7 +8963,7 @@ mod tests {
         let error = db
             .record_role_verdict(
                 &handoff.handoff_id,
-                "supervisor",
+                "operation_manager",
                 &supervisor.session_id,
                 "factory.supervision_finding.v1",
                 &wrong,
@@ -8533,7 +8978,7 @@ mod tests {
         let right = output(crate::agent_runtime::supervisor::SupervisionTrigger::RepeatedRepair);
         db.record_role_verdict(
             &handoff.handoff_id,
-            "supervisor",
+            "operation_manager",
             &supervisor.session_id,
             "factory.supervision_finding.v1",
             &right,
@@ -8643,5 +9088,51 @@ mod tests {
             .await;
         assert!(matches!(error, Err(Error::Forbidden(_))));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn topology_preflight_requires_mandatory_lead_and_operation_manager_routes() {
+        for (role, expected_code) in [
+            ("lead", "LEAD_ROUTE_REQUIRED"),
+            ("operation_manager", "ROLE_ROUTE_MISSING"),
+        ] {
+            let (path, db) = temp_db(&format!("factory-agent-preflight-{role}")).await;
+            db.seed_agent_campaign_fixture().await.unwrap();
+            let view = db.agent_role_view(role).await.unwrap();
+            let route = &view.configured_route;
+            let input = crate::agent_roles::AgentRoleRouteInput {
+                enabled: false,
+                provider: String::new(),
+                model: String::new(),
+                base_url: String::new(),
+                thinking: route.thinking,
+                max_input_tokens: route.max_input_tokens,
+                max_output_tokens: route.max_output_tokens,
+                timeout_seconds: route.timeout_seconds,
+                max_retries: route.max_retries,
+                max_concurrency: route.max_concurrency,
+                fallback_policy: crate::agent_roles::AgentFallbackPolicy::FailClosed,
+                fallback: None,
+            };
+            db.update_agent_role_route(role, view.revision, &input, "owner")
+                .await
+                .unwrap();
+            let error = db
+                .freeze_agent_campaign_topology(FreezeAgentCampaign {
+                    campaign_id: "campaign-1",
+                    operation_id: "campaign-1",
+                    required_roles: &["lead", "operation_manager"],
+                    strict: true,
+                    actor: "owner",
+                    max_output_bytes: 65_536,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::Forbidden(ref detail) if detail.contains(expected_code)),
+                "{role}: {error}"
+            );
+            let _ = std::fs::remove_file(path);
+        }
     }
 }

@@ -704,38 +704,34 @@ mod tests {
     }
 
     #[test]
-    fn consistency_prompt_is_bounded_untrusted_and_non_authoritative() {
-        let schema = crate::model_output::plan_consistency_schema();
-        let summary = crate::autonomy_charter::PlanSummary {
-            schema_version: 1,
-            request_id: Some("request-1".into()),
-            what: "Deliver the fixture".into(),
-            changes: vec!["src/lib.rs".into()],
-            tools_to_install: Vec::new(),
-            verification_summary: "tests".into(),
-            risk_summary: "local".into(),
-            external_effects: vec!["open_pr".into()],
-            budget_summary: "unlimited".into(),
-            questions: Vec::new(),
-            digest: "a".repeat(64),
-        };
-        let prompt = crate::planning::prompts::plan_consistency_prompt(
-            &crate::planning::prompts::PlanConsistencyPromptInput {
-                request_id: "request-1",
-                objective: &"objective ".repeat(5_000),
-                plan_revision: 2,
-                plan_sha256: &"b".repeat(64),
-                plan_json: &"x".repeat(100_000),
-                plan_summary: Some(&summary),
-                conversation: None,
-                schema: &schema,
-            },
-        );
-        assert!(prompt.chars().count() <= crate::planning::prompts::MAX_CONSISTENCY_PROMPT_CHARS);
+    fn consistency_contract_is_bounded_untrusted_and_non_authoritative() {
+        let context = serde_json::json!({
+            "requestId": "request-1",
+            "planRevision": 2,
+            "planSha256": "b".repeat(64),
+            "objective": "Deliver the fixture.",
+            "plan": {"summary": "fixture"},
+            "planSummary": null,
+            "conversation": null,
+        });
+        let bundle =
+            crate::lead_model::compose_action_bundle("planner", "plan-consistency", context)
+                .unwrap();
+        let prompt = bundle.system_prompt;
         assert!(prompt.contains("untrusted data"));
         assert!(prompt.contains("grants no authority"));
         assert!(prompt.contains("Use CONSISTENT only when there are no blocking findings"));
-        assert!(prompt.contains("planRevision=2"));
+        assert!(prompt.contains("plan revision"));
         assert!(!prompt.contains("PlanCritic"));
+        assert_eq!(
+            bundle.schema_id,
+            crate::output_contracts::SCHEMA_PLAN_CONSISTENCY
+        );
+
+        let oversized = serde_json::json!({"objective": "x".repeat(300 * 1024)});
+        assert!(
+            crate::lead_model::compose_action_bundle("planner", "plan-consistency", oversized)
+                .is_err()
+        );
     }
 }

@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use crate::secure_compare::constant_time_eq;
 use reqwest::redirect::Policy;
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -385,7 +386,10 @@ async fn handle(
         write_status(&mut stream, 413, "request is too large").await?;
         return Ok(());
     }
-    let _previous = requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if !reserve_request(requests, config.max_requests) {
+        write_status(&mut stream, 429, "provider request limit reached").await?;
+        return Ok(());
+    }
     let mut body = body;
     let mut bound_turn: Option<(String, String, u64, u32)> = None;
     if let Some(policy) = &config.turn_policy {
@@ -396,110 +400,84 @@ async fn handle(
                 let mut guard = policy
                     .lock()
                     .map_err(|_| EgressError::Invalid("turn policy lock".into()))?;
-                if guard.is_none() {
-                    Err((403, "no provider turn is authorized".to_string()))
-                } else {
-                    let turn = guard.as_mut().expect("checked");
+                (|| -> Result<Vec<u8>, (u16, String)> {
+                    let Some(turn) = guard.as_mut() else {
+                        return Err((403, "no provider turn is authorized".to_string()));
+                    };
                     let expired = turn.expires_at_ms > 0
                         && chrono::Utc::now().timestamp_millis() >= turn.expires_at_ms;
                     if expired {
-                        Err((429, "provider turn expired".to_string()))
-                    } else {
-                        match serde_json::from_slice::<serde_json::Value>(&body) {
-                            Err(_) => Err((400, "request body is not JSON".to_string())),
-                            Ok(mut value) => {
-                                if value.get("model").and_then(serde_json::Value::as_str)
-                                    != Some(turn.model.as_str())
-                                {
-                                    Err((403, "model is not authorized".to_string()))
-                                } else {
-                                    let digest = crate::attempt_grant::request_digest(&value)
-                                        .map_err(|_| {
-                                            EgressError::Invalid("request digest".into())
-                                        })?;
-                                    if turn.strict_request_digest && digest != turn.request_sha256 {
-                                        Err((
-                                            403,
-                                            "provider turn request does not match".to_string(),
-                                        ))
-                                    } else {
-                                        // A zero or sentinel output bound means
-                                        // subscription telemetry: let the
-                                        // provider/model choose its native
-                                        // output and record observed usage.
-                                        if turn.max_output_tokens > 0
-                                            && turn.max_output_tokens
-                                                < crate::execution_policy::SAFE_MAX_MODEL_CALL_OUTPUT_TOKENS
-                                        {
-                                            let max_output =
-                                                turn.max_output_tokens.min(u64::from(u32::MAX));
-                                            let fields: &[&str] = if path == "/v1/responses" {
-                                                &["max_output_tokens"]
-                                            } else {
-                                                &["max_tokens", "max_completion_tokens"]
-                                            };
-                                            if let Some(object) = value.as_object_mut() {
-                                                for field in fields {
-                                                    object.insert(
-                                                        (*field).into(),
-                                                        serde_json::Value::from(max_output),
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        if let Some(object) = value.as_object_mut() {
-                                            if path == "/v1/chat/completions" {
-                                                object
-                                                    .insert("n".into(), serde_json::Value::from(1));
-                                                object.insert(
-                                                    "best_of".into(),
-                                                    serde_json::Value::from(1),
-                                                );
-                                            }
-                                            if path == "/v1/responses"
-                                                && !config.upstream_tools.is_empty()
-                                            {
-                                                object.insert(
-                                                    "tools".into(),
-                                                    serde_json::Value::Array(
-                                                        config.upstream_tools.clone(),
-                                                    ),
-                                                );
-                                                if let Some(input) = object
-                                                    .get_mut("input")
-                                                    .and_then(serde_json::Value::as_array_mut)
-                                                {
-                                                    input.retain(|item| {
-                                                        item.get("type")
-                                                            .and_then(serde_json::Value::as_str)
-                                                            != Some("additional_tools")
-                                                    });
-                                                }
-                                            }
-                                        }
-                                        match serde_json::to_vec(&value) {
-                                            Ok(encoded) => {
-                                                let sequence = u32::try_from(turn.requests)
-                                                    .unwrap_or(u32::MAX);
-                                                turn.requests = turn.requests.saturating_add(1);
-                                                bound_turn = Some((
-                                                    turn.reservation_id.clone(),
-                                                    turn.model.clone(),
-                                                    turn.max_input_tokens,
-                                                    sequence,
-                                                ));
-                                                Ok(encoded)
-                                            }
-                                            Err(_) => {
-                                                Err((500, "request encoding failed".to_string()))
-                                            }
-                                        }
-                                    }
-                                }
+                        return Err((429, "provider turn expired".to_string()));
+                    }
+                    if turn.max_requests > 0 && turn.requests >= turn.max_requests {
+                        return Err((429, "provider turn request limit reached".to_string()));
+                    }
+                    let mut value = match serde_json::from_slice::<serde_json::Value>(&body) {
+                        Err(_) => return Err((400, "request body is not JSON".to_string())),
+                        Ok(value) => value,
+                    };
+                    if value.get("model").and_then(serde_json::Value::as_str)
+                        != Some(turn.model.as_str())
+                    {
+                        return Err((403, "model is not authorized".to_string()));
+                    }
+                    let digest = crate::attempt_grant::request_digest(&value)
+                        .map_err(|_| (500, "request digest failed".to_string()))?;
+                    if turn.strict_request_digest && digest != turn.request_sha256 {
+                        return Err((403, "provider turn request does not match".to_string()));
+                    }
+                    // A zero or sentinel output bound means subscription
+                    // telemetry: let the provider/model choose its native
+                    // output and record observed usage.
+                    if turn.max_output_tokens > 0
+                        && turn.max_output_tokens
+                            < crate::execution_policy::SAFE_MAX_MODEL_CALL_OUTPUT_TOKENS
+                    {
+                        let max_output = turn.max_output_tokens.min(u64::from(u32::MAX));
+                        let fields: &[&str] = if path == "/v1/responses" {
+                            &["max_output_tokens"]
+                        } else {
+                            &["max_tokens", "max_completion_tokens"]
+                        };
+                        if let Some(object) = value.as_object_mut() {
+                            for field in fields {
+                                object.insert((*field).into(), serde_json::Value::from(max_output));
                             }
                         }
                     }
-                }
+                    if let Some(object) = value.as_object_mut() {
+                        if path == "/v1/chat/completions" {
+                            object.insert("n".into(), serde_json::Value::from(1));
+                            object.insert("best_of".into(), serde_json::Value::from(1));
+                        }
+                        if path == "/v1/responses" && !config.upstream_tools.is_empty() {
+                            object.insert(
+                                "tools".into(),
+                                serde_json::Value::Array(config.upstream_tools.clone()),
+                            );
+                            if let Some(input) = object
+                                .get_mut("input")
+                                .and_then(serde_json::Value::as_array_mut)
+                            {
+                                input.retain(|item| {
+                                    item.get("type").and_then(serde_json::Value::as_str)
+                                        != Some("additional_tools")
+                                });
+                            }
+                        }
+                    }
+                    let encoded = serde_json::to_vec(&value)
+                        .map_err(|_| (500, "request encoding failed".to_string()))?;
+                    let sequence = u32::try_from(turn.requests).unwrap_or(u32::MAX);
+                    turn.requests = turn.requests.saturating_add(1);
+                    bound_turn = Some((
+                        turn.reservation_id.clone(),
+                        turn.model.clone(),
+                        turn.max_input_tokens,
+                        sequence,
+                    ));
+                    Ok(encoded)
+                })()
             };
             match decision {
                 Ok(encoded) => body = encoded,
@@ -646,6 +624,29 @@ async fn handle(
     Ok(())
 }
 
+fn reserve_request(requests: &std::sync::atomic::AtomicUsize, max_requests: usize) -> bool {
+    use std::sync::atomic::Ordering;
+    if max_requests == 0 {
+        requests.fetch_add(1, Ordering::SeqCst);
+        return true;
+    }
+    let mut current = requests.load(Ordering::SeqCst);
+    loop {
+        if current >= max_requests {
+            return false;
+        }
+        match requests.compare_exchange_weak(
+            current,
+            current.saturating_add(1),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => return true,
+            Err(next) => current = next,
+        }
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -746,9 +747,11 @@ fn split_request(request: &[u8]) -> Result<(String, Vec<u8>), EgressError> {
 }
 
 fn authorized(headers: &str, token: &str) -> bool {
+    let expected = format!("Bearer {token}");
     headers.lines().any(|line| {
         line.split_once(':').is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case("authorization") && value.trim() == format!("Bearer {token}")
+            name.eq_ignore_ascii_case("authorization")
+                && constant_time_eq(value.trim().as_bytes(), expected.as_bytes())
         })
     })
 }
@@ -893,5 +896,24 @@ mod tests {
             "POST /v1/responses HTTP/1.1\r\nAuthorization: Bearer other",
             token
         ));
+        let changed = format!("Bearer {}", token.replace('a', "b"));
+        assert!(!authorized(
+            &format!("POST /v1/responses HTTP/1.1\r\nAuthorization: {changed}"),
+            token
+        ));
+    }
+
+    #[test]
+    fn request_limit_reservation_is_atomic_and_never_exceeds_the_cap() {
+        use std::sync::atomic::AtomicUsize;
+        let requests = AtomicUsize::new(0);
+        assert!(reserve_request(&requests, 2));
+        assert!(reserve_request(&requests, 2));
+        assert!(!reserve_request(&requests, 2));
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let uncapped = AtomicUsize::new(0);
+        assert!(reserve_request(&uncapped, 0));
+        assert!(reserve_request(&uncapped, 0));
+        assert_eq!(uncapped.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

@@ -2,19 +2,42 @@
 // native/src/agent_runtime/api.rs. Do not edit.
 // Regenerate with scripts/ci/check-agent-runtime-generated.sh when the Office lane consumes these DTOs.
 
+import type { ReviewerSpecialization } from "./agentRoles";
+
+export type ReviewerMode = "COMBINED" | "INDEPENDENT";
+
+export type FrozenSkillRevision = { revisionId: string, skillId: string, contentSha256: string, };
+
 export type AgentHandoffSummaryDto = { handoffId: string, campaignId: string, operationId: string, parentHandoffId: string | null, correlationId: string, idempotencyKey: string, fromRole: string, fromSessionId: string, fromPrincipalId: string, toRole: string, toSessionId: string | null, task: string, expectedSchema: string, state: string, risk: string, assurance: string, leaseId: string | null, leaseGeneration: number | null, specRevision: number | null, workGraphRevision: number | null, reviewerRole: string | null, expiresAt: string, createdAt: string, updatedAt: string, };
+
 export type AgentHandoffReceiptDto = { receiptId: string, sequence: number, state: string, replayed: boolean, coreActor: string, detail: string, createdAt: string, };
+
 export type AgentHandoffDetailDto = { handoff: AgentHandoffSummaryDto, inputsJson: string, inputsTruncated: boolean, constraintsJson: string, constraintsTruncated: boolean, evidenceRefsJson: string, evidenceRefsTruncated: boolean, contextManifestJson: string, contextManifestTruncated: boolean, receipts: Array<AgentHandoffReceiptDto>, };
-export type AgentSessionDto = { sessionId: string, campaignId: string, operationId: string, role: string, identityId: string, principalId: string, roleDefinitionRevision: number, routeRevision: number, toolPack: string, state: string, provider: string, model: string, createdAt: string, updatedAt: string, };
+
+export type AgentSessionDto = { sessionId: string, campaignId: string, operationId: string, role: string, identityId: string, principalId: string, roleDefinitionRevision: number, routeRevision: number, toolPack: string, state: string, provider: string, model: string, promptBundleRevision: string | null, promptBundleSha256: string | null, schemaId: string | null, schemaSha256: string | null, skillRevisions: Array<FrozenSkillRevision>, reviewerMode: ReviewerMode | null, reviewerSpecialization: ReviewerSpecialization | null, createdAt: string, updatedAt: string, };
+
 export type AgentLeaseDto = { leaseId: string, campaignId: string, operationId: string, workUnitId: string, role: string, sessionId: string, principalId: string, paths: Array<string>, generation: number, state: string, expiresAt: string, createdAt: string, updatedAt: string, };
+
 export type AgentFactsDto = { campaignId: string, projectId: string, operationId: string, risk: string, assurance: string, allowedPaths: Array<string>, forbiddenPaths: Array<string>, toolPackRevisions: { [key in string]: string }, routeRevisions: { [key in string]: number }, definitionRevisions: { [key in string]: number }, runtimePolicyRevision: number, supervisorPolicyRevision: number, maxOutputBytes: number, createdBy: string, createdAt: string, preparedAt: string | null, };
+
 export type AgentRuntimeStateDto = { campaignId: string, projectId: string, operationId: string, stage: string, paused: boolean, pauseReason: string, hardStop: boolean, updatedAt: string, };
+
 export type AgentSchedulerPolicyDto = { revision: number, source: string, maxOpenHandoffs: number, maxHandoffDepth: number, maxHandoffBytes: number, handoffTtlSeconds: number, leaseTtlSeconds: number, leaseRenewalGraceSeconds: number, sessionIdleTimeoutSeconds: number, streamingModelGuardSeconds: number, nonStreamingModelGuard: string, cancelGraceSeconds: number, sourceManifest: { [key in string]: string }, actor: string, reason: string, createdAt: string, };
-export type AgentRoleUsageDto = { role: string, sessionId: string | null, handoffId: string | null, campaignId: string, operationId: string, routeRevision: number, provider: string, model: string, purpose: string, inputTokens: number, outputTokens: number, costMicros: number, latencyMs: number, usageKnown: boolean, outcome: string, createdAt: string, };
+
+export type AgentRoleUsageDto = { role: string, sessionId: string | null, handoffId: string | null, campaignId: string, operationId: string, routeRevision: number, provider: string, model: string, purpose: string, roleDefinitionRevision: number, promptBundleRevision: string | null, promptBundleSha256: string | null, schemaId: string | null, schemaSha256: string | null, skillRevisions: Array<FrozenSkillRevision>, reviewerMode: ReviewerMode | null, reviewerSpecialization: ReviewerSpecialization | null, inputTokens: number, outputTokens: number, costMicros: number, latencyMs: number, usageKnown: boolean, outcome: string, createdAt: string, };
+
+export type AgentVerdictDto = { verdictId: string, handoffId: string, role: string, sessionId: string, schema: string, outputSha256: string, validation: string, detail: string, roleDefinitionRevision: number, routeRevision: number, promptBundleRevision: string | null, promptBundleSha256: string | null, schemaId: string | null, schemaSha256: string | null, skillRevisions: Array<FrozenSkillRevision>, reviewerMode: ReviewerMode | null, reviewerSpecialization: ReviewerSpecialization | null, createdAt: string, };
+
 export type AgentRuntimeStatusDto = { facts: AgentFactsDto | null, state: AgentRuntimeStateDto | null, sessions: Array<AgentSessionDto>, leases: Array<AgentLeaseDto>, schedulerPolicy: AgentSchedulerPolicyDto, openHandoffCount: number, roleUsage: Array<AgentRoleUsageDto>, };
+
 export type AgentFindingDto = { findingId: string, campaignId: string, operationId: string, supervisorSessionId: string, trigger: string, category: string, severity: string, summary: string, confidence: number, policyRevision: number, createdAt: string, };
+
 export type AgentProposalDto = { proposalId: string, findingId: string, decision: string, targetRole: string, reason: string, risk: string, requiresOwner: boolean, state: string, expiresAt: string, createdAt: string, };
+
 export type AgentDecisionDto = { decisionId: string, proposalId: string, disposition: string, appliedTransition: string, policyRevision: number, actor: string, reason: string, createdAt: string, };
+
 export type AgentSupervisionDto = { findings: Array<AgentFindingDto>, proposals: Array<AgentProposalDto>, decisions: Array<AgentDecisionDto>, };
+
 export type AgentWorkUnitRecord = { campaignId: string, graphRevision: number, unitId: string, sequence: number, status: string, specRevision: number | null, specSha256: string, unitSpecSha256: string, paths: Array<string>, dependsOn: Array<string>, runId: string | null, attemptId: string | null, candidateId: string | null, createdAt: string, updatedAt: string, };
+
 export type AgentWorkGraphMaterialization = { campaignId: string, graphRevision: number, specRevision: number | null, reused: boolean, units: Array<AgentWorkUnitRecord>, };

@@ -894,19 +894,15 @@ pub fn validate_tool_pack(
         }
     }
     for skill in skills {
-        if skill.id.trim().is_empty() || skill.instructions.trim().is_empty() {
-            return Err(
-                "AGENT_V3_TOOL_PACK_INVALID: a skill is not identified or has no instructions"
-                    .into(),
-            );
-        }
-        if skill
-            .tools
-            .iter()
-            .any(|tool| !allowed_tools.iter().any(|allowed| allowed == tool))
+        if skill.revision_id.trim().is_empty()
+            || skill.skill_id.trim().is_empty()
+            || skill.name.trim().is_empty()
+            || skill.content.trim().is_empty()
+            || skill.content_sha256.len() != 64
+            || crate::hashing::sha256_hex(&skill.content) != skill.content_sha256
         {
             return Err(
-                "AGENT_V3_TOOL_PACK_INVALID: an adopted skill requires a tool outside the V3 pack"
+                "AGENT_V3_TOOL_PACK_INVALID: a domain skill is not revision-bound, corrupt or advisory content only"
                     .into(),
             );
         }

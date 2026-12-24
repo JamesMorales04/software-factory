@@ -35,15 +35,12 @@ import {
 } from "../coreApi";
 import { shortId } from "../format";
 import { useI18n } from "../i18n";
+import { errorMessage, errorText } from "../lib/errors";
 
 const MAX_RENDERED_LINES = 5_000;
 
 function isCommitId(value: string): boolean {
   return /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i.test(value);
-}
-
-function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
 }
 
 function isStale(cause: unknown): boolean {
@@ -92,7 +89,7 @@ function pathSegments(path: string): { name: string; path: string }[] {
 }
 
 function CodeViewer({ content, path }: { content: string; path: string }) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const lines = splitLines(content);
   const visible = lines.slice(0, MAX_RENDERED_LINES);
   let lineNumber = 0;
@@ -121,8 +118,8 @@ function CodeViewer({ content, path }: { content: string; path: string }) {
       {lines.length > MAX_RENDERED_LINES && (
         <p className="project-code-note">
           {t("projectFiles.codeTruncated", {
-            shown: MAX_RENDERED_LINES.toLocaleString(),
-            total: lines.length.toLocaleString(),
+            shown: formatNumber(MAX_RENDERED_LINES),
+            total: formatNumber(lines.length),
           })}
         </p>
       )}
@@ -156,6 +153,9 @@ export function ProjectFiles() {
     "preview",
   );
   const treeRef = useRef<HTMLDivElement>(null);
+  const [projectReload, setProjectReload] = useState(0);
+  const [treeReload, setTreeReload] = useState(0);
+  const [fileReload, setFileReload] = useState(0);
 
   const effectiveRef = isCommitId(requestedRef)
     ? requestedRef.toLowerCase()
@@ -163,6 +163,7 @@ export function ProjectFiles() {
   const invalidRevision = requestedRef !== "" && !isCommitId(requestedRef);
 
   useEffect(() => {
+    void projectReload;
     let active = true;
     setLoadingProject(true);
     setProject(null);
@@ -186,8 +187,7 @@ export function ProjectFiles() {
       } catch (cause) {
         if (!active) return;
         if (isStale(cause)) setStale(true);
-        else
-          setProjectError(errorMessage(cause, t("projectFiles.error.project")));
+        else setProjectError(errorText(cause, t("projectFiles.error.project")));
       } finally {
         if (active) setLoadingProject(false);
       }
@@ -196,9 +196,10 @@ export function ProjectFiles() {
     return () => {
       active = false;
     };
-  }, [projectId, t]);
+  }, [projectId, t, projectReload]);
 
   useEffect(() => {
+    void treeReload;
     if (!project || !refs || !effectiveRef) return;
     let active = true;
     setLoadingTree(true);
@@ -217,7 +218,7 @@ export function ProjectFiles() {
         if (isStale(cause)) setStale(true);
         else
           setTreeError(
-            errorMessage(
+            errorText(
               cause,
               directoryPath === ""
                 ? t("projectFiles.error.root")
@@ -231,9 +232,10 @@ export function ProjectFiles() {
     return () => {
       active = false;
     };
-  }, [project, refs, effectiveRef, directoryPath, t]);
+  }, [project, refs, effectiveRef, directoryPath, t, treeReload]);
 
   useEffect(() => {
+    void fileReload;
     if (!project || !refs || !filePath || !effectiveRef) {
       setFile(null);
       setFileError(null);
@@ -252,7 +254,7 @@ export function ProjectFiles() {
       .catch((cause) => {
         if (!active) return;
         if (isStale(cause)) setStale(true);
-        else setFileError(errorMessage(cause, t("projectFiles.error.file")));
+        else setFileError(errorText(cause, t("projectFiles.error.file")));
       })
       .finally(() => {
         if (active) setLoadingFile(false);
@@ -260,7 +262,7 @@ export function ProjectFiles() {
     return () => {
       active = false;
     };
-  }, [project, refs, effectiveRef, filePath, t]);
+  }, [project, refs, effectiveRef, filePath, t, fileReload]);
 
   const branchNames = useMemo(() => {
     if (!refs) return [];
@@ -405,7 +407,7 @@ export function ProjectFiles() {
         title={t("projectFiles.unavailableTitle")}
         message={projectError}
         action={
-          <Button onClick={() => window.location.reload()}>
+          <Button onClick={() => setProjectReload((value) => value + 1)}>
             {t("common.retry")}
           </Button>
         }
@@ -585,7 +587,7 @@ export function ProjectFiles() {
               title={t("projectFiles.tree.errorTitle")}
               message={treeError}
               action={
-                <Button onClick={() => window.location.reload()}>
+                <Button onClick={() => setTreeReload((value) => value + 1)}>
                   {t("common.retry")}
                 </Button>
               }
@@ -708,7 +710,7 @@ export function ProjectFiles() {
               message={fileError}
               action={
                 <div className="project-file-error-actions">
-                  <Button onClick={() => window.location.reload()}>
+                  <Button onClick={() => setFileReload((value) => value + 1)}>
                     {t("common.retry")}
                   </Button>
                   <Button

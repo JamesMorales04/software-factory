@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useCallback, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { ModelCallResolution } from "../components/office/ModelCallResolution";
 import { ParticipantSessionList } from "../components/office/ParticipantSessionList";
 import { StatusBadge } from "../components/office/StatusBadge";
@@ -25,16 +25,12 @@ import {
   type WorkerSummary,
 } from "../coreApi";
 import { shortId } from "../format";
+import { useCorePolling } from "../hooks/useCorePolling";
+import { useTabParam } from "../hooks/useTabParam";
 import { useI18n } from "../i18n";
 
 const TABS = ["overview", "sessions", "model-calls", "diagnostics"] as const;
 type RuntimeTab = (typeof TABS)[number];
-
-function resolveTab(value: string | null): RuntimeTab {
-  return TABS.includes(value as RuntimeTab)
-    ? (value as RuntimeTab)
-    : "overview";
-}
 
 const UNRESOLVED_SESSION_STATES = [
   "INTENT",
@@ -88,8 +84,7 @@ function callCounts(calls: ModelCallRecord[]): Record<string, number> {
 
 export function Runtime() {
   const { t, formatDate, formatNumber } = useI18n();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const tab = resolveTab(searchParams.get("tab"));
+  const [tab, selectTab] = useTabParam<RuntimeTab>(TABS, "overview");
   const [sessions, setSessions] = useState<ProviderSession[]>([]);
   const [modelCalls, setModelCalls] = useState<ModelCallRecord[]>([]);
   const [unresolvedCalls, setUnresolvedCalls] = useState<ModelCallRecord[]>([]);
@@ -112,12 +107,6 @@ export function Runtime() {
   const [callRole, setCallRole] = useState("all");
   const [callState, setCallState] = useState("all");
   const [callUsage, setCallUsage] = useState("all");
-
-  const selectTab = (next: string) => {
-    const params = new URLSearchParams(searchParams);
-    params.set("tab", resolveTab(next));
-    setSearchParams(params);
-  };
 
   const load = useCallback(async () => {
     const [
@@ -152,28 +141,18 @@ export function Runtime() {
     setError(null);
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    async function refresh() {
-      try {
-        await load();
-      } catch (cause) {
-        if (active) {
-          setError(
-            cause instanceof CoreApiError
-              ? cause.message
-              : t("runtime.error.load"),
-          );
-        }
-      }
+  const refreshRuntime = useCallback(async () => {
+    try {
+      await load();
+    } catch (cause) {
+      setError(
+        cause instanceof CoreApiError ? cause.message : t("runtime.error.load"),
+      );
+      throw cause;
     }
-    void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
   }, [load, t]);
+
+  useCorePolling(refreshRuntime, { intervalMs: 5000 });
 
   const allCalls = useMemo(() => {
     const byId = new Map<string, ModelCallRecord>();
@@ -228,7 +207,7 @@ export function Runtime() {
         title={t("common.errorTitle")}
         message={error}
         action={
-          <Button onClick={() => window.location.reload()}>
+          <Button onClick={() => void refreshRuntime().catch(() => undefined)}>
             {t("common.retry")}
           </Button>
         }
@@ -606,8 +585,32 @@ export function Runtime() {
               >
                 <option value="all">{t("runtime.filters.allRoles")}</option>
                 <option value="lead">{t("runtime.filters.roleLead")}</option>
-                <option value="semantic_reviewer">
-                  {t("runtime.filters.roleSemanticReviewer")}
+                <option value="triage">
+                  {t("runtime.filters.roleTriage")}
+                </option>
+                <option value="planner">
+                  {t("runtime.filters.rolePlanner")}
+                </option>
+                <option value="spec_manager">
+                  {t("runtime.filters.roleSpecManager")}
+                </option>
+                <option value="explorer">
+                  {t("runtime.filters.roleExplorer")}
+                </option>
+                <option value="librarian">
+                  {t("runtime.filters.roleLibrarian")}
+                </option>
+                <option value="implementer">
+                  {t("runtime.filters.roleImplementer")}
+                </option>
+                <option value="repairer">
+                  {t("runtime.filters.roleRepairer")}
+                </option>
+                <option value="reviewer">
+                  {t("runtime.filters.roleReviewer")}
+                </option>
+                <option value="operation_manager">
+                  {t("runtime.filters.roleOperationManager")}
                 </option>
                 <option value="evaluation">
                   {t("runtime.filters.roleEvaluation")}
@@ -927,17 +930,6 @@ export function Runtime() {
             </div>
             {settings ? (
               <dl className="detail">
-                <dt>{t("runtime.policy.semanticReview")}</dt>
-                <dd>
-                  <StatusBadge
-                    status={
-                      settings.semanticReviewEnabled ? "ENABLED" : "DISABLED"
-                    }
-                  />{" "}
-                  {settings.semanticReviewEnabled
-                    ? t("runtime.policy.modelReceipts")
-                    : t("runtime.policy.deterministicReceipts")}
-                </dd>
                 <dt>{t("runtime.policy.storage")}</dt>
                 <dd>
                   {t("runtime.policy.storageSummary", {

@@ -6,6 +6,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { safeStorageGetItem, safeStorageSetItem } from "./lib/storage";
 
 export type Theme = "system" | "light" | "dark";
 export type Density = "comfortable" | "compact";
@@ -23,14 +24,14 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 function readTheme(): Theme {
-  const value = localStorage.getItem(THEME_KEY);
+  const value = safeStorageGetItem(THEME_KEY);
   return value === "light" || value === "dark" || value === "system"
     ? value
     : "system";
 }
 
 function readDensity(): Density {
-  return localStorage.getItem(DENSITY_KEY) === "compact"
+  return safeStorageGetItem(DENSITY_KEY) === "compact"
     ? "compact"
     : "comfortable";
 }
@@ -41,12 +42,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem(THEME_KEY, theme);
+    safeStorageSetItem(THEME_KEY, theme);
   }, [theme]);
 
   useEffect(() => {
     document.documentElement.dataset.density = density;
-    localStorage.setItem(DENSITY_KEY, density);
+    safeStorageSetItem(DENSITY_KEY, density);
   }, [density]);
 
   const value = useMemo<ThemeContextValue>(

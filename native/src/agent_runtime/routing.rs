@@ -204,7 +204,7 @@ pub fn plan_route(snapshot: &RoutingSnapshot) -> RoutingPlan {
     if snapshot.supervision_requested {
         return RoutingPlan::Deterministic(RoutingDecision::route(
             snapshot,
-            "supervisor",
+            "operation_manager",
             HandoffTask::Supervise,
             "a supervision trigger fired and only the supervisor may diagnose it",
             100,
@@ -390,7 +390,7 @@ fn state_allows(snapshot: &RoutingSnapshot, next_role: &str, task: HandoffTask) 
     if snapshot.campaign_terminal || snapshot.hard_stop || snapshot.owner_hold {
         return false;
     }
-    if !snapshot.triage_present && next_role != "triage" && next_role != "supervisor" {
+    if !snapshot.triage_present && next_role != "triage" && next_role != "operation_manager" {
         return false;
     }
     match (next_role, task) {
@@ -421,7 +421,7 @@ fn state_allows(snapshot: &RoutingSnapshot, next_role: &str, task: HandoffTask) 
         ("reviewer", HandoffTask::Review) => {
             snapshot.implementation_complete && snapshot.review_pending
         }
-        ("supervisor", HandoffTask::Supervise) => snapshot.supervision_requested,
+        ("operation_manager", HandoffTask::Supervise) => snapshot.supervision_requested,
         _ => false,
     }
 }
@@ -712,7 +712,7 @@ mod tests {
         let RoutingPlan::Deterministic(decision) = plan_route(&snapshot) else {
             panic!("expected deterministic supervision");
         };
-        assert_eq!(decision.next_role, "supervisor");
+        assert_eq!(decision.next_role, "operation_manager");
         validate_routing_decision(&snapshot, &decision).unwrap();
         snapshot.supervision_requested = false;
         assert!(matches!(

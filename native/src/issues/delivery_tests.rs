@@ -17,8 +17,7 @@ use crate::db::{
 };
 use crate::execution_policy::{OperationLimits, ProgressPolicy};
 use crate::execution_profile::{
-    AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileContent, ExecutionProfileRoles,
-    ExecutionRoleRoute, ReasoningEffort,
+    AutoStartPolicy, ExecutionProfileCategory, ExecutionProfileContent, ReviewPolicy,
 };
 use crate::github::{GitHubClient, GitHubPullRequest};
 use crate::github_sync::GitHubCredential;
@@ -33,24 +32,11 @@ fn temp_path(prefix: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{prefix}-{}.sqlite", uuid::Uuid::new_v4()))
 }
 
-fn route() -> ExecutionRoleRoute {
-    ExecutionRoleRoute {
-        provider: "opencode-go".into(),
-        model: "deepseek-v4.1-flash".into(),
-        reasoning: Some(ReasoningEffort::Medium),
-    }
-}
-
 fn profile_content() -> ExecutionProfileContent {
     ExecutionProfileContent {
         name: "Balanced".into(),
         description: "issue delivery test".into(),
         category: ExecutionProfileCategory::Balanced,
-        roles: ExecutionProfileRoles {
-            lead: route(),
-            implementer: route(),
-            semantic_reviewer: route(),
-        },
         operations: OperationLimits {
             model_request_timeout_secs: std::num::NonZeroU32::new(300).unwrap(),
             tool_call_timeout_secs: std::num::NonZeroU32::new(600).unwrap(),
@@ -70,6 +56,7 @@ fn profile_content() -> ExecutionProfileContent {
             enabled: true,
             risk_classes: vec![crate::lead::RiskClass::R0],
         },
+        review_policy: ReviewPolicy::default(),
     }
 }
 
@@ -96,6 +83,11 @@ async fn configure_provider(db: &Database) {
     )
     .await
     .unwrap();
+    for role in ["lead", "implementer"] {
+        db.seed_agent_role_route_fixture(role, "opencode-go", "deepseek-v4.1-flash")
+            .await
+            .unwrap();
+    }
 }
 
 struct Fixture {

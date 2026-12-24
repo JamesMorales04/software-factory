@@ -122,7 +122,7 @@ export function ToolGrantPolicyEditor({
   onRetrySources: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const initialDraft = useMemo(
     () => toolGrantPolicyDraftFromPolicy(view.policy),
     [view.policy],
@@ -294,7 +294,7 @@ export function ToolGrantPolicyEditor({
         {t("toolGrants.policy.meta", {
           scope: t("toolGrants.scope.deployment"),
           revision: view.revision,
-          date: formatTimestamp(view.createdAt),
+          date: formatTimestamp(view.createdAt, locale),
         })}
       </p>
       <p className="muted">
@@ -306,7 +306,7 @@ export function ToolGrantPolicyEditor({
       <p className="muted">
         {t("toolGrants.policy.defaultMeta", {
           revision: view.defaultRevision,
-          date: formatTimestamp(view.defaultCreatedAt),
+          date: formatTimestamp(view.defaultCreatedAt, locale),
         })}
       </p>
 
@@ -821,7 +821,7 @@ export function ToolGrantPolicyEditor({
                       {entry.reason}
                     </td>
                     <td data-label={t("toolGrants.policy.auditTime")}>
-                      {formatTimestamp(entry.createdAt)}
+                      {formatTimestamp(entry.createdAt, locale)}
                     </td>
                   </tr>
                 ))}

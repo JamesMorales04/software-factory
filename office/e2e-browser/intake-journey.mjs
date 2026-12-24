@@ -557,7 +557,7 @@ if (!live) {
         );
         return;
       }
-      if (system.includes("independent semantic code reviewer")) {
+      if (system.includes("independent code reviewer")) {
         const candidateCommitSha = user.match(
           /candidateCommitSha: ([0-9a-f]+)/,
         )?.[1];
@@ -569,7 +569,7 @@ if (!live) {
         )?.[1];
         assert.ok(
           candidateCommitSha && candidateTreeSha && actionSpecSha256,
-          "semantic review prompt identities",
+          "review prompt identities",
         );
         response.writeHead(200, { "content-type": "application/json" });
         response.end(
@@ -962,8 +962,6 @@ try {
   }
   // The fixture route is a non-subscription OpenAI-compatible connection;
   // live mode uses the explicitly supplied provider route.
-  const leadModel = model;
-  const leadProvider = provider;
   await coreApi(`/settings/providers/${encodeURIComponent(provider)}`, {
     method: "PUT",
     body: JSON.stringify({
@@ -983,31 +981,12 @@ try {
     ),
     "the fixture provider connection must be enabled",
   );
-  if (full) {
-    await coreApi("/settings/runtime", {
-      method: "PUT",
-      body: JSON.stringify({
-        semanticReviewEnabled: true,
-      }),
-    });
-  }
-  const role = {
-    provider,
-    model,
-    reasoning: "medium",
-  };
-  const leadRole = { ...role, provider: leadProvider, model: leadModel };
   const profile = await coreApi("/execution-profiles", {
     method: "POST",
     body: JSON.stringify({
       name: "Intake E2E Balanced",
       description: "Deterministic intake journey profile",
       category: "BALANCED",
-      roles: {
-        lead: leadRole,
-        implementer: role,
-        semanticReviewer: role,
-      },
       operations: {
         modelRequestTimeoutSecs: 60,
         toolCallTimeoutSecs: 60,
@@ -1560,11 +1539,10 @@ try {
             FACTORY_REVIEWER_TOKEN: identity.token,
             FACTORY_CANDIDATE_ID: candidate.id,
             FACTORY_REVIEWER_PRINCIPAL: identity.principalId,
-            FACTORY_REVIEWER_ROLE: role,
             FACTORY_REVIEW_MECHANISM: "MODEL",
           },
         },
-        `independent semantic reviewer ${role}`,
+        `independent reviewer ${role}`,
       );
       const receipt = (
         await coreApi(
@@ -1576,7 +1554,7 @@ try {
           entry.principal_id === identity.principalId,
       );
       assert.ok(receipt, `reviewer receipt for ${role}`);
-      assert.equal(receipt.reviewer_role, role);
+      assert.equal(receipt.reviewer_specialization, role);
     }
 
     const gate = await waitForValue(
@@ -1611,7 +1589,9 @@ try {
       "one reviewer receipt per required frozen role",
     );
     assert.deepEqual(
-      new Set(reviewerReceipts.map((receipt) => receipt.reviewer_role)),
+      new Set(
+        reviewerReceipts.map((receipt) => receipt.reviewer_specialization),
+      ),
       new Set(requiredReviewerRoles),
       "reviewer receipts cover the exact frozen roles",
     );

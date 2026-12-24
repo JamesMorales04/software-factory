@@ -14,16 +14,13 @@ import {
   type AgenticSpecBoard,
   type AgenticSpecBoardCard,
   type AgenticSpecDetail,
-  CoreApiError,
   coreApi,
 } from "../coreApi";
 import { shortId } from "../format";
+import { useCorePolling } from "../hooks/useCorePolling";
 import { type MessageKey, useI18n } from "../i18n";
+import { errorText } from "../lib/errors";
 import "./specs.css";
-
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
-}
 
 const COLUMN_LABEL: Record<string, MessageKey> = {
   FROZEN: "specs.column.frozen",
@@ -127,21 +124,21 @@ export function Specs() {
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const loadBoard = useCallback(async () => {
-    try {
-      const next = await coreApi.getAgenticSpecBoard();
-      setBoard(next);
-      setError(null);
-    } catch (cause) {
-      setError(errorText(cause, t("specs.error.load")));
-    }
-  }, [t]);
+  const loadBoard = useCallback(
+    async (poll = false) => {
+      try {
+        const next = await coreApi.getAgenticSpecBoard();
+        setBoard(next);
+        setError(null);
+      } catch (cause) {
+        setError(errorText(cause, t("specs.error.load")));
+        if (poll) throw cause;
+      }
+    },
+    [t],
+  );
 
-  useEffect(() => {
-    void loadBoard();
-    const timer = window.setInterval(() => void loadBoard(), 8000);
-    return () => window.clearInterval(timer);
-  }, [loadBoard]);
+  useCorePolling(() => loadBoard(true), { intervalMs: 8000 });
 
   const selected: AgenticSpecBoardCard | null = useMemo(() => {
     if (!board) return null;

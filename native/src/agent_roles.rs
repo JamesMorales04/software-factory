@@ -17,6 +17,7 @@
 
 use std::collections::BTreeSet;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ts_rs::TS;
@@ -37,10 +38,10 @@ pub const MAX_INTERVENTIONS_PER_CAMPAIGN: u32 = 100;
 pub const MAX_COOLDOWN_SECS: u32 = 86_400;
 pub const MAX_HANDOFF_TTL_SECS: u32 = 86_400;
 
-/// Canonical role slugs seeded by migration 0089. These constants exist for
-/// tests, documentation and the built-in Office projection; runtime behaviour
-/// must read the registry, not a hard-coded list.
-pub const SEEDED_ROLES: [&str; 16] = [
+/// Canonical model-backed role slugs. These constants exist for tests,
+/// documentation and the built-in Office projection; runtime behaviour must
+/// read the registry, not a hard-coded list.
+pub const SEEDED_ROLES: [&str; 10] = [
     "lead",
     "triage",
     "planner",
@@ -49,52 +50,139 @@ pub const SEEDED_ROLES: [&str; 16] = [
     "librarian",
     "implementer",
     "repairer",
-    "semantic_reviewer",
-    "reviewer_functional",
-    "reviewer_architecture",
-    "reviewer_code_quality",
-    "reviewer_security",
-    "reviewer_testing",
-    "reviewer_operability",
-    "supervisor",
+    "reviewer",
+    "operation_manager",
 ];
 
-/// Canonical reviewer-role slugs for the frozen reviewer plans. These are the
-/// current Gate roles plus the new reviewer set; `semantic_reviewer` is a
-/// separate execution role, not a reviewer specialization. A frozen plan keeps
-/// its role set; this mapping only names the configuration row.
-pub const REVIEWER_ROLE_SLUGS: [&str; 6] = [
-    "reviewer_functional",
-    "reviewer_architecture",
-    "reviewer_code_quality",
-    "reviewer_security",
-    "reviewer_testing",
-    "reviewer_operability",
-];
+/// Roles that must always exist and have a route in a complete deployment.
+pub const MANDATORY_ROLES: [&str; 2] = ["lead", "operation_manager"];
 
-pub fn reviewer_role_slug(role: crate::planning::ReviewerRole) -> &'static str {
-    match role {
-        crate::planning::ReviewerRole::Functional => "reviewer_functional",
-        crate::planning::ReviewerRole::Architecture => "reviewer_architecture",
-        crate::planning::ReviewerRole::CodeQuality => "reviewer_code_quality",
-        crate::planning::ReviewerRole::Security => "reviewer_security",
-        crate::planning::ReviewerRole::Testing => "reviewer_testing",
-        crate::planning::ReviewerRole::Operability => "reviewer_operability",
+/// Reviewer specializations are skills of the single `reviewer` role, never
+/// separate model roles.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema, TS,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewerSpecialization {
+    Functional,
+    Architecture,
+    CodeQuality,
+    Security,
+    Testing,
+    Operability,
+}
+
+impl ReviewerSpecialization {
+    pub const ALL: [Self; 6] = [
+        Self::Functional,
+        Self::Architecture,
+        Self::CodeQuality,
+        Self::Security,
+        Self::Testing,
+        Self::Operability,
+    ];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "functional" => Some(Self::Functional),
+            "architecture" => Some(Self::Architecture),
+            "code_quality" => Some(Self::CodeQuality),
+            "security" => Some(Self::Security),
+            "testing" => Some(Self::Testing),
+            "operability" => Some(Self::Operability),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Functional => "functional",
+            Self::Architecture => "architecture",
+            Self::CodeQuality => "code_quality",
+            Self::Security => "security",
+            Self::Testing => "testing",
+            Self::Operability => "operability",
+        }
+    }
+
+    /// The exact code-owned reviewer wire value used by frozen plans.
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::Functional => "FUNCTIONAL",
+            Self::Architecture => "ARCHITECTURE",
+            Self::CodeQuality => "CODE_QUALITY",
+            Self::Security => "SECURITY",
+            Self::Testing => "TESTING",
+            Self::Operability => "OPERABILITY",
+        }
     }
 }
 
-/// The exact inverse of [`reviewer_role_slug`]. A per-role reviewer execution
-/// role may never be mapped to a different frozen reviewer role.
-pub fn reviewer_role_from_slug(role: &str) -> Option<crate::planning::ReviewerRole> {
-    Some(match role {
-        "reviewer_functional" => crate::planning::ReviewerRole::Functional,
-        "reviewer_architecture" => crate::planning::ReviewerRole::Architecture,
-        "reviewer_code_quality" => crate::planning::ReviewerRole::CodeQuality,
-        "reviewer_security" => crate::planning::ReviewerRole::Security,
-        "reviewer_testing" => crate::planning::ReviewerRole::Testing,
-        "reviewer_operability" => crate::planning::ReviewerRole::Operability,
-        _ => return None,
-    })
+/// Optional provider/model override for one reviewer specialization. The
+/// specialization inherits the base `reviewer` route for every other field and
+/// when no override exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReviewerRouteOverride {
+    pub specialization: ReviewerSpecialization,
+    pub provider: String,
+    pub model: String,
+    pub thinking: AgentThinking,
+    pub revision: u32,
+    pub source: AgentConfigSource,
+    pub updated_at: String,
+}
+
+/// Apply one specialization override to the base reviewer route. The
+/// provider/model/thinking selection changes; limits, fallback and tool pack
+/// stay inherited from the single canonical reviewer route.
+pub fn resolve_reviewer_specialization_route(
+    base: &AgentRoleRoute,
+    override_route: Option<&ReviewerRouteOverride>,
+) -> AgentRoleRoute {
+    let Some(override_route) = override_route else {
+        return base.clone();
+    };
+    let mut route = base.clone();
+    route.provider = override_route.provider.clone();
+    route.model = override_route.model.clone();
+    route.thinking = override_route.thinking;
+    route
+}
+
+/// Validate the canonical role set: exactly the ten model-backed roles, with
+/// the mandatory lead and operation-manager roles present.
+pub fn validate_canonical_roles(definitions: &[AgentRoleDefinition]) -> Result<(), AgentRoleError> {
+    let mut seen = BTreeSet::new();
+    for definition in definitions {
+        definition.validate()?;
+        if !SEEDED_ROLES.contains(&definition.role.as_str()) {
+            return Err(AgentRoleError::UnknownRole(definition.role.clone()));
+        }
+        if !seen.insert(definition.role.as_str()) {
+            return Err(AgentRoleError::Invalid(
+                "agent role definitions must be unique".into(),
+            ));
+        }
+    }
+    if !seen.contains("lead") {
+        return Err(AgentRoleError::LeadRouteRequired);
+    }
+    if !seen.contains("operation_manager") {
+        return Err(AgentRoleError::SupervisionPolicyRequired);
+    }
+    if seen.len() != SEEDED_ROLES.len() {
+        let missing = SEEDED_ROLES
+            .iter()
+            .filter(|role| !seen.contains(*role))
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AgentRoleError::UnknownRole(format!(
+            "canonical roles are missing: {missing}"
+        )));
+    }
+    Ok(())
 }
 
 /// Canonical compiled tool-pack revision. Core freezes this exact string into a
@@ -139,6 +227,12 @@ pub enum AgentRoleError {
     SupervisorOwnerDecisionRequired,
     #[error("this Supervisor action requires an explicit Owner decision")]
     SupervisorActionRequiresOwner,
+    #[error("a supervision policy is required")]
+    SupervisionPolicyRequired,
+    #[error("a lead route is required")]
+    LeadRouteRequired,
+    #[error("agent role revision is stale")]
+    RevisionStale,
 }
 
 impl AgentRoleError {
@@ -163,6 +257,9 @@ impl AgentRoleError {
             Self::SupervisorLeadMayNotApply => "AGENT_SUPERVISOR_LEAD_CANNOT_APPLY",
             Self::SupervisorOwnerDecisionRequired => "AGENT_SUPERVISOR_OWNER_DECISION_REQUIRED",
             Self::SupervisorActionRequiresOwner => "AGENT_SUPERVISOR_ACTION_REQUIRES_OWNER",
+            Self::SupervisionPolicyRequired => "SUPERVISION_POLICY_REQUIRED",
+            Self::LeadRouteRequired => "LEAD_ROUTE_REQUIRED",
+            Self::RevisionStale => "AGENT_ROLE_REVISION_STALE",
         }
     }
 }
@@ -430,6 +527,7 @@ pub enum AgentRoleBlockerCode {
     ToolCallsUnsupported,
     FallbackNotPermitted,
     FallbackUnavailable,
+    AdapterUnsupported,
 }
 
 impl AgentRoleBlockerCode {
@@ -449,6 +547,7 @@ impl AgentRoleBlockerCode {
             Self::ToolCallsUnsupported => "ROLE_TOOL_PACK_UNSUPPORTED",
             Self::FallbackNotPermitted => "ROLE_FALLBACK_DISABLED",
             Self::FallbackUnavailable => "ROLE_FALLBACK_INVALID",
+            Self::AdapterUnsupported => "ROLE_ADAPTER_UNSUPPORTED",
         }
     }
 }
@@ -897,16 +996,14 @@ pub fn authorize_supervisor_intervention(
     if actor == SupervisorInterventionActor::Lead {
         return Err(AgentRoleError::SupervisorLeadMayNotApply);
     }
-    if actor == SupervisorInterventionActor::Owner {
-        return Ok(SupervisorInterventionApplication::OwnerDecisionRequired);
-    }
-    match (policy.enabled, policy.intervention_mode, actor, action) {
-        (false, _, _, _) => Err(AgentRoleError::SupervisorOwnerDecisionRequired),
-        (true, SupervisorInterventionMode::ProposalOnly, SupervisorInterventionActor::Core, _) => {
+    match (policy.intervention_mode, actor, action) {
+        (_, SupervisorInterventionActor::Owner, _) => {
+            Ok(SupervisorInterventionApplication::OwnerDecisionRequired)
+        }
+        (SupervisorInterventionMode::ProposalOnly, SupervisorInterventionActor::Core, _) => {
             Err(AgentRoleError::SupervisorOwnerDecisionRequired)
         }
         (
-            true,
             SupervisorInterventionMode::ProposalWithBoundedPause,
             SupervisorInterventionActor::Core,
             SupervisorInterventionAction::Pause,
@@ -935,6 +1032,9 @@ pub struct AgentRoleConfigView {
     pub blockers: Vec<AgentRoleBlocker>,
     pub effective_max_concurrency: u32,
     pub concurrency_limit_source: AgentConcurrencyLimitSource,
+    #[serde(default)]
+    #[ts(optional = nullable, type = "Array<ReviewerRouteOverride> | null")]
+    pub reviewer_specialization_overrides: Vec<ReviewerRouteOverride>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1053,7 +1153,6 @@ impl AgentSupervisorTriggers {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AgentSupervisorPolicy {
-    pub enabled: bool,
     pub triggers: AgentSupervisorTriggers,
     pub max_interventions_per_campaign: u32,
     pub intervention_mode: SupervisorInterventionMode,
@@ -1070,24 +1169,22 @@ impl AgentSupervisorPolicy {
             MAX_INTERVENTIONS_PER_CAMPAIGN,
         )?;
         validate_bounded("cooldownSeconds", self.cooldown_seconds, MAX_COOLDOWN_SECS)?;
-        if self.enabled {
-            if !self.triggers.any_active() {
-                return Err(AgentRoleError::Invalid(
-                    "an enabled supervisor requires at least one trigger".into(),
-                ));
-            }
-            if self.max_interventions_per_campaign == 0 {
-                return Err(AgentRoleError::Invalid(
-                    "an enabled supervisor requires a positive intervention bound".into(),
-                ));
-            }
-            if self.intervention_mode == SupervisorInterventionMode::ProposalWithBoundedPause
-                && self.cooldown_seconds == 0
-            {
-                return Err(AgentRoleError::Invalid(
-                    "a bounded pause requires a positive cooldown".into(),
-                ));
-            }
+        if !self.triggers.any_active() {
+            return Err(AgentRoleError::Invalid(
+                "the supervisor policy requires at least one trigger".into(),
+            ));
+        }
+        if self.max_interventions_per_campaign == 0 {
+            return Err(AgentRoleError::Invalid(
+                "the supervisor policy requires a positive intervention bound".into(),
+            ));
+        }
+        if self.intervention_mode == SupervisorInterventionMode::ProposalWithBoundedPause
+            && self.cooldown_seconds == 0
+        {
+            return Err(AgentRoleError::Invalid(
+                "a bounded pause requires a positive cooldown".into(),
+            ));
         }
         Ok(())
     }
@@ -1133,6 +1230,33 @@ pub struct AgentConfigAuditEntry {
     pub created_at: String,
 }
 
+fn adapter_supports_role(adapter: crate::provider_adapter::ProviderAdapter, role: &str) -> bool {
+    match role {
+        "implementer" | "repairer" => adapter.supports_provider_session(),
+        "reviewer" => adapter.review_transport().is_some(),
+        _ => adapter.supports_chat_completions(),
+    }
+}
+
+fn adapter_issue(
+    definition: &AgentRoleDefinition,
+    provider: &AgentProviderAvailability,
+) -> Option<String> {
+    match crate::provider_adapter::ProviderAdapter::from_adapter_id(&provider.kind) {
+        None => Some(format!(
+            "provider {} has unknown adapter {}",
+            provider.provider, provider.kind
+        )),
+        Some(adapter) if !adapter_supports_role(adapter, definition.role.as_str()) => {
+            Some(format!(
+                "provider {} adapter {} does not support role {}",
+                provider.provider, provider.kind, definition.role
+            ))
+        }
+        Some(_) => None,
+    }
+}
+
 /// Validate one route against the Core-owned provider inventory. Writes use
 /// this to fail closed; reads use [`evaluate_role_route`] to return every
 /// blocker instead of silently substituting a route.
@@ -1160,6 +1284,9 @@ pub fn validate_role_route(
     let provider = require_provider(providers, &route.provider)?;
     if route.enabled && !provider.enabled {
         return Err(AgentRoleError::ProviderDisabled(route.provider.clone()));
+    }
+    if let Some(message) = adapter_issue(definition, provider) {
+        return Err(AgentRoleError::CapabilityUnsupported(message));
     }
     if !provider.models.iter().any(|model| model == &route.model) {
         return Err(AgentRoleError::CapabilityUnsupported(format!(
@@ -1273,6 +1400,14 @@ pub fn evaluate_role_route(
             AgentRoleBlockerCode::ProviderDisabled,
             "provider",
             &format!("provider {} is disabled", route.provider),
+        );
+    }
+    if let Some(message) = adapter_issue(definition, provider) {
+        push_blocker(
+            &mut blockers,
+            AgentRoleBlockerCode::AdapterUnsupported,
+            "provider",
+            &message,
         );
     }
     if !provider.has_credential {
@@ -1845,17 +1980,30 @@ mod tests {
 
     #[test]
     fn seeded_roles_are_stable_slugs() {
-        assert_eq!(SEEDED_ROLES.len(), 16);
+        assert_eq!(SEEDED_ROLES.len(), 10);
         for role in SEEDED_ROLES {
             validate_slug("role", role).unwrap();
         }
-        assert!(SEEDED_ROLES.contains(&"supervisor"));
-        assert!(SEEDED_ROLES.contains(&"reviewer_operability"));
+        assert!(SEEDED_ROLES.contains(&"operation_manager"));
+        assert!(SEEDED_ROLES.contains(&"reviewer"));
+        assert_eq!(MANDATORY_ROLES, ["lead", "operation_manager"]);
+        for legacy in [
+            "semantic_reviewer",
+            "reviewer_functional",
+            "reviewer_architecture",
+            "reviewer_code_quality",
+            "reviewer_security",
+            "reviewer_testing",
+            "reviewer_operability",
+            "supervisor",
+        ] {
+            assert!(!SEEDED_ROLES.contains(&legacy), "{legacy}");
+        }
     }
 
     #[test]
     fn role_definition_rejects_contradictory_capabilities() {
-        let mut role = definition("reviewer_functional");
+        let mut role = definition("reviewer");
         role.validate().unwrap();
         role.writes_artifacts = true;
         assert!(role.validate().is_err());
@@ -1876,7 +2024,7 @@ mod tests {
 
     #[test]
     fn route_shape_rejects_unknown_or_zero_values() {
-        let role = definition("reviewer_security");
+        let role = definition("reviewer");
         let mut value = route();
         value.validate_shape(&role).unwrap();
         value.max_output_tokens = 0;
@@ -1897,7 +2045,7 @@ mod tests {
 
     #[test]
     fn fallback_requires_an_explicit_distinct_route() {
-        let role = definition("reviewer_testing");
+        let role = definition("reviewer");
         let mut value = route();
         value.fallback_policy = AgentFallbackPolicy::DeclaredRoute;
         assert!(value.validate_shape(&role).is_err());
@@ -1963,7 +2111,7 @@ mod tests {
 
     #[test]
     fn evaluation_reports_blockers_without_substitution() {
-        let role = definition("reviewer_functional");
+        let role = definition("reviewer");
         let mut value = route();
         value.enabled = false;
         let (executable, blockers) = evaluate_role_route(
@@ -1998,7 +2146,7 @@ mod tests {
 
     #[test]
     fn fallback_policy_is_checked_against_the_global_mode() {
-        let role = definition("reviewer_testing");
+        let role = definition("reviewer");
         let mut value = route();
         value.fallback_policy = AgentFallbackPolicy::DeclaredRoute;
         value.fallback = Some(AgentFallbackRoute {
@@ -2053,7 +2201,6 @@ mod tests {
         assert!(invalid.validate().is_err());
 
         let mut supervisor = AgentSupervisorPolicy {
-            enabled: true,
             triggers: AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: Some(3),
@@ -2091,14 +2238,14 @@ mod tests {
             owner_message: false,
         };
         assert!(supervisor.validate().is_err());
-        supervisor.enabled = false;
         supervisor.max_interventions_per_campaign = 0;
-        supervisor.validate().unwrap();
+        supervisor.triggers.stage_transition = true;
+        assert!(supervisor.validate().is_err());
     }
 
     #[test]
     fn effective_concurrency_uses_the_visible_global_bound() {
-        let mut role = definition("reviewer_testing");
+        let mut role = definition("reviewer");
         role.is_reviewer = true;
         let mut value = route();
         value.max_concurrency = 8;
@@ -2130,7 +2277,7 @@ mod tests {
 
     #[test]
     fn dto_serializes_effective_and_default_values() {
-        let role = definition("reviewer_operability");
+        let role = definition("reviewer");
         let route = route();
         let view = AgentRoleConfigView {
             role: role.role.clone(),
@@ -2150,6 +2297,7 @@ mod tests {
             blockers: Vec::new(),
             effective_max_concurrency: 2,
             concurrency_limit_source: AgentConcurrencyLimitSource::ReviewerPolicy,
+            reviewer_specialization_overrides: Vec::new(),
         };
         let value = serde_json::to_value(view).unwrap();
         assert_eq!(value["source"], "EXPLICIT");
@@ -2229,7 +2377,7 @@ mod tests {
 
     #[test]
     fn route_input_cannot_select_a_tool_pack() {
-        let role = definition("reviewer_security");
+        let role = definition("reviewer");
         let input = AgentRoleRouteInput {
             enabled: true,
             provider: "opencode-go".into(),
@@ -2251,7 +2399,7 @@ mod tests {
 
     #[test]
     fn fallback_without_capability_or_with_excess_limits_is_unavailable() {
-        let role = definition("reviewer_testing");
+        let role = definition("reviewer");
         let mut value = route();
         value.fallback_policy = AgentFallbackPolicy::DeclaredRoute;
         value.fallback = Some(AgentFallbackRoute {
@@ -2299,7 +2447,7 @@ mod tests {
 
     #[test]
     fn fallback_mode_is_checked_before_the_primary_route_early_return() {
-        let role = definition("reviewer_testing");
+        let role = definition("reviewer");
         let mut value = route();
         value.enabled = false;
         value.provider.clear();
@@ -2355,7 +2503,7 @@ mod tests {
 
     #[test]
     fn effective_route_is_strictest_wins_and_field_attributed() {
-        let mut role = definition("reviewer_testing");
+        let mut role = definition("reviewer");
         role.is_reviewer = true;
         let mut configured = route();
         configured.max_concurrency = 8;
@@ -2391,7 +2539,6 @@ mod tests {
     #[test]
     fn supervisor_proposal_only_never_lets_the_lead_apply() {
         let mut policy = AgentSupervisorPolicy {
-            enabled: true,
             triggers: AgentSupervisorTriggers {
                 stage_transition: true,
                 failed_attempts_threshold: None,
@@ -2463,25 +2610,39 @@ mod tests {
     }
 
     #[test]
-    fn reviewer_role_mapping_keeps_the_frozen_set() {
+    fn reviewer_specializations_are_skills_of_the_single_reviewer_role() {
         use crate::planning::ReviewerRole;
-        let roles = [
-            ReviewerRole::Functional,
-            ReviewerRole::Architecture,
-            ReviewerRole::CodeQuality,
-            ReviewerRole::Security,
-            ReviewerRole::Testing,
-            ReviewerRole::Operability,
-        ];
-        for role in roles {
-            let slug = reviewer_role_slug(role);
-            assert!(SEEDED_ROLES.contains(&slug), "{slug}");
-            assert!(REVIEWER_ROLE_SLUGS.contains(&slug), "{slug}");
-            assert_eq!(reviewer_role_from_slug(slug), Some(role));
-        }
-        assert!(!REVIEWER_ROLE_SLUGS.contains(&"semantic_reviewer"));
-        assert!(SEEDED_ROLES.contains(&"semantic_reviewer"));
-        assert_eq!(reviewer_role_from_slug("semantic_reviewer"), None);
+        assert_eq!(ReviewerSpecialization::ALL.len(), 6);
+        assert_eq!(
+            ReviewerSpecialization::Functional.wire_value(),
+            ReviewerRole::Functional.as_str()
+        );
+        assert_eq!(ReviewerSpecialization::Security.as_str(), "security");
+        assert_eq!(
+            ReviewerSpecialization::parse("code_quality"),
+            Some(ReviewerSpecialization::CodeQuality)
+        );
+        assert_eq!(ReviewerSpecialization::parse("reviewer"), None);
+        let mut base = route();
+        base.provider = "opencode-go".into();
+        base.model = "base-model".into();
+        let inherited = resolve_reviewer_specialization_route(&base, None);
+        assert_eq!(inherited.provider, "opencode-go");
+        assert_eq!(inherited.model, "base-model");
+        let override_route = ReviewerRouteOverride {
+            specialization: ReviewerSpecialization::Security,
+            provider: "codex".into(),
+            model: "gpt-6-luna".into(),
+            thinking: AgentThinking::High,
+            revision: 1,
+            source: AgentConfigSource::Explicit,
+            updated_at: "2026-12-23T00:00:00Z".into(),
+        };
+        let overridden = resolve_reviewer_specialization_route(&base, Some(&override_route));
+        assert_eq!(overridden.provider, "codex");
+        assert_eq!(overridden.model, "gpt-6-luna");
+        assert_eq!(overridden.thinking, AgentThinking::High);
+        assert_eq!(overridden.max_input_tokens, base.max_input_tokens);
     }
 }
 
@@ -2541,6 +2702,8 @@ mod bindings {
             AgentCapabilityVerificationState::decl(&cfg),
             AgentCapabilityProbeView::decl(&cfg),
             AgentModelCapabilities::decl(&cfg),
+            ReviewerSpecialization::decl(&cfg),
+            ReviewerRouteOverride::decl(&cfg),
             AgentRoleConfigView::decl(&cfg),
             AgentRuntimePolicy::decl(&cfg),
             AgentSupervisorTriggers::decl(&cfg),

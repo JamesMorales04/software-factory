@@ -29,7 +29,7 @@ terminal.
   operation. If the operation does not exist, show an explicit unavailable state
   and register the missing capability in the parity matrix.
 - **One Office experience.** Backend-only capabilities are not complete; see the
-  [office-feature-parity](../.agents/skills/office-feature-parity/SKILL.md) rule.
+  [office-feature-parity](../../.agents/skills/office-feature-parity/SKILL.md) rule.
 
 ## 2. Reference hierarchy
 

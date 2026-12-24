@@ -45,8 +45,10 @@ the clear only to an ignored local file. Never commit or share
 
 ## Schema (`schemaVersion: 1`)
 
-Top-level keys are required except `agentRoles`, which defaults to `[]` when
-omitted. Every nested object rejects unknown fields. Validation fails closed on
+Top-level keys are `schemaVersion`, `runtime`, `access`, `providers`, `agents`,
+`supervisorPolicy`, `executionProfiles`, `executionProfileDefaults`, `projects`,
+`tools` and `integrations`; every nested object rejects unknown fields.
+Validation fails closed on
 missing required sections, invalid/oversized tokens, unknown provider adapters,
 unknown references, duplicate ids/names, invalid project paths, invalid
 licensing/quality/planning policy, invalid Tailscale configuration or unsafe
@@ -57,7 +59,6 @@ project sources.
 | Field | Meaning |
 |---|---|
 | `officePort` | Local Office publication port, `1..=65535`; default `8893`. |
-| `defaultExecutionProfile` | Profile id used by global default; empty or an existing `executionProfiles[].id`. |
 | `environmentBuilder` | `{ image, digest, defaultPlatform, platforms[], defaultNixpkgs }`. `defaultPlatform` must be listed in `platforms` (default `x86_64-linux`); platform tokens are bounded `<arch>-<os>` Nix systems; `digest` is empty or `sha256:<64 hex>`; `defaultNixpkgs` is empty or `github:NixOS/nixpkgs/<40-hex commit>`. This configures target Nix builds, not Windows host support (W9). |
 | `storage` | `eventPageSize` (200), `projectTreePageSize` (500), `projectRefPageSize` (200), `traceEventLimit` (200), `stageTelemetryLimit` (500), `maxPayloadBytes` (1048576), `retentionDays` (`null` = unlimited/no cleanup). Technical bounds: pages `1..=5000`, payload `256..=64 MiB`, retention `null` or `1..=36500` days. Retention only prunes rebuildable ephemeral caches (`project_discoveries`, `github_issue_page_etags`), never evidence/config/audit. |
 | `progress` | Evidence-delta no-progress policy: `enabled` (default true), `identicalFailureThreshold` (3), `noDeltaThreshold` (4), `action` (`DIAGNOSE`/`ESCALATE`/`PAUSE`), optional `autonomy`. No wall-clock timeout or heartbeat resets/triggers it; only verified evidence delta resets stagnation. |
@@ -97,25 +98,28 @@ one provider may be `isDefault`. A billable connection without `subscription:
 true` is `METERED` against technical safety ceilings only; `subscription: true`
 connections still require the request-scoped Owner admission.
 
-### `executionProfiles[]`
+### `agents`
 
-`id`, `name`, `description`, `category`
-(`BUDGET`/`BALANCED`/`QUALITY`/`CUSTOM`, default `BALANCED`), `roles`
-(`lead`, `implementer`, `semanticReviewer`, each `{ provider, model, reasoning? }`),
-technical `operations` (`modelRequestTimeoutSecs`, `toolCallTimeoutSecs`,
+`agents.routes` is the only model-route source. It requires one route for each
+of the ten canonical roles (`lead`, `triage`, `planner`, `spec_manager`,
+`explorer`, `librarian`, `implementer`, `repairer`, `reviewer`,
+`operation_manager`), each `{ provider, model, thinking }`; `reviewer` also
+supports `specializationOverrides` keyed by reviewer specialization. Provider
+ids must reference configured connections.
+
+### `executionProfiles[]` and `executionProfileDefaults`
+
+`executionProfiles[]` are policy-only: `id`, `name`, `description`, `category`
+(`BUDGET`/`BALANCED`/`QUALITY`/`CUSTOM`, default `BALANCED`), technical
+`operations` (`modelRequestTimeoutSecs`, `toolCallTimeoutSecs`,
 `maxRequestBytes`, `maxResponseBytes`, `maxGenerationTokens`,
-`maxInFlightOperations`), `progress` (same policy as runtime), and
-`autoStart { enabled, riskClasses[] }`. Profiles reference configured provider
-ids. No mandatory numeric attempt/session/turn/cost/wall-clock productivity cap
-exists; optional budgets use `null` for unlimited.
-
-### `agentRoles[]` (optional)
-
-Optional durable per-role route overrides: `role` plus `route { enabled,
-provider, model, baseUrl, thinking, maxInputTokens, maxOutputTokens,
-timeoutSeconds, maxRetries, maxConcurrency, fallbackPolicy, fallback? }`.
-Roles are validated against the code-owned role registry and configured
-providers; tool packs remain code-owned per role definition.
+`maxInFlightOperations`), `progress` (same policy as runtime),
+`autoStart { enabled, riskClasses[] }` and `reviewPolicy { minimumMode,
+requiredSpecializations[] }`. Profiles never carry model routes or role
+fields. `executionProfileDefaults { global?, projects? }` binds profile names
+as the global and per-project defaults. No mandatory numeric
+attempt/session/turn/cost/wall-clock productivity cap exists; optional budgets
+use `null` for unlimited.
 
 ### `projects[]`
 
@@ -294,3 +298,8 @@ recorded as `NOT_TESTED` unless an operator records evidence.
   `0600` atomic file replacement and symlink refusal.
 - Migration `0121` cleanup (no legacy ciphertext/nonce columns; bookkeeping
   tables exist), reset-test-data classifications and Compose/Tailscale policy.
+
+## Operation supervision policy
+
+`supervisorPolicy` configures triggers and bounded interventions for the
+always-active `operation_manager` role; it has no on/off flag.

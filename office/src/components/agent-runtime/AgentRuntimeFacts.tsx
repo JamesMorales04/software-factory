@@ -47,6 +47,27 @@ function pathList(
   return values.length === 0 ? t("agentRuntime.value.none") : values.join(", ");
 }
 
+function skillsLabel(
+  skills: AgentSessionDto["skillRevisions"],
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  if (skills.length === 0) return t("agentRuntime.value.none");
+  return skills
+    .map((skill) => `${skill.skillId}@${skill.revisionId.slice(0, 8)}`)
+    .join(", ");
+}
+
+function reviewerLabel(
+  mode: AgentSessionDto["reviewerMode"],
+  specialization: AgentSessionDto["reviewerSpecialization"],
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  if (!mode && !specialization) return t("agentRuntime.value.notRecorded");
+  return `${mode ?? t("agentRuntime.value.notRecorded")}${
+    specialization ? ` · ${specialization}` : ""
+  }`;
+}
+
 export function AgentRuntimeFacts({
   facts,
   sessions,
@@ -60,7 +81,7 @@ export function AgentRuntimeFacts({
   roles: AgentRoleConfigView[];
   rolesError: string | null;
 }) {
-  const { t } = useI18n();
+  const { t, locale, formatNumber } = useI18n();
 
   return (
     <>
@@ -108,7 +129,7 @@ export function AgentRuntimeFacts({
             </div>
             <div>
               <dt>{t("agentRuntime.facts.maxOutputBytes")}</dt>
-              <dd>{facts.maxOutputBytes.toLocaleString()}</dd>
+              <dd>{formatNumber(facts.maxOutputBytes)}</dd>
             </div>
             <div>
               <dt>{t("agentRuntime.facts.runtimePolicyRevision")}</dt>
@@ -124,13 +145,13 @@ export function AgentRuntimeFacts({
             </div>
             <div>
               <dt>{t("agentRuntime.facts.createdAt")}</dt>
-              <dd>{formatTimestamp(facts.createdAt)}</dd>
+              <dd>{formatTimestamp(facts.createdAt, locale)}</dd>
             </div>
             <div>
               <dt>{t("agentRuntime.facts.preparedAt")}</dt>
               <dd>
                 {facts.preparedAt
-                  ? formatTimestamp(facts.preparedAt)
+                  ? formatTimestamp(facts.preparedAt, locale)
                   : t("agentRuntime.value.notRecorded")}
               </dd>
             </div>
@@ -213,7 +234,7 @@ export function AgentRuntimeFacts({
                           {shortId(session.sessionId)}
                         </code>
                         <span className="agent-runtime-note">
-                          {formatTimestamp(session.updatedAt)}
+                          {formatTimestamp(session.updatedAt, locale)}
                         </span>
                       </td>
                       <td data-label={t("agentRuntime.sessions.state")}>
@@ -245,6 +266,40 @@ export function AgentRuntimeFacts({
                         <span className="agent-runtime-note">
                           {t("agentRuntime.sessions.definitionRevision", {
                             revision: session.roleDefinitionRevision,
+                          })}
+                        </span>
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.promptBundle", {
+                            revision:
+                              session.promptBundleRevision ??
+                              t("agentRuntime.value.notRecorded"),
+                            hash: session.promptBundleSha256
+                              ? shortId(session.promptBundleSha256, 12)
+                              : t("agentRuntime.value.notRecorded"),
+                          })}
+                        </span>
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.outputSchema", {
+                            schema:
+                              session.schemaId ??
+                              t("agentRuntime.value.notRecorded"),
+                            hash: session.schemaSha256
+                              ? shortId(session.schemaSha256, 12)
+                              : t("agentRuntime.value.notRecorded"),
+                          })}
+                        </span>
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.skills", {
+                            skills: skillsLabel(session.skillRevisions, t),
+                          })}
+                        </span>
+                        <span className="agent-runtime-note">
+                          {t("agentRuntime.sessions.reviewer", {
+                            reviewer: reviewerLabel(
+                              session.reviewerMode,
+                              session.reviewerSpecialization,
+                              t,
+                            ),
                           })}
                         </span>
                       </td>
@@ -348,7 +403,7 @@ export function AgentRuntimeFacts({
                       className="muted"
                       data-label={t("agentRuntime.leases.expires")}
                     >
-                      {formatTimestamp(lease.expiresAt)}
+                      {formatTimestamp(lease.expiresAt, locale)}
                     </td>
                   </tr>
                 ))}

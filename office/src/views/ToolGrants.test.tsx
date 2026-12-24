@@ -1,4 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
@@ -414,11 +420,15 @@ describe("ToolGrants policy", () => {
     renderView();
     await waitForPolicy();
 
-    await user.clear(screen.getByLabelText(/Max grants per attempt/));
-    await user.type(screen.getByLabelText(/Max grants per attempt/), "0");
-    await user.clear(screen.getByLabelText(/Maximum grant TTL/));
-    await user.type(screen.getByLabelText(/Maximum grant TTL/), "60");
-    await user.type(screen.getByLabelText("Change reason"), "tighten bounds");
+    fireEvent.change(screen.getByLabelText(/Max grants per attempt/), {
+      target: { value: "0" },
+    });
+    fireEvent.change(screen.getByLabelText(/Maximum grant TTL/), {
+      target: { value: "60" },
+    });
+    fireEvent.change(screen.getByLabelText("Change reason"), {
+      target: { value: "tighten bounds" },
+    });
     await user.click(screen.getByRole("button", { name: "Save revision" }));
 
     expect(

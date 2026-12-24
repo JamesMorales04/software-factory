@@ -51,6 +51,10 @@ jobs:
         run: |
           TS_RS_EXPORT_DIR="$GITHUB_WORKSPACE/office/src/generated" cargo +1.90.0 test --locked -p factory-native --lib export_agent_role_bindings
           git diff --exit-code -- office/src/generated/agentRoles.ts
+      - name: Office API DTO drift
+        run: |
+          TS_RS_EXPORT_DIR="$GITHUB_WORKSPACE/office/src/generated" cargo +1.90.0 test --locked -p factory-native --lib export_office_api_bindings
+          git diff --exit-code -- office/src/generated/officeApi.ts
       - name: Build
         run: cargo +1.90.0 build --bins --locked
       - name: Documentation
@@ -92,10 +96,24 @@ jobs:
             docker compose -f compose.yaml -f compose.tailscale.yaml config --format json > /tmp/compose-tailscale.json
           python3 .github/scripts/check-compose-policy.py /tmp/compose-tailscale.json
           COMPOSE_CONFIG_JSON=/tmp/compose-tailscale.json python3 .github/scripts/test_check_compose_policy.py
+      - name: Validate real-provider UAT override has no Compose Codex activation
+        run: |
+          FACTORY_RP_UAT_GIT_DIR=/tmp \
+            docker compose -f compose.yaml -f compose.real-provider-uat.yaml config --format json > /tmp/compose-real-provider-uat.json
+          python3 - <<'PY'
+          import json
+          config = json.load(open("/tmp/compose-real-provider-uat.json", encoding="utf-8"))
+          core_env = config["services"]["core"].get("environment") or {}
+          assert "FACTORY_ENABLE_CODEX_REVIEW" not in core_env
+          assert "factory-codex-home" not in (config.get("volumes") or {})
+          assert "codex-auth" not in config["services"]
+          assert "codex-status" not in config["services"]
+          print("compose real-provider override: PASS (no Compose Codex auth/review flow)")
+          PY
 
   container-dev:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -130,7 +148,7 @@ jobs:
           PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose
         run: |
           podman compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps dev \
-            sh -c 'bash scripts/ci/check-agent-roles-generated.sh && bash scripts/ci/check-agent-runtime-generated.sh && bash scripts/ci/check-agent-tools-generated.sh'
+            sh -c 'bash scripts/ci/check-agent-roles-generated.sh && bash scripts/ci/check-agent-runtime-generated.sh && bash scripts/ci/check-agent-tools-generated.sh && bash scripts/ci/check-office-api-generated.sh'
       - name: Containerized Office gates
         env:
           PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose

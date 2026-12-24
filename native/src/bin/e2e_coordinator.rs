@@ -680,11 +680,6 @@ async fn settings_stage(
     let api = Api::new(common, timeout);
     let project_id = path_id(&state_string(&state, "project_id")?)?;
     let config_hash = state_string(&state, "project_config_hash")?;
-    let role = serde_json::json!({
-        "provider": "opencode",
-        "model": "deepseek-v4.1-flash",
-        "reasoning": "medium"
-    });
     api.put(
         "/settings/providers/opencode",
         serde_json::json!({
@@ -697,11 +692,6 @@ async fn settings_stage(
         }),
     )
     .await?;
-    api.put(
-        "/settings/runtime",
-        serde_json::json!({"semanticReviewEnabled": true}),
-    )
-    .await?;
     let profile = api
         .post(
             "/execution-profiles",
@@ -709,7 +699,6 @@ async fn settings_stage(
                 "name": "Compose Intake Balanced",
                 "description": "Deterministic Compose intake profile",
                 "category": "BALANCED",
-                "roles": {"lead": role.clone(), "implementer": role.clone(), "semanticReviewer": role},
                 "operations": {
                     "modelRequestTimeoutSecs": 300,
                     "toolCallTimeoutSecs": 600,
@@ -729,9 +718,6 @@ async fn settings_stage(
         )
         .await?;
     let profile_id = path_id(&state_string(&profile, "id")?)?;
-    if profile.get("executable").and_then(Value::as_bool) != Some(true) {
-        return Err("execution profile is not executable".into());
-    }
     api.post(
         &format!("/execution-profiles/{profile_id}/default"),
         serde_json::json!({"scope": "global"}),
@@ -1026,8 +1012,8 @@ async fn gate_stage(state_path: &Path, common: &Common, timeout: Duration) -> Re
         .iter()
         .find(|r| r.get("role").and_then(Value::as_str) == Some("reviewer"))
         .ok_or_else(|| "reviewer receipt is missing".to_string())?;
-    if reviewer.get("mechanism").and_then(Value::as_str) != Some("MODEL") {
-        return Err("reviewer provenance is not MODEL".into());
+    if reviewer.get("mechanism").and_then(Value::as_str) != Some("DETERMINISTIC") {
+        return Err("reviewer provenance is not DETERMINISTIC".into());
     }
     let candidates = api.get("/candidates").await?;
     let candidate = candidates
@@ -2190,7 +2176,7 @@ mod tests {
                 }
                 ("GET", "/quality/candidates/11111111-1111-4111-8111-111111111111/receipts") => (
                     200,
-                    r#"[{"receipt_id":"verifier-receipt","role":"verifier","mechanism":"MODEL","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"receipt_id":"reviewer-receipt","role":"reviewer","mechanism":"MODEL","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]"#,
+                    r#"[{"receipt_id":"verifier-receipt","role":"verifier","mechanism":"DETERMINISTIC","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"receipt_id":"reviewer-receipt","role":"reviewer","mechanism":"DETERMINISTIC","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]"#,
                 ),
                 (
                     "GET",

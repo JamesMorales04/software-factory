@@ -53,31 +53,35 @@ export function DecisionInbox() {
   const hasLoaded = useRef(false);
   const noticeRef = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const next = await coreApi.getDecisions();
-      hasLoaded.current = true;
-      setItems(next.items);
-      setAsOf(next.as_of);
-      setLastLoadedAt(new Date().toISOString());
-      setError(null);
-      setConnectionError(null);
-      setOffline(false);
-    } catch (cause) {
-      const message =
-        cause instanceof CoreApiError
-          ? cause.status === 401
-            ? t("decisions.error.unauthorized")
-            : cause.message
-          : t("decisions.connectionError");
-      setOffline(!(cause instanceof CoreApiError));
-      if (hasLoaded.current) {
-        setConnectionError(message);
-      } else {
-        setError(message);
+  const load = useCallback(
+    async (poll = false) => {
+      try {
+        const next = await coreApi.getDecisions();
+        hasLoaded.current = true;
+        setItems(next.items);
+        setAsOf(next.as_of);
+        setLastLoadedAt(new Date().toISOString());
+        setError(null);
+        setConnectionError(null);
+        setOffline(false);
+      } catch (cause) {
+        const message =
+          cause instanceof CoreApiError
+            ? cause.status === 401
+              ? t("decisions.error.unauthorized")
+              : cause.message
+            : t("decisions.connectionError");
+        setOffline(!(cause instanceof CoreApiError));
+        if (hasLoaded.current) {
+          setConnectionError(message);
+        } else {
+          setError(message);
+        }
+        if (poll) throw cause;
       }
-    }
-  }, [t]);
+    },
+    [t],
+  );
 
   useEffect(() => {
     void coreApi

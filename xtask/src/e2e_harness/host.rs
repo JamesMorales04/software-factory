@@ -1896,7 +1896,7 @@ mod tests {
         assert!(snapshot_volume_may_contain_credentials("p_codex-home"));
         assert!(snapshot_volume_may_contain_credentials("p_owner-identity"));
         assert!(!snapshot_volume_may_contain_credentials(
-            "p_factory-reviewer-security-state"
+            "p_factory-reviewer-state"
         ));
     }
 

@@ -24,27 +24,32 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use chrono::Utc;
-use schemars::{JsonSchema, schema_for};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::agent_assets::BundleOptions;
 use crate::agent_handoff::{
     EvidenceRef, FROZEN_REVIEWER_ROLES, HANDOFF_SCHEMA, HandoffBudget, HandoffConstraints,
     HandoffEnvelope, HandoffState, HandoffTask,
 };
+use crate::agent_roles::ReviewerSpecialization;
 use crate::agent_roles::{
-    AgentRoleConfigView, ToolPack, reviewer_role_from_slug, reviewer_role_slug, tool_pack_revision,
+    AgentRoleConfigView, ToolPack, resolve_reviewer_specialization_route, tool_pack_revision,
 };
 use crate::agent_runtime::{
     AgentCallContext, AgentRuntime, AgentRuntimeError, ExecutableAgentRoute, RouteEvidence,
 };
 use crate::db::{AgentHandoffRecord, AgentSession, Database, RoleVerdict};
-use crate::planning::route::required_reviewers;
-use crate::planning::{FindingStatus, PlanningLane, ReviewerPlan, ReviewerRole};
+use crate::execution_profile::ReviewMode;
+use crate::output_contracts::{self, CombinedReviewReceipt, ReviewRouteEvidence};
+use crate::planning::route::{ReviewFloorInput, required_reviewers, validate_planner_review_plan};
+use crate::planning::{FindingStatus, PlanningLane, ReviewPlan, ReviewerPlan, ReviewerRole};
 
 pub const REVIEW_RECEIPT_SCHEMA: &str = "factory.review_receipt.v1";
+pub const REVIEW_COMBINED_RECEIPT_SCHEMA: &str = "factory.combined_review_receipt.v1";
 pub const REVIEW_FLEET_POLICY_REVISION: u32 = 1;
 pub const MAX_REVIEW_FINDINGS: usize = 32;
 pub const MAX_REVIEW_MESSAGE_CHARS: usize = 2_000;
@@ -310,13 +315,16 @@ pub struct ReviewReceipt {
     pub receipt_id: String,
     pub campaign_id: String,
     pub operation_id: String,
+    pub reviewer_mode: ReviewMode,
     pub reviewer_role: ReviewerRole,
     pub reviewer_session_id: String,
     pub reviewer_principal_id: String,
     pub candidate_sha: String,
     pub spec_revision: u32,
     pub work_graph_revision: u32,
+    pub route: ReviewRouteEvidence,
     pub bundle_sha256: String,
+    pub schema_sha256: String,
     pub result: ReviewResult,
     pub evidence: ReviewEvidence,
     pub evidence_refs: Vec<ReviewEvidenceRef>,
@@ -328,6 +336,20 @@ impl ReviewReceipt {
         if self.schema != REVIEW_RECEIPT_SCHEMA {
             return Err(receipt_invalid("the review receipt schema is not exact"));
         }
+        let contract = output_contracts::contract("reviewer", "review").ok_or_else(|| {
+            receipt_invalid("the reviewer/review output contract is not registered")
+        })?;
+        if self.schema_sha256 != contract.schema_sha256 {
+            return Err(receipt_invalid(
+                "schemaSha256 does not match the registered reviewer/review contract",
+            ));
+        }
+        if self.reviewer_mode != ReviewMode::Independent {
+            return Err(receipt_invalid(
+                "a review_receipt.v1 must declare reviewerMode INDEPENDENT; COMBINED uses combined_review_receipt.v1",
+            ));
+        }
+        validate_route_evidence(&self.route)?;
         for (field, value) in [
             ("receiptId", self.receipt_id.as_str()),
             ("campaignId", self.campaign_id.as_str()),
@@ -434,6 +456,8 @@ pub struct FrozenReviewFleetPlan {
     pub lane: PlanningLane,
     pub assurance: crate::agentic::Assurance,
     pub plan: ReviewerPlan,
+    pub mode: ReviewMode,
+    pub planner_plan: Option<ReviewPlan>,
     pub policy_revision: u32,
     compile_seal: String,
 }
@@ -449,12 +473,67 @@ impl FrozenReviewFleetPlan {
             lane,
             assurance,
             plan,
+            mode: ReviewMode::Independent,
+            planner_plan: None,
             policy_revision,
             compile_seal: String::new(),
         };
         frozen.validate_semantics()?;
         frozen.compile_seal = frozen_plan_seal(&frozen);
         Ok(frozen)
+    }
+
+    /// Compile a fleet from the Planner's validated reviewPlan and Core's
+    /// deterministic floor inputs. A plan missing a mandatory specialization
+    /// or below the required mode is rejected before any session or model call.
+    pub fn from_planner_review_plan(
+        lane: PlanningLane,
+        assurance: crate::agentic::Assurance,
+        risk: crate::lead::RiskClass,
+        planner_plan: ReviewPlan,
+        floor_input: &ReviewFloorInput,
+        policy_revision: u32,
+    ) -> Result<Self, ReviewFleetError> {
+        let floor = validate_planner_review_plan(&planner_plan, floor_input).map_err(|error| {
+            ReviewFleetError::ReceiptRejected {
+                code: error.code(),
+                detail: error.to_string(),
+            }
+        })?;
+        let mut plan = planner_plan.to_reviewer_plan();
+        for specialization in &floor.required_specializations {
+            let role = ReviewerRole::from(*specialization);
+            if !plan.required.contains(&role) {
+                return Err(ReviewFleetError::IndependenceRequired(format!(
+                    "reviewPlan omits mandatory specialization {}",
+                    specialization.as_str()
+                )));
+            }
+        }
+        plan.roles = plan.required.clone();
+        let mode = planner_plan.requested_mode;
+        let mut frozen = Self {
+            lane,
+            assurance,
+            plan,
+            mode,
+            planner_plan: Some(planner_plan),
+            policy_revision,
+            compile_seal: String::new(),
+        };
+        let _ = risk;
+        frozen.validate_semantics()?;
+        frozen.compile_seal = frozen_plan_seal(&frozen);
+        Ok(frozen)
+    }
+
+    pub fn requires_independent(&self) -> bool {
+        self.mode == ReviewMode::Independent
+            || matches!(
+                self.assurance,
+                crate::agentic::Assurance::Elevated | crate::agentic::Assurance::Critical
+            )
+            || self.lane == PlanningLane::FormalSpec
     }
 
     pub fn required_floor(&self) -> ReviewerPlan {
@@ -503,6 +582,8 @@ fn frozen_plan_seal(frozen: &FrozenReviewFleetPlan) -> String {
         "lane": frozen.lane,
         "assurance": frozen.assurance,
         "plan": frozen.plan,
+        "mode": frozen.mode.as_str(),
+        "plannerPlan": frozen.planner_plan,
         "policyRevision": frozen.policy_revision,
     });
     sha256_hex(crate::agent_handoff::canonical_json(&value).as_bytes())
@@ -546,6 +627,7 @@ impl ReviewAuthors {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewFleetMember {
     pub reviewer_role: ReviewerRole,
+    pub specializations: Vec<ReviewerRole>,
     pub execution_role: String,
     pub identity_id: String,
     pub principal_id: String,
@@ -561,6 +643,7 @@ pub struct ReviewFleet {
     pub lane: PlanningLane,
     pub assurance: crate::agentic::Assurance,
     pub plan: ReviewerPlan,
+    pub mode: ReviewMode,
     pub required_floor: ReviewerPlan,
     pub policy_revision: u32,
     pub members: Vec<ReviewFleetMember>,
@@ -610,50 +693,42 @@ impl ReviewFleet {
                 )));
             }
         }
-        if self.members.len() != self.plan.required_count() {
-            return Err(ReviewFleetError::IndependenceRequired(format!(
-                "the fleet needs exactly {} independent reviewer roles",
-                self.plan.required_count()
-            )));
-        }
         let required = self.plan.required.iter().copied().collect::<BTreeSet<_>>();
-        let mut roles = BTreeSet::new();
-        let mut identities = BTreeSet::new();
-        let mut principals = BTreeSet::new();
-        let mut sessions = BTreeSet::new();
-        for member in &self.members {
-            if !required.contains(&member.reviewer_role) {
-                return Err(ReviewFleetError::IndependenceRequired(format!(
-                    "reviewer role {:?} is not required by the frozen plan",
-                    member.reviewer_role
-                )));
-            }
-            if member.execution_role != reviewer_role_slug(member.reviewer_role) {
-                return Err(ReviewFleetError::IndependenceRequired(format!(
-                    "reviewer role {:?} was remapped to execution role {}",
-                    member.reviewer_role, member.execution_role
-                )));
-            }
-            if !roles.insert(member.reviewer_role)
-                || !identities.insert(member.identity_id.as_str())
-                || !principals.insert(member.principal_id.as_str())
-                || !sessions.insert(member.session_id.as_str())
-            {
+        if self.mode == ReviewMode::Combined {
+            if self.members.len() != 1 {
                 return Err(ReviewFleetError::IndependenceRequired(
-                    "reviewer identity, principal and session must be distinct per role".into(),
+                    "COMBINED review requires exactly one session, principal and receipt".into(),
                 ));
             }
-            if member.route.role != member.execution_role
-                || member.route.definition.role != member.execution_role
+            let member = &self.members[0];
+            let covered = member
+                .specializations
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>();
+            if member.specializations.len() != covered.len()
+                || covered != required
+                || member.specializations.len() != self.plan.required_count()
+            {
+                return Err(ReviewFleetError::ReceiptRejected {
+                    code: "REVIEW_PLAN_INCOMPLETE",
+                    detail:
+                        "the combined reviewer member does not cover every required specialization"
+                            .into(),
+                });
+            }
+            if member.execution_role != "reviewer"
+                || member.route.role != "reviewer"
+                || member.route.definition.role != "reviewer"
                 || !member.route.definition.is_reviewer
                 || !member.route.definition.read_only
                 || member.route.definition.writes_artifacts
                 || member.route.route.tool_pack != ToolPack::Review
             {
-                return Err(ReviewFleetError::IndependenceRequired(format!(
-                    "reviewer role {:?} is not a read-only review route",
-                    member.reviewer_role
-                )));
+                return Err(ReviewFleetError::IndependenceRequired(
+                    "combined review is not assigned to a read-only canonical reviewer route"
+                        .into(),
+                ));
             }
             for author in self.authors.all() {
                 if member.session_id == author.session_id
@@ -662,19 +737,78 @@ impl ReviewFleet {
                 {
                     return Err(ReviewFleetError::ReceiptRejected {
                         code: "REVIEW_SELF_REVIEW_FORBIDDEN",
-                        detail: format!(
-                            "reviewer role {:?} shares identity with the {} author",
-                            member.reviewer_role, author.role
-                        ),
+                        detail: "the combined reviewer shares identity with an author".into(),
                     });
                 }
             }
-        }
-        for role in &self.plan.required {
-            if !roles.contains(role) {
+        } else {
+            if self.members.len() != self.plan.required_count() {
                 return Err(ReviewFleetError::IndependenceRequired(format!(
-                    "required reviewer role {role:?} has no independent session"
+                    "the fleet needs exactly {} independent reviewer roles",
+                    self.plan.required_count()
                 )));
+            }
+            let mut roles = BTreeSet::new();
+            let mut identities = BTreeSet::new();
+            let mut principals = BTreeSet::new();
+            let mut sessions = BTreeSet::new();
+            for member in &self.members {
+                if !required.contains(&member.reviewer_role)
+                    || member.specializations != vec![member.reviewer_role]
+                {
+                    return Err(ReviewFleetError::IndependenceRequired(format!(
+                        "reviewer role {:?} is not required by the frozen plan",
+                        member.reviewer_role
+                    )));
+                }
+                if member.execution_role != "reviewer" {
+                    return Err(ReviewFleetError::IndependenceRequired(format!(
+                        "reviewer role {:?} was remapped to execution role {}",
+                        member.reviewer_role, member.execution_role
+                    )));
+                }
+                if !roles.insert(member.reviewer_role)
+                    || !identities.insert(member.identity_id.as_str())
+                    || !principals.insert(member.principal_id.as_str())
+                    || !sessions.insert(member.session_id.as_str())
+                {
+                    return Err(ReviewFleetError::IndependenceRequired(
+                        "reviewer identity, principal and session must be distinct per role".into(),
+                    ));
+                }
+                if member.route.role != member.execution_role
+                    || member.route.definition.role != member.execution_role
+                    || !member.route.definition.is_reviewer
+                    || !member.route.definition.read_only
+                    || member.route.definition.writes_artifacts
+                    || member.route.route.tool_pack != ToolPack::Review
+                {
+                    return Err(ReviewFleetError::IndependenceRequired(format!(
+                        "reviewer role {:?} is not a read-only review route",
+                        member.reviewer_role
+                    )));
+                }
+                for author in self.authors.all() {
+                    if member.session_id == author.session_id
+                        || member.identity_id == author.identity_id
+                        || member.principal_id == author.principal_id
+                    {
+                        return Err(ReviewFleetError::ReceiptRejected {
+                            code: "REVIEW_SELF_REVIEW_FORBIDDEN",
+                            detail: format!(
+                                "reviewer role {:?} shares identity with the {} author",
+                                member.reviewer_role, author.role
+                            ),
+                        });
+                    }
+                }
+            }
+            for role in &self.plan.required {
+                if !roles.contains(role) {
+                    return Err(ReviewFleetError::IndependenceRequired(format!(
+                        "required reviewer role {role:?} has no independent session"
+                    )));
+                }
             }
         }
         if self.compile_seal.is_empty() || self.compile_seal != review_fleet_seal(self) {
@@ -693,6 +827,7 @@ fn review_fleet_seal(fleet: &ReviewFleet) -> String {
         .map(|member| {
             serde_json::json!({
                 "reviewerRole": member.reviewer_role,
+                "specializations": member.specializations,
                 "executionRole": member.execution_role,
                 "identityId": member.identity_id,
                 "principalId": member.principal_id,
@@ -721,6 +856,7 @@ fn review_fleet_seal(fleet: &ReviewFleet) -> String {
         "lane": fleet.lane,
         "assurance": fleet.assurance,
         "plan": fleet.plan,
+        "mode": fleet.mode.as_str(),
         "requiredFloor": fleet.required_floor,
         "policyRevision": fleet.policy_revision,
         "members": members,
@@ -742,6 +878,12 @@ fn author_seal(author: &ReviewAuthor) -> Value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewerRun {
     pub receipt: ReviewReceipt,
+    pub route: RouteEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CombinedReviewerRun {
+    pub receipt: CombinedReviewReceipt,
     pub route: RouteEvidence,
 }
 
@@ -771,17 +913,17 @@ pub struct ReviewFleetAggregate {
 }
 
 pub fn review_receipt_schema() -> Value {
-    serde_json::to_value(schema_for!(ReviewReceipt))
-        .expect("generated review receipt schema is serializable")
+    output_contracts::contract("reviewer", "review")
+        .expect("reviewer/review output contract is registered")
+        .schema
+        .clone()
 }
 
 pub fn review_receipt_schema_sha256() -> String {
-    let bytes = serde_json::to_vec(&review_receipt_schema())
-        .expect("generated review receipt schema is serializable");
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    output_contracts::contract("reviewer", "review")
+        .expect("reviewer/review output contract is registered")
+        .schema_sha256
+        .clone()
 }
 
 pub fn decode_review_receipt(raw: &[u8]) -> Result<ReviewReceipt, ReviewFleetError> {
@@ -991,6 +1133,12 @@ pub async fn validate_receipt_for_handoff(
     output_json: &str,
 ) -> Result<ReviewReceipt, ReviewFleetError> {
     let receipt = validate_receipt_shape(output_json)?;
+    if receipt.reviewer_mode != ReviewMode::Independent {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_MODE_MISMATCH",
+            detail: "a review_receipt.v1 must declare reviewerMode INDEPENDENT".into(),
+        });
+    }
     let envelope = &handoff.envelope;
     if envelope.task != HandoffTask::Review || envelope.expected_schema != REVIEW_RECEIPT_SCHEMA {
         return Err(ReviewFleetError::ReceiptRejected {
@@ -998,20 +1146,19 @@ pub async fn validate_receipt_for_handoff(
             detail: "the handoff is not a review receipt assignment".into(),
         });
     }
-    let Some(execution_role) = reviewer_role_from_slug(&session.role) else {
-        return Err(ReviewFleetError::ReceiptRejected {
-            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
-            detail: format!("session role {} is not a per-role reviewer", session.role),
-        });
-    };
-    let expected_role = reviewer_role_slug(execution_role);
-    if envelope.to_role != expected_role {
+    if session.role != "reviewer" {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
             detail: format!(
-                "reviewer role {execution_role:?} cannot review a {} handoff",
-                envelope.to_role
+                "session role {} is not the canonical reviewer",
+                session.role
             ),
+        });
+    }
+    if envelope.to_role != "reviewer" {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
+            detail: format!("reviewer cannot review a {} handoff", envelope.to_role),
         });
     }
     let handoff_role = envelope
@@ -1023,16 +1170,7 @@ pub async fn validate_receipt_for_handoff(
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
             detail: "the handoff has no exact reviewer role".into(),
         })?;
-    if handoff_role != execution_role {
-        return Err(ReviewFleetError::ReceiptRejected {
-            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
-            detail: format!(
-                "the handoff role {:?} does not match session role {}",
-                handoff_role, session.role
-            ),
-        });
-    }
-    if receipt.reviewer_role != execution_role {
+    if receipt.reviewer_role != handoff_role {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
             detail: format!(
@@ -1099,7 +1237,20 @@ pub async fn validate_receipt_for_handoff(
             detail: "the reviewer session does not use the verified effective route".into(),
         });
     }
-    validate_review_handoff_scope(handoff, &session.role, &session.session_id, &route, &target)?;
+    validate_review_handoff_scope(
+        handoff,
+        &session.role,
+        &session.session_id,
+        &route,
+        &target,
+        REVIEW_RECEIPT_SCHEMA,
+    )?;
+    if receipt.route != review_route_evidence(&route) {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROUTE_MISMATCH",
+            detail: "the receipt route does not match the verified reviewer route".into(),
+        });
+    }
     if let Some(detail) = database
         .agent_review_author_conflict(
             &envelope.campaign_id,
@@ -1145,10 +1296,15 @@ impl AgentRuntime {
     ) -> Result<ReviewFleet, ReviewFleetError> {
         frozen.validate()?;
         target.validate()?;
-        if staffing.reviewers.len() != frozen.plan.required_count() {
+        let expected_staff = if frozen.mode == ReviewMode::Combined {
+            1
+        } else {
+            frozen.plan.required_count()
+        };
+        if staffing.reviewers.len() != expected_staff {
             return Err(ReviewFleetError::IndependenceRequired(format!(
-                "expected exactly {} reviewer sessions, received {}",
-                frozen.plan.required_count(),
+                "expected exactly {expected_staff} reviewer session(s) for {} mode, received {}",
+                frozen.mode.as_str(),
                 staffing.reviewers.len()
             )));
         }
@@ -1186,13 +1342,39 @@ impl AgentRuntime {
                 .await?,
         };
         let mut members = Vec::new();
-        for role in &frozen.plan.required {
-            let session_id = staffing.reviewers.get(role).ok_or_else(|| {
-                ReviewFleetError::IndependenceRequired(format!(
-                    "required reviewer role {role:?} has no session"
-                ))
-            })?;
-            let execution_role = reviewer_role_slug(*role);
+        let member_specs: Vec<(ReviewerRole, Vec<ReviewerRole>, &String)> =
+            if frozen.mode == ReviewMode::Combined {
+                let (key, session_id) = staffing.reviewers.iter().next().ok_or_else(|| {
+                    ReviewFleetError::IndependenceRequired(
+                        "COMBINED review requires one reviewer session".into(),
+                    )
+                })?;
+                let _ = key;
+                vec![(
+                    frozen.plan.required[0],
+                    frozen.plan.required.clone(),
+                    session_id,
+                )]
+            } else {
+                frozen
+                    .plan
+                    .required
+                    .iter()
+                    .map(|role| {
+                        staffing
+                            .reviewers
+                            .get(role)
+                            .map(|session_id| (*role, vec![*role], session_id))
+                            .ok_or_else(|| {
+                                ReviewFleetError::IndependenceRequired(format!(
+                                    "required reviewer role {role:?} has no session"
+                                ))
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+        for (role, specializations, session_id) in member_specs {
+            let execution_role = "reviewer";
             let session = self.database.agent_session(session_id).await.map_err(|_| {
                 ReviewFleetError::IndependenceRequired(format!(
                     "required reviewer role {role:?} has no durable session"
@@ -1231,6 +1413,9 @@ impl AgentRuntime {
                     )),
                     other => ReviewFleetError::Database(other),
                 })?;
+            let view =
+                apply_reviewer_specialization_override(&self.database, &view, role, frozen.mode)
+                    .await?;
             let route = executable_reviewer_route(&view, execution_role)?;
             if !session_route_matches(&session, &view, &route) {
                 return Err(ReviewFleetError::IndependenceRequired(format!(
@@ -1238,7 +1423,8 @@ impl AgentRuntime {
                 )));
             }
             members.push(ReviewFleetMember {
-                reviewer_role: *role,
+                reviewer_role: role,
+                specializations,
                 execution_role: execution_role.into(),
                 identity_id: session.identity_id,
                 principal_id: session.principal_id,
@@ -1253,6 +1439,7 @@ impl AgentRuntime {
             lane: frozen.lane,
             assurance: frozen.assurance,
             plan: frozen.plan.clone(),
+            mode: frozen.mode,
             required_floor: frozen.required_floor(),
             policy_revision: frozen.policy_revision,
             members,
@@ -1311,12 +1498,20 @@ impl AgentRuntime {
 
     async fn validate_review_member_route(
         &self,
+        fleet: &ReviewFleet,
         member: &ReviewFleetMember,
     ) -> Result<(), ReviewFleetError> {
         let view = self
             .database
             .agent_role_view(&member.execution_role)
             .await?;
+        let view = apply_reviewer_specialization_override(
+            &self.database,
+            &view,
+            member.reviewer_role,
+            fleet.mode,
+        )
+        .await?;
         let route = ExecutableAgentRoute::from_view(&view, &member.execution_role)?;
         if route != member.route {
             return Err(ReviewFleetError::ReceiptRejected {
@@ -1346,13 +1541,21 @@ impl AgentRuntime {
         bundle_source: &S,
     ) -> Result<ReviewerRun, ReviewFleetError> {
         fleet.validate()?;
+        if fleet.mode != ReviewMode::Independent {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_MODE_MISMATCH",
+                detail:
+                    "run_reviewer executes INDEPENDENT mode; use run_combined_reviewer for COMBINED"
+                        .into(),
+            });
+        }
         if fleet.member(member.reviewer_role) != Some(member) {
             return Err(ReviewFleetError::IndependenceRequired(
                 "the reviewer member is not the compiled fleet member".into(),
             ));
         }
         ensure_reviewer_independence(&self.database, fleet, member).await?;
-        self.validate_review_member_route(member).await?;
+        self.validate_review_member_route(fleet, member).await?;
         let handoff_id =
             context
                 .handoff_id
@@ -1374,20 +1577,60 @@ impl AgentRuntime {
             .load_review_bundle(&fleet.target, &handoff.envelope)
             .await?;
         validate_bundle_against_handoff(&bundle, &handoff.envelope)?;
-        let schema = review_receipt_schema();
-        let prompt = review_prompt(member, fleet, &handoff, &bundle, &schema);
+        let specialization = ReviewerSpecialization::from(member.reviewer_role);
+        let contract = output_contracts::contract("reviewer", "review").ok_or_else(|| {
+            ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: "the reviewer/review output contract is not registered".into(),
+            }
+        })?;
+        let context_json = serde_json::json!({
+            "reviewTarget": fleet.target,
+            "reviewMode": fleet.mode.as_str(),
+            "specializations": member.specializations,
+            "reviewerRole": member.reviewer_role.as_str(),
+            "reviewerSessionId": member.session_id,
+            "reviewerPrincipalId": member.principal_id,
+            "route": review_route_evidence(&member.route),
+            "schemaId": contract.schema_id,
+            "schemaSha256": contract.schema_sha256,
+            "bundleSha256": bundle.sha256(),
+            "handoffInputs": handoff.envelope.inputs,
+            "constraints": handoff.envelope.constraints,
+            "reviewBundle": bundle,
+            "reviewPlan": fleet.plan,
+        })
+        .to_string();
+        let (prompt_bundle, metadata) = self
+            .prepare_bundle(
+                &member.route,
+                context,
+                "review",
+                BundleOptions {
+                    reviewer_specialization: Some(specialization.as_str().to_owned()),
+                    context_json,
+                    ..BundleOptions::default()
+                },
+                Some(fleet.mode),
+                Some(specialization),
+            )
+            .await?;
         let max_output_tokens = review_max_output_tokens(member, &handoff)?;
         let response = self
             .call_provider(
                 &member.route,
                 context,
                 provider,
-                &prompt,
-                REVIEW_RECEIPT_SCHEMA,
+                &prompt_bundle,
+                &metadata,
                 max_output_tokens,
             )
             .await?;
-        let receipt = match decode_review_receipt(response.content.as_bytes()) {
+        let receipt: ReviewReceipt = match output_contracts::decode_typed::<ReviewReceipt>(
+            "reviewer",
+            "review",
+            response.content.as_bytes(),
+        ) {
             Ok(receipt) => receipt,
             Err(error) => {
                 self.record_usage(
@@ -1396,9 +1639,15 @@ impl AgentRuntime {
                     "review",
                     "OUTPUT_INVALID",
                     &response,
+                    &metadata,
                 )
                 .await?;
-                return Err(error);
+                return Err(ReviewFleetError::Runtime(
+                    AgentRuntimeError::OutputInvalid {
+                        schema: REVIEW_RECEIPT_SCHEMA.into(),
+                        detail: error.to_string(),
+                    },
+                ));
             }
         };
         if let Err(error) = validate_receipt_against_fleet(&receipt, fleet, member, &handoff) {
@@ -1408,13 +1657,168 @@ impl AgentRuntime {
                 "review",
                 "OUTPUT_REJECTED",
                 &response,
+                &metadata,
             )
             .await?;
             return Err(error);
         }
-        self.record_usage(&member.route, context, "review", "COMPLETED", &response)
-            .await?;
+        self.record_usage(
+            &member.route,
+            context,
+            "review",
+            "COMPLETED",
+            &response,
+            &metadata,
+        )
+        .await?;
         Ok(ReviewerRun {
+            receipt,
+            route: member.route.evidence(),
+        })
+    }
+
+    pub async fn run_combined_reviewer<
+        P: crate::agent_runtime::provider::AgentProvider,
+        S: ReviewBundleSource,
+    >(
+        &self,
+        fleet: &ReviewFleet,
+        context: &AgentCallContext,
+        provider: &P,
+        bundle_source: &S,
+    ) -> Result<CombinedReviewerRun, ReviewFleetError> {
+        fleet.validate()?;
+        if fleet.mode != ReviewMode::Combined {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_MODE_MISMATCH",
+                detail: "run_combined_reviewer requires COMBINED mode".into(),
+            });
+        }
+        let member = fleet
+            .members
+            .first()
+            .ok_or_else(|| ReviewFleetError::FleetInvalid("combined fleet has no member".into()))?;
+        ensure_reviewer_independence(&self.database, fleet, member).await?;
+        self.validate_review_member_route(fleet, member).await?;
+        let handoff_id =
+            context
+                .handoff_id
+                .as_deref()
+                .ok_or_else(|| ReviewFleetError::ReceiptRejected {
+                    code: "REVIEW_RECEIPT_NOT_ASSIGNED",
+                    detail: "reviewer execution requires the admitted handoff".into(),
+                })?;
+        let handoff = self.database.agent_handoff(handoff_id).await?;
+        validate_handoff_for_fleet(&handoff, fleet, member)?;
+        self.validate_context(&member.route, context, None).await?;
+        self.require_assigned_handoff(&handoff, context, "reviewer", HandoffTask::Review)?;
+        let bundle = bundle_source
+            .load_review_bundle(&fleet.target, &handoff.envelope)
+            .await?;
+        validate_bundle_against_handoff(&bundle, &handoff.envelope)?;
+        let specialization_list = member
+            .specializations
+            .iter()
+            .map(|role| ReviewerSpecialization::from(*role).as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let contract =
+            output_contracts::contract("reviewer", "combined-review").ok_or_else(|| {
+                ReviewFleetError::ReceiptRejected {
+                    code: "REVIEW_RECEIPT_INVALID",
+                    detail: "the reviewer/combined-review output contract is not registered".into(),
+                }
+            })?;
+        let context_json = serde_json::json!({
+            "reviewTarget": fleet.target,
+            "reviewMode": fleet.mode.as_str(),
+            "specializations": member.specializations,
+            "reviewerSessionId": member.session_id,
+            "reviewerPrincipalId": member.principal_id,
+            "route": review_route_evidence(&member.route),
+            "schemaId": contract.schema_id,
+            "schemaSha256": contract.schema_sha256,
+            "bundleSha256": bundle.sha256(),
+            "handoffInputs": handoff.envelope.inputs,
+            "constraints": handoff.envelope.constraints,
+            "reviewBundle": bundle,
+            "reviewPlan": fleet.plan,
+        })
+        .to_string();
+        let (prompt_bundle, metadata) = self
+            .prepare_bundle(
+                &member.route,
+                context,
+                "combined-review",
+                BundleOptions {
+                    reviewer_specialization: Some(specialization_list),
+                    context_json,
+                    ..BundleOptions::default()
+                },
+                Some(fleet.mode),
+                None,
+            )
+            .await?;
+        let max_output_tokens = review_max_output_tokens(member, &handoff)?;
+        let response = self
+            .call_provider(
+                &member.route,
+                context,
+                provider,
+                &prompt_bundle,
+                &metadata,
+                max_output_tokens,
+            )
+            .await?;
+        let receipt: CombinedReviewReceipt =
+            match output_contracts::decode_typed::<CombinedReviewReceipt>(
+                "reviewer",
+                "combined-review",
+                response.content.as_bytes(),
+            ) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    self.record_usage(
+                        &member.route,
+                        context,
+                        "combined-review",
+                        "OUTPUT_INVALID",
+                        &response,
+                        &metadata,
+                    )
+                    .await?;
+                    return Err(ReviewFleetError::Runtime(
+                        AgentRuntimeError::OutputInvalid {
+                            schema: REVIEW_COMBINED_RECEIPT_SCHEMA.into(),
+                            detail: error.to_string(),
+                        },
+                    ));
+                }
+            };
+        if let Err(error) =
+            validate_combined_receipt_against_fleet(&receipt, fleet, member, &handoff)
+        {
+            self.record_usage(
+                &member.route,
+                context,
+                "combined-review",
+                "OUTPUT_REJECTED",
+                &response,
+                &metadata,
+            )
+            .await?;
+            return Err(error);
+        }
+        self.record_usage(
+            &member.route,
+            context,
+            "combined-review",
+            "COMPLETED",
+            &response,
+            &metadata,
+        )
+        .await?;
+        Ok(CombinedReviewerRun {
             receipt,
             route: member.route.evidence(),
         })
@@ -1428,6 +1832,12 @@ impl AgentRuntime {
         receipt: &ReviewReceipt,
     ) -> Result<RoleVerdict, ReviewFleetError> {
         fleet.validate()?;
+        if fleet.mode != ReviewMode::Independent {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_MODE_MISMATCH",
+                detail: "record_review_receipt requires INDEPENDENT mode".into(),
+            });
+        }
         if fleet.member(member.reviewer_role) != Some(member) {
             return Err(ReviewFleetError::IndependenceRequired(
                 "the reviewer member is not the compiled fleet member".into(),
@@ -1448,6 +1858,45 @@ impl AgentRuntime {
                 &member.execution_role,
                 &member.session_id,
                 REVIEW_RECEIPT_SCHEMA,
+                &output_json,
+                "VALID",
+                "",
+            )
+            .await?)
+    }
+
+    pub async fn record_combined_review_receipt(
+        &self,
+        fleet: &ReviewFleet,
+        handoff_id: &str,
+        receipt: &CombinedReviewReceipt,
+    ) -> Result<RoleVerdict, ReviewFleetError> {
+        fleet.validate()?;
+        if fleet.mode != ReviewMode::Combined {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_MODE_MISMATCH",
+                detail: "record_combined_review_receipt requires COMBINED mode".into(),
+            });
+        }
+        let member = fleet
+            .members
+            .first()
+            .ok_or_else(|| ReviewFleetError::FleetInvalid("combined fleet has no member".into()))?;
+        let handoff = self.database.agent_handoff(handoff_id).await?;
+        validate_handoff_for_fleet(&handoff, fleet, member)?;
+        validate_combined_receipt_against_fleet(receipt, fleet, member, &handoff)?;
+        let output_json =
+            serde_json::to_string(receipt).map_err(|error| ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: error.to_string(),
+            })?;
+        Ok(self
+            .database
+            .record_role_verdict(
+                handoff_id,
+                "reviewer",
+                &member.session_id,
+                REVIEW_COMBINED_RECEIPT_SCHEMA,
                 &output_json,
                 "VALID",
                 "",
@@ -1492,6 +1941,35 @@ async fn ensure_reviewer_independence(
     Ok(())
 }
 
+/// Apply an optional per-specialization provider/model override to the single
+/// reviewer route. COMBINED mode always uses the base reviewer route and one
+/// model. INDEPENDENT mode applies the override for that member's
+/// specialization while inheriting limits, thinking, fallback and tool pack.
+async fn apply_reviewer_specialization_override(
+    database: &Database,
+    base_view: &AgentRoleConfigView,
+    reviewer_role: ReviewerRole,
+    mode: ReviewMode,
+) -> Result<AgentRoleConfigView, ReviewFleetError> {
+    if mode != ReviewMode::Independent {
+        return Ok(base_view.clone());
+    }
+    let specialization = ReviewerSpecialization::from(reviewer_role);
+    let overrides = database.agent_reviewer_route_overrides().await?;
+    let Some(override_route) = overrides.get(&specialization) else {
+        return Ok(base_view.clone());
+    };
+    let mut view = base_view.clone();
+    view.effective_route =
+        resolve_reviewer_specialization_route(&base_view.effective_route, Some(override_route));
+    let capabilities = database.agent_model_capabilities().await?;
+    view.capabilities = capabilities.into_iter().find(|capability| {
+        capability.provider == view.effective_route.provider
+            && capability.model == view.effective_route.model
+    });
+    Ok(view)
+}
+
 fn executable_reviewer_route(
     view: &AgentRoleConfigView,
     execution_role: &str,
@@ -1520,13 +1998,47 @@ fn validate_handoff_for_fleet(
     fleet: &ReviewFleet,
     member: &ReviewFleetMember,
 ) -> Result<(), ReviewFleetError> {
+    let expected_schema = if fleet.mode == ReviewMode::Combined {
+        REVIEW_COMBINED_RECEIPT_SCHEMA
+    } else {
+        REVIEW_RECEIPT_SCHEMA
+    };
     validate_review_handoff_scope(
         handoff,
         &member.execution_role,
         &member.session_id,
         &member.route,
         &fleet.target,
-    )
+        expected_schema,
+    )?;
+    if fleet.mode == ReviewMode::Combined {
+        let declared = handoff
+            .envelope
+            .inputs
+            .get("reviewSpecializations")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(ReviewerRole::parse)
+                    .collect::<BTreeSet<_>>()
+            })
+            .unwrap_or_default();
+        let expected = member
+            .specializations
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        if declared != expected || member.specializations.len() != fleet.plan.required_count() {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_PLAN_INCOMPLETE",
+                detail: "the combined handoff does not declare every required specialization"
+                    .into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_review_handoff_scope(
@@ -1535,12 +2047,13 @@ fn validate_review_handoff_scope(
     session_id: &str,
     route: &ExecutableAgentRoute,
     target: &ReviewTarget,
+    expected_schema: &str,
 ) -> Result<(), ReviewFleetError> {
     let envelope = &handoff.envelope;
     if envelope.task != HandoffTask::Review
         || envelope.to_role != execution_role
         || envelope.to_session_id.as_deref() != Some(session_id)
-        || envelope.expected_schema != REVIEW_RECEIPT_SCHEMA
+        || envelope.expected_schema != expected_schema
         || !matches!(
             handoff.state,
             HandoffState::Dispatched | HandoffState::Running
@@ -1551,12 +2064,21 @@ fn validate_review_handoff_scope(
             detail: "the handoff is not assigned to this reviewer session".into(),
         });
     }
-    let Some(reviewer_role) = reviewer_role_from_slug(execution_role) else {
+    if execution_role != "reviewer" {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
-            detail: "the handoff target is not a per-role reviewer".into(),
+            detail: "the handoff target is not the canonical reviewer".into(),
         });
-    };
+    }
+    let reviewer_role = envelope
+        .constraints
+        .reviewer_role
+        .as_deref()
+        .and_then(ReviewerRole::parse)
+        .ok_or_else(|| ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
+            detail: "the handoff has no exact reviewer specialization".into(),
+        })?;
     if envelope.constraints.reviewer_role.as_deref() != Some(reviewer_role.as_str()) {
         return Err(ReviewFleetError::ReceiptRejected {
             code: "REVIEW_RECEIPT_ROLE_MISMATCH",
@@ -1614,6 +2136,125 @@ fn review_max_output_tokens(
     Ok(tokens)
 }
 
+fn validate_combined_receipt_against_fleet(
+    receipt: &CombinedReviewReceipt,
+    fleet: &ReviewFleet,
+    member: &ReviewFleetMember,
+    handoff: &AgentHandoffRecord,
+) -> Result<(), ReviewFleetError> {
+    if fleet.mode != ReviewMode::Combined
+        || receipt.reviewer_mode != output_contracts::ReviewMode::Combined
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEWER_INDEPENDENCE_REQUIRED",
+            detail: "a combined receipt cannot satisfy a fleet that requires independent review"
+                .into(),
+        });
+    }
+    if receipt.campaign_id != fleet.campaign_id || receipt.operation_id != fleet.operation_id {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_NOT_ASSIGNED",
+            detail: "the combined receipt belongs to another campaign or operation".into(),
+        });
+    }
+    if receipt.reviewer_session_id != member.session_id
+        || receipt.reviewer_principal_id != member.principal_id
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_SESSION_MISMATCH",
+            detail: "the combined receipt identity does not match the frozen reviewer session"
+                .into(),
+        });
+    }
+    if receipt.candidate_sha != fleet.target.candidate_sha
+        || receipt.spec_revision != fleet.target.spec_revision
+        || receipt.work_graph_revision != fleet.target.work_graph_revision
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_CANDIDATE_MISMATCH",
+            detail: "the combined receipt target does not match the frozen target".into(),
+        });
+    }
+    if receipt.route != review_route_evidence(&member.route) {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROUTE_MISMATCH",
+            detail: "the combined receipt route does not match the frozen reviewer route".into(),
+        });
+    }
+    let expected_specializations = fleet.plan.required.iter().copied().collect::<BTreeSet<_>>();
+    let actual = receipt
+        .specializations
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    if receipt.specializations.len() != actual.len()
+        || actual != expected_specializations
+        || receipt.specializations.len() != fleet.plan.required_count()
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_PLAN_INCOMPLETE",
+            detail: "the combined receipt omits or duplicates a required specialization".into(),
+        });
+    }
+    let (bundle_sha256, executed_refs) = review_bundle_binding(&handoff.envelope)?;
+    if receipt.bundle_sha256 != bundle_sha256 {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_BUNDLE_MISMATCH",
+            detail: "the combined receipt bundle digest does not match the frozen handoff".into(),
+        });
+    }
+    let handoff_evidence = handoff
+        .envelope
+        .evidence_refs
+        .iter()
+        .map(|reference| (reference.r#ref.as_str(), reference.sha256.as_str()))
+        .collect::<BTreeSet<_>>();
+    for reference in &receipt.evidence_refs {
+        if !handoff_evidence.contains(&(reference.reference.as_str(), reference.sha256.as_str())) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_EVIDENCE_MISMATCH",
+                detail: "combined receipt evidence is not in the frozen handoff".into(),
+            });
+        }
+    }
+    for finding in &receipt.findings {
+        for reference in &finding.evidence_refs {
+            if !handoff_evidence
+                .contains(&(reference.reference.as_str(), reference.sha256.as_str()))
+            {
+                return Err(ReviewFleetError::ReceiptRejected {
+                    code: "REVIEW_RECEIPT_EVIDENCE_MISMATCH",
+                    detail: "combined finding evidence is not in the frozen handoff".into(),
+                });
+            }
+        }
+    }
+    if receipt.result == ReviewResult::Pass
+        && !receipt.evidence_refs.iter().any(|reference| {
+            executed_refs.contains(&(reference.reference.clone(), reference.sha256.clone()))
+        })
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_EVIDENCE_MISMATCH",
+            detail: "a PASS combined receipt requires an executed evidence reference".into(),
+        });
+    }
+    for author in fleet.authors.all() {
+        if receipt.reviewer_session_id == author.session_id
+            || receipt.reviewer_principal_id == author.principal_id
+        {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_SELF_REVIEW_FORBIDDEN",
+                detail: format!(
+                    "the combined reviewer shares identity with the {} author",
+                    author.role
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn validate_receipt_against_fleet(
     receipt: &ReviewReceipt,
     fleet: &ReviewFleet,
@@ -1621,6 +2262,17 @@ fn validate_receipt_against_fleet(
     handoff: &AgentHandoffRecord,
 ) -> Result<(), ReviewFleetError> {
     receipt.validate()?;
+    if receipt.reviewer_mode != ReviewMode::Independent {
+        return Err(ReviewFleetError::IndependenceRequired(
+            "an independent review requires reviewerMode INDEPENDENT".into(),
+        ));
+    }
+    if receipt.route != review_route_evidence(&member.route) {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROUTE_MISMATCH",
+            detail: "the receipt route does not match the frozen fleet member route".into(),
+        });
+    }
     validate_receipt_evidence(receipt, &handoff.envelope)?;
     if receipt.campaign_id != fleet.campaign_id || receipt.operation_id != fleet.operation_id {
         return Err(ReviewFleetError::ReceiptRejected {
@@ -1733,6 +2385,12 @@ pub fn review_handoff(
             });
         }
     }
+    let combined = member.specializations.len() > 1;
+    let expected_schema = if combined {
+        REVIEW_COMBINED_RECEIPT_SCHEMA
+    } else {
+        REVIEW_RECEIPT_SCHEMA
+    };
     let executed_evidence_refs = bundle.executed_evidence_refs();
     let evidence_refs = bundle
         .evidence
@@ -1759,9 +2417,10 @@ pub fn review_handoff(
         to_role: member.execution_role.clone(),
         to_session_id: Some(member.session_id.clone()),
         task: HandoffTask::Review,
-        expected_schema: REVIEW_RECEIPT_SCHEMA.into(),
+        expected_schema: expected_schema.into(),
         inputs: serde_json::json!({
             "reviewerRole": member.reviewer_role.as_str(),
+            "reviewSpecializations": member.specializations.iter().map(|role| role.as_str()).collect::<Vec<_>>(),
             "candidateSha": target.candidate_sha.clone(),
             "specRevision": target.spec_revision,
             "workGraphRevision": target.work_graph_revision,
@@ -1801,6 +2460,166 @@ pub fn review_handoff(
         expires_at: expires_at.to_rfc3339(),
         revision: 1,
     })
+}
+
+/// Gate-side aggregation of independent and combined reviewer receipts.
+///
+/// `COMBINED` records `independent=false` and is rejected whenever Core's
+/// deterministic floor requires `INDEPENDENT`. Independent mode requires one
+/// receipt per required specialization with a distinct session and principal.
+/// The persisted Quality Gate first selects at most one current verdict per
+/// specialization (active session, then newest verdict) before calling this
+/// strict aggregator, so historical duplicate specialization rows cannot mix
+/// into a single Gate decision.
+pub fn validate_review_gate_receipts(
+    floor: &crate::execution_profile::ReviewPolicy,
+    required: &ReviewerPlan,
+    receipts: &[ReviewReceipt],
+    combined: Option<&CombinedReviewReceipt>,
+    implementer_principal: &str,
+) -> Result<(ReviewMode, bool), ReviewFleetError> {
+    required
+        .validate()
+        .map_err(ReviewFleetError::FleetInvalid)?;
+    floor
+        .validate()
+        .map_err(|error| ReviewFleetError::FleetInvalid(error.to_string()))?;
+    let floor_roles = floor
+        .required_specializations
+        .iter()
+        .map(|specialization| ReviewerRole::from(*specialization))
+        .collect::<BTreeSet<_>>();
+    let plan_roles = required.required.iter().copied().collect::<BTreeSet<_>>();
+    let requires_independent = floor.minimum_mode == ReviewMode::Independent;
+    if let Some(combined) = combined {
+        if requires_independent {
+            return Err(ReviewFleetError::IndependenceRequired(
+                "Core's deterministic review floor requires INDEPENDENT receipts; COMBINED is insufficient"
+                    .into(),
+            ));
+        }
+        if !receipts.is_empty() {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: "a review cannot mix one combined receipt with independent receipts".into(),
+            });
+        }
+        // Shape/domain validation stays first: a malformed mode or duplicate
+        // specialization is a REVIEW_RECEIPT_INVALID receipt before Gate policy
+        // compares it with the frozen plan. The policy branches below keep
+        // REVIEW_MODE_INSUFFICIENT / REVIEW_PLAN_INCOMPLETE for well-formed
+        // receipts or plans that omit a mandatory floor specialization.
+        let combined_raw =
+            serde_json::to_vec(combined).map_err(|_| ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: "the combined review receipt is not encodable".into(),
+            })?;
+        output_contracts::decode_output("reviewer", "combined-review", &combined_raw).map_err(
+            |error| ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: error.to_string(),
+            },
+        )?;
+        if !floor_roles.is_subset(&plan_roles) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_PLAN_INCOMPLETE",
+                detail: "the frozen reviewer plan omits a mandatory floor specialization".into(),
+            });
+        }
+        if combined.reviewer_mode != output_contracts::ReviewMode::Combined {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_MODE_INSUFFICIENT",
+                detail: "the combined receipt does not declare COMBINED mode".into(),
+            });
+        }
+        let expected = required.required.iter().copied().collect::<BTreeSet<_>>();
+        let actual = combined
+            .specializations
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        if combined.specializations.len() != actual.len() || actual != expected {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_PLAN_INCOMPLETE",
+                detail: "the combined receipt does not cover the exact required specializations"
+                    .into(),
+            });
+        }
+        if combined.reviewer_principal_id == implementer_principal {
+            return Err(ReviewFleetError::IndependenceRequired(
+                "the implementer cannot be the combined reviewer".into(),
+            ));
+        }
+        return Ok((ReviewMode::Combined, false));
+    }
+    if !floor_roles.is_subset(&plan_roles) {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_PLAN_INCOMPLETE",
+            detail: "the frozen reviewer plan omits a mandatory floor specialization".into(),
+        });
+    }
+    if receipts.is_empty() {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_NOT_PERSISTED",
+            detail: "no reviewer receipt was provided to the Gate".into(),
+        });
+    }
+    let mut roles = BTreeSet::new();
+    let mut sessions = BTreeSet::new();
+    let mut principals = BTreeSet::new();
+    let mut receipt_ids = BTreeSet::new();
+    for receipt in receipts {
+        receipt.validate()?;
+        if receipt.reviewer_mode != ReviewMode::Independent {
+            return Err(ReviewFleetError::IndependenceRequired(
+                "every independent reviewer receipt must declare reviewerMode INDEPENDENT".into(),
+            ));
+        }
+        if !receipt_ids.insert(receipt.receipt_id.as_str()) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: "duplicate review receipt id".into(),
+            });
+        }
+        if !required.required.contains(&receipt.reviewer_role) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: "a receipt specialization is not required by the frozen plan".into(),
+            });
+        }
+        if !roles.insert(receipt.reviewer_role) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: "duplicate reviewer specialization receipts".into(),
+            });
+        }
+        if !sessions.insert(receipt.reviewer_session_id.clone())
+            || !principals.insert(receipt.reviewer_principal_id.clone())
+        {
+            return Err(ReviewFleetError::IndependenceRequired(
+                "independent reviewer receipts must use distinct sessions and principals".into(),
+            ));
+        }
+        if receipt.reviewer_principal_id == implementer_principal {
+            return Err(ReviewFleetError::IndependenceRequired(
+                "the implementer cannot be a reviewer".into(),
+            ));
+        }
+    }
+    let expected = required.required.iter().copied().collect::<BTreeSet<_>>();
+    if roles != expected {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_PLAN_INCOMPLETE",
+            detail: "independent review receipts do not cover every required specialization".into(),
+        });
+    }
+    let independent = receipts.len() >= required.required_count();
+    if requires_independent && !independent {
+        return Err(ReviewFleetError::IndependenceRequired(
+            "Core's deterministic review floor requires independent receipts".into(),
+        ));
+    }
+    Ok((ReviewMode::Independent, independent))
 }
 
 /// Aggregate only durable VALID `role_verdicts` receipts for the exact six
@@ -1866,6 +2685,76 @@ impl AgentRuntime {
         }
         Ok(aggregate_validated_receipts(fleet, &receipts))
     }
+
+    pub async fn aggregate_persisted_combined_receipt(
+        &self,
+        fleet: &ReviewFleet,
+        handoff_id: &str,
+    ) -> Result<ReviewFleetAggregate, ReviewFleetError> {
+        fleet.validate()?;
+        if fleet.mode != ReviewMode::Combined {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_MODE_MISMATCH",
+                detail: "combined aggregation requires a COMBINED fleet".into(),
+            });
+        }
+        let member = fleet
+            .members
+            .first()
+            .ok_or_else(|| ReviewFleetError::FleetInvalid("combined fleet has no member".into()))?;
+        let handoff = self.database.agent_handoff(handoff_id).await?;
+        validate_handoff_for_fleet(&handoff, fleet, member)?;
+        let (verdict, output_json) = self
+            .database
+            .role_verdict_with_output(handoff_id)
+            .await
+            .map_err(|_| ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_NOT_PERSISTED",
+                detail: "combined review receipt was not persisted as a VALID verdict".into(),
+            })?;
+        if verdict.validation != "VALID"
+            || verdict.role != "reviewer"
+            || verdict.session_id != member.session_id
+            || verdict.schema != REVIEW_COMBINED_RECEIPT_SCHEMA
+        {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_NOT_PERSISTED",
+                detail: "combined reviewer verdict is not a matching VALID receipt".into(),
+            });
+        }
+        let receipt: CombinedReviewReceipt =
+            output_contracts::decode_typed("reviewer", "combined-review", output_json.as_bytes())
+                .map_err(|error| ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: error.to_string(),
+            })?;
+        validate_combined_receipt_against_fleet(&receipt, fleet, member, &handoff)?;
+        let required = fleet.plan.required.clone();
+        Ok(ReviewFleetAggregate {
+            required_roles: required.clone(),
+            present_roles: required.clone(),
+            missing_roles: Vec::new(),
+            blocking_roles: if matches!(receipt.result, ReviewResult::ChangesRequested)
+                || receipt
+                    .findings
+                    .iter()
+                    .any(|finding| finding.status == FindingStatus::Open)
+            {
+                required.clone()
+            } else {
+                Vec::new()
+            },
+            not_tested_roles: if matches!(receipt.result, ReviewResult::NotTested)
+                || (matches!(receipt.result, ReviewResult::Pass)
+                    && receipt.evidence != ReviewEvidence::Executed)
+            {
+                required
+            } else {
+                Vec::new()
+            },
+            ready_for_gate: false,
+        })
+    }
 }
 
 fn aggregate_validated_receipts(
@@ -1916,42 +2805,6 @@ fn aggregate_validated_receipts(
     }
 }
 
-fn review_prompt(
-    member: &ReviewFleetMember,
-    fleet: &ReviewFleet,
-    handoff: &AgentHandoffRecord,
-    bundle: &ReviewBundle,
-    schema: &Value,
-) -> String {
-    let focus = crate::review_roles::role_prompt(member.reviewer_role);
-    format!(
-        "{focus}\n\nExact review target: candidateSha={candidate} specRevision={spec} \
-         workGraphRevision={plan} reviewerRole={role:?} reviewerSession={session} \
-         reviewerPrincipal={principal} bundleSha256={bundle_sha}.\n\n\
-         Frozen review bundle (read-only, verify every item):\nCandidate tree: {tree}\nDiff:\n{diff}\n\n\
-         Specification:\n{spec_text}\n\nWorkGraph:\n{work_graph}\n\nEvidence:\n{evidence}\n\n\
-         Handoff inputs: {inputs}. Return only one JSON object for {schema_name}. JSON Schema: \
-         {schema}. Do not include approved, authorized, accepted, merge, deploy, budget, lease or \
-         credential fields; those are forbidden. Your PASS or CHANGES_REQUESTED result is a \
-         proposal. Core owns the Quality Gate, merge and deployment and may reject this receipt.",
-        candidate = fleet.target.candidate_sha,
-        spec = fleet.target.spec_revision,
-        plan = fleet.target.work_graph_revision,
-        role = member.reviewer_role,
-        session = member.session_id,
-        principal = member.principal_id,
-        bundle_sha = bundle.sha256(),
-        tree = bundle.candidate_tree_sha,
-        diff = bundle.diff,
-        spec_text = bundle.spec,
-        work_graph = bundle.work_graph,
-        evidence = serde_json::to_string(&bundle.evidence).unwrap_or_else(|_| "[]".into()),
-        inputs = serde_json::to_string(&handoff.envelope.inputs).unwrap_or_else(|_| "{}".into()),
-        schema_name = REVIEW_RECEIPT_SCHEMA,
-        schema = serde_json::to_string(schema).unwrap_or_else(|_| "{}".into()),
-    )
-}
-
 fn reject_authority_fields(value: &Value, path: &str) -> Result<(), ReviewFleetError> {
     const AUTHORITY_FIELDS: [&str; 18] = [
         "approved",
@@ -1994,6 +2847,33 @@ fn reject_authority_fields(value: &Value, path: &str) -> Result<(), ReviewFleetE
         _ => {}
     }
     Ok(())
+}
+
+fn validate_route_evidence(route: &ReviewRouteEvidence) -> Result<(), ReviewFleetError> {
+    if route.provider.trim().is_empty()
+        || route.provider.len() > 64
+        || route.provider.chars().any(char::is_control)
+    {
+        return Err(receipt_invalid("route.provider is invalid"));
+    }
+    if route.model.trim().is_empty()
+        || route.model.len() > 200
+        || route.model.chars().any(char::is_control)
+    {
+        return Err(receipt_invalid("route.model is invalid"));
+    }
+    if route.route_revision == 0 {
+        return Err(receipt_invalid("route.routeRevision must be positive"));
+    }
+    Ok(())
+}
+
+fn review_route_evidence(route: &ExecutableAgentRoute) -> ReviewRouteEvidence {
+    ReviewRouteEvidence {
+        provider: route.route.provider.clone(),
+        model: route.route.model.clone(),
+        route_revision: route.route_revision,
+    }
 }
 
 fn validate_identifier(field: &str, value: &str) -> Result<(), ReviewFleetError> {
@@ -2095,20 +2975,7 @@ mod tests {
         let path = temp_path(prefix);
         let db = Database::open(&path).await.unwrap();
         db.seed_agent_campaign_fixture().await.unwrap();
-        for role in [
-            "reviewer_functional",
-            "reviewer_architecture",
-            "reviewer_code_quality",
-            "reviewer_security",
-            "reviewer_testing",
-            "reviewer_operability",
-        ] {
-            if role != "reviewer_functional" {
-                db.seed_agent_role_route_fixture(role, "fake-reviewer", "reviewer-model")
-                    .await
-                    .unwrap();
-            }
-        }
+        // The canonical reviewer route is seeded by the campaign fixture.
         (path, db)
     }
 
@@ -2130,6 +2997,47 @@ mod tests {
             tool_pack: view.effective_route.tool_pack.as_str(),
             provider: &view.effective_route.provider,
             model: &view.effective_route.model,
+            state: "ACTIVE",
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn reviewer_session(db: &Database, suffix: &str) -> AgentSession {
+        let view = db.agent_role_view("reviewer").await.unwrap();
+        reviewer_session_with_route(
+            db,
+            suffix,
+            &view.effective_route.provider,
+            &view.effective_route.model,
+        )
+        .await
+    }
+
+    async fn reviewer_session_with_route(
+        db: &Database,
+        suffix: &str,
+        provider: &str,
+        model: &str,
+    ) -> AgentSession {
+        let role = "reviewer";
+        let identity = format!("identity-reviewer-{suffix}");
+        let principal = format!("principal-reviewer-{suffix}");
+        db.provision_agent_principal(role, &identity, &principal, "owner")
+            .await
+            .unwrap();
+        let view = db.agent_role_view(role).await.unwrap();
+        db.open_agent_session(NewAgentSession {
+            campaign_id: "campaign-1",
+            operation_id: "operation-1",
+            role,
+            identity_id: &identity,
+            principal_id: &principal,
+            role_definition_revision: 1,
+            route_revision: view.revision,
+            tool_pack: view.effective_route.tool_pack.as_str(),
+            provider,
+            model,
             state: "ACTIVE",
         })
         .await
@@ -2309,7 +3217,7 @@ mod tests {
     async fn fleet(db: &Database) -> (ReviewFleet, AgentHandoffRecord, ReviewFleetMember) {
         let mut reviewers = BTreeMap::new();
         for role in plan().plan.required {
-            let session = session(db, reviewer_role_slug(role)).await;
+            let session = reviewer_session(db, role.as_str()).await;
             reviewers.insert(role, session.session_id);
         }
         let implementer = session(db, "implementer").await;
@@ -2374,13 +3282,19 @@ mod tests {
             receipt_id: format!("review-{}", member.reviewer_role.as_str()),
             campaign_id: fleet.campaign_id.clone(),
             operation_id: fleet.operation_id.clone(),
+            reviewer_mode: ReviewMode::Independent,
             reviewer_role: member.reviewer_role,
             reviewer_session_id: member.session_id.clone(),
             reviewer_principal_id: member.principal_id.clone(),
             candidate_sha: fleet.target.candidate_sha.clone(),
             spec_revision: fleet.target.spec_revision,
             work_graph_revision: fleet.target.work_graph_revision,
+            route: review_route_evidence(&member.route),
             bundle_sha256: bundle.sha256(),
+            schema_sha256: crate::output_contracts::contract("reviewer", "review")
+                .unwrap()
+                .schema_sha256
+                .clone(),
             result,
             evidence,
             evidence_refs: bundle.evidence_refs(),
@@ -2414,14 +3328,7 @@ mod tests {
                 serde_json::from_str::<ReviewerRole>(&encoded).unwrap(),
                 role
             );
-            assert_eq!(
-                reviewer_execution_role(wire),
-                Some(reviewer_role_slug(role))
-            );
-            assert_eq!(
-                reviewer_role_from_slug(reviewer_role_slug(role)),
-                Some(role)
-            );
+            assert_eq!(reviewer_execution_role(wire), Some("reviewer"));
         }
         assert!(serde_json::from_str::<ReviewerRole>("\"SEMANTIC_REVIEWER\"").is_err());
         assert!(serde_json::from_str::<ReviewerRole>("\"UNKNOWN\"").is_err());
@@ -2464,14 +3371,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn independent_reviewer_specialization_overrides_apply_and_unverified_overrides_fail_closed()
+     {
+        let (path, db) = temp_db("factory-review-fleet-override").await;
+        db.seed_agent_role_route_fixture(
+            "repairer",
+            "fake-security-reviewer",
+            "security-review-model",
+        )
+        .await
+        .unwrap();
+        db.set_agent_reviewer_route_override(
+            ReviewerSpecialization::Security,
+            "fake-security-reviewer",
+            "security-review-model",
+            crate::agent_roles::AgentThinking::High,
+            None,
+            "owner",
+        )
+        .await
+        .unwrap();
+        let mut reviewers = BTreeMap::new();
+        for role in plan().plan.required {
+            let session = if role == ReviewerRole::Security {
+                reviewer_session_with_route(
+                    &db,
+                    role.as_str(),
+                    "fake-security-reviewer",
+                    "security-review-model",
+                )
+                .await
+            } else {
+                reviewer_session(&db, role.as_str()).await
+            };
+            reviewers.insert(role, session.session_id);
+        }
+        let implementer = session(&db, "implementer").await;
+        let planner = session(&db, "planner").await;
+        let spec_manager = session(&db, "spec_manager").await;
+        let staffing = ReviewFleetStaffing {
+            reviewers: reviewers.clone(),
+            implementer_session_id: implementer.session_id.clone(),
+            planner_session_id: planner.session_id.clone(),
+            spec_manager_session_id: spec_manager.session_id.clone(),
+            repairer_session_id: None,
+        };
+        let runtime = AgentRuntime::new(db.clone());
+        let fleet = runtime
+            .compile_review_fleet(&plan(), &target(), "campaign-1", "operation-1", &staffing)
+            .await
+            .unwrap();
+        let security = fleet.member(ReviewerRole::Security).unwrap();
+        assert_eq!(security.route.route.provider, "fake-security-reviewer");
+        assert_eq!(security.route.route.model, "security-review-model");
+        assert_eq!(
+            fleet
+                .member(ReviewerRole::Functional)
+                .unwrap()
+                .route
+                .route
+                .model,
+            "reviewer-model"
+        );
+
+        db.set_agent_reviewer_route_override(
+            ReviewerSpecialization::Testing,
+            "missing-reviewer-provider",
+            "missing-review-model",
+            crate::agent_roles::AgentThinking::Low,
+            None,
+            "owner",
+        )
+        .await
+        .unwrap();
+        let mut updated = reviewers;
+        updated.insert(
+            ReviewerRole::Testing,
+            reviewer_session_with_route(
+                &db,
+                "Testing",
+                "missing-reviewer-provider",
+                "missing-review-model",
+            )
+            .await
+            .session_id,
+        );
+        let staffing = ReviewFleetStaffing {
+            reviewers: updated,
+            implementer_session_id: implementer.session_id.clone(),
+            planner_session_id: planner.session_id.clone(),
+            spec_manager_session_id: spec_manager.session_id.clone(),
+            repairer_session_id: None,
+        };
+        let error = runtime
+            .compile_review_fleet(&plan(), &target(), "campaign-1", "operation-1", &staffing)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "ROLE_CAPABILITY_UNVERIFIED");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn a_missing_or_reduced_required_role_fails_closed() {
         let (path, db) = temp_db("factory-review-fleet-missing").await;
         let mut reviewers = BTreeMap::new();
         for role in plan().plan.required {
-            reviewers.insert(
-                role,
-                session(&db, reviewer_role_slug(role)).await.session_id,
-            );
+            reviewers.insert(role, reviewer_session(&db, role.as_str()).await.session_id);
         }
         let implementer = session(&db, "implementer").await;
         let planner = session(&db, "planner").await;
@@ -2635,6 +3640,25 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code(), "REVIEW_RECEIPT_CANDIDATE_MISMATCH");
+
+        let mut wrong_route = receipt(
+            &fleet,
+            &member,
+            ReviewResult::Pass,
+            ReviewEvidence::Executed,
+            Vec::new(),
+        );
+        wrong_route.route.model = "other-model".into();
+        let provider = FakeAgentProvider::new().respond(
+            "fake-reviewer",
+            "reviewer-model",
+            serde_json::to_string(&wrong_route).unwrap(),
+        );
+        let error = runtime
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_ROUTE_MISMATCH");
         assert!(db.role_verdict(&handoff.envelope.handoff_id).await.is_err());
         assert_eq!(
             db.agent_handoff(&handoff.envelope.handoff_id)
@@ -2674,7 +3698,7 @@ mod tests {
             .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "REVIEW_RECEIPT_APPROVAL_FORBIDDEN");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
         assert!(db.role_verdict(&handoff.envelope.handoff_id).await.is_err());
         assert_eq!(
             db.agent_handoff(&handoff.envelope.handoff_id)
@@ -2695,7 +3719,7 @@ mod tests {
             .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "REVIEW_RECEIPT_APPROVAL_FORBIDDEN");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
         assert!(db.role_verdict(&handoff.envelope.handoff_id).await.is_err());
         let _ = std::fs::remove_file(path);
     }
@@ -2727,7 +3751,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(run.receipt.reviewer_role, ReviewerRole::Security);
-        let prompt = &provider.calls()[0].user_prompt;
+        let prompt = &provider.calls()[0].system_prompt;
         for expected in [
             "diff --git a/native/src/lib.rs",
             "The module exposes the review-fleet operation.",
@@ -2748,7 +3772,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(verdict.validation, "VALID");
-        assert_eq!(verdict.role, "reviewer_security");
+        assert_eq!(verdict.role, "reviewer");
         assert_eq!(verdict.schema, REVIEW_RECEIPT_SCHEMA);
         assert_eq!(
             db.agent_handoff(&handoff.envelope.handoff_id)
@@ -2879,18 +3903,18 @@ mod tests {
     async fn failed_or_unverified_reviewer_capability_performs_no_provider_call() {
         let (_path, db) = temp_db("factory-review-fleet-capability").await;
         let provider = FakeAgentProvider::new();
-        let mut failed = db.agent_role_view("reviewer_security").await.unwrap();
+        let mut failed = db.agent_role_view("reviewer").await.unwrap();
         failed.capabilities.as_mut().unwrap().verification_state =
             crate::agent_roles::AgentCapabilityVerificationState::Failed;
-        let error = executable_reviewer_route(&failed, "reviewer_security").unwrap_err();
+        let error = executable_reviewer_route(&failed, "reviewer").unwrap_err();
         assert_eq!(error.code(), "ROLE_CAPABILITY_UNSUPPORTED");
         assert!(provider.calls().is_empty());
 
-        let mut unverified = db.agent_role_view("reviewer_security").await.unwrap();
+        let mut unverified = db.agent_role_view("reviewer").await.unwrap();
         let capabilities = unverified.capabilities.as_mut().unwrap();
         capabilities.verified_at.clear();
         capabilities.verified_supports_structured_output = false;
-        let error = executable_reviewer_route(&unverified, "reviewer_security").unwrap_err();
+        let error = executable_reviewer_route(&unverified, "reviewer").unwrap_err();
         assert_eq!(error.code(), "ROLE_CAPABILITY_UNVERIFIED");
         assert!(provider.calls().is_empty());
         let _ = std::fs::remove_file(_path);
@@ -2943,7 +3967,7 @@ mod tests {
             .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
         assert!(db.role_verdict(&handoff.envelope.handoff_id).await.is_err());
         let _ = std::fs::remove_file(path);
     }
@@ -3455,13 +4479,23 @@ mod tests {
             receipt_id: "review-1".into(),
             campaign_id: "campaign-1".into(),
             operation_id: "operation-1".into(),
+            reviewer_mode: ReviewMode::Independent,
             reviewer_role: ReviewerRole::Security,
             reviewer_session_id: "session-1".into(),
             reviewer_principal_id: "principal-1".into(),
             candidate_sha: target.candidate_sha.clone(),
             spec_revision: target.spec_revision,
             work_graph_revision: target.work_graph_revision,
+            route: ReviewRouteEvidence {
+                provider: "opencode-go".into(),
+                model: "deepseek-v4.1-flash".into(),
+                route_revision: 1,
+            },
             bundle_sha256: bundle.sha256(),
+            schema_sha256: crate::output_contracts::contract("reviewer", "review")
+                .unwrap()
+                .schema_sha256
+                .clone(),
             result: ReviewResult::Pass,
             evidence: ReviewEvidence::Executed,
             evidence_refs: bundle.evidence_refs(),
@@ -3500,5 +4534,339 @@ mod tests {
         let error =
             decode_review_receipt(serde_json::to_string(&secret).unwrap().as_bytes()).unwrap_err();
         assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+    }
+
+    fn simple_receipt(role: ReviewerRole, session: &str, principal: &str) -> ReviewReceipt {
+        ReviewReceipt {
+            schema: REVIEW_RECEIPT_SCHEMA.into(),
+            receipt_id: format!("receipt-{}", role.as_str()),
+            campaign_id: "campaign-1".into(),
+            operation_id: "operation-1".into(),
+            reviewer_mode: ReviewMode::Independent,
+            reviewer_role: role,
+            reviewer_session_id: session.into(),
+            reviewer_principal_id: principal.into(),
+            candidate_sha: "a".repeat(40),
+            spec_revision: 1,
+            work_graph_revision: 1,
+            route: ReviewRouteEvidence {
+                provider: "opencode-go".into(),
+                model: "deepseek-v4.1-flash".into(),
+                route_revision: 1,
+            },
+            bundle_sha256: "b".repeat(64),
+            schema_sha256: crate::output_contracts::contract("reviewer", "review")
+                .unwrap()
+                .schema_sha256
+                .clone(),
+            result: ReviewResult::Pass,
+            evidence: ReviewEvidence::Executed,
+            evidence_refs: vec![ReviewEvidenceRef {
+                reference: "evidence-1".into(),
+                sha256: "c".repeat(64),
+            }],
+            findings: Vec::new(),
+        }
+    }
+
+    fn simple_combined(specializations: Vec<ReviewerRole>) -> CombinedReviewReceipt {
+        let contract = crate::output_contracts::contract("reviewer", "combined-review").unwrap();
+        CombinedReviewReceipt {
+            schema: REVIEW_COMBINED_RECEIPT_SCHEMA.into(),
+            receipt_id: "combined-1".into(),
+            campaign_id: "campaign-1".into(),
+            operation_id: "operation-1".into(),
+            reviewer_mode: crate::output_contracts::ReviewMode::Combined,
+            specializations,
+            reviewer_session_id: "session-combined".into(),
+            reviewer_principal_id: "principal-combined".into(),
+            candidate_sha: "a".repeat(40),
+            spec_revision: 1,
+            work_graph_revision: 1,
+            route: crate::output_contracts::ReviewRouteEvidence {
+                provider: "opencode-go".into(),
+                model: "deepseek-v4.1-flash".into(),
+                route_revision: 1,
+            },
+            bundle_sha256: "b".repeat(64),
+            schema_sha256: contract.schema_sha256.clone(),
+            result: ReviewResult::Pass,
+            evidence: ReviewEvidence::Executed,
+            evidence_refs: vec![ReviewEvidenceRef {
+                reference: "evidence-1".into(),
+                sha256: "c".repeat(64),
+            }],
+            findings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn independent_receipt_rejects_combined_mode_wrong_schema_and_invalid_route() {
+        let mut receipt = simple_receipt(ReviewerRole::Functional, "session-1", "principal-1");
+        assert!(decode_review_receipt(serde_json::to_string(&receipt).unwrap().as_bytes()).is_ok());
+
+        let mut combined_mode = receipt.clone();
+        combined_mode.reviewer_mode = ReviewMode::Combined;
+        assert_eq!(
+            decode_review_receipt(serde_json::to_string(&combined_mode).unwrap().as_bytes())
+                .unwrap_err()
+                .code(),
+            "REVIEW_RECEIPT_INVALID"
+        );
+
+        let mut wrong_digest = receipt.clone();
+        wrong_digest.schema_sha256 = "0".repeat(64);
+        assert_eq!(
+            decode_review_receipt(serde_json::to_string(&wrong_digest).unwrap().as_bytes())
+                .unwrap_err()
+                .code(),
+            "REVIEW_RECEIPT_INVALID"
+        );
+
+        receipt.route.route_revision = 0;
+        assert_eq!(
+            decode_review_receipt(serde_json::to_string(&receipt).unwrap().as_bytes())
+                .unwrap_err()
+                .code(),
+            "REVIEW_RECEIPT_INVALID"
+        );
+    }
+
+    #[test]
+    fn combined_receipt_is_allowed_only_when_the_floor_does_not_require_independence() {
+        use crate::execution_profile::{ReviewMode, ReviewPolicy};
+        let plan = ReviewerPlan::for_lane(PlanningLane::Direct, false);
+        let combined = simple_combined(plan.required.clone());
+        let combined_floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Combined,
+            required_specializations: Vec::new(),
+        };
+        let (mode, independent) = validate_review_gate_receipts(
+            &combined_floor,
+            &plan,
+            &[],
+            Some(&combined),
+            "implementer",
+        )
+        .unwrap();
+        assert_eq!(mode, ReviewMode::Combined);
+        assert!(!independent);
+
+        let independent_floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Independent,
+            required_specializations: Vec::new(),
+        };
+        let error = validate_review_gate_receipts(
+            &independent_floor,
+            &plan,
+            &[],
+            Some(&combined),
+            "implementer",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
+    }
+
+    #[test]
+    fn gate_floor_rejects_a_plan_that_omits_a_mandatory_specialization() {
+        use crate::agent_roles::ReviewerSpecialization;
+        use crate::execution_profile::{ReviewMode, ReviewPolicy};
+        use crate::planning::ReviewerRole;
+
+        let plan = ReviewerPlan::for_lane(PlanningLane::Direct, false);
+        let floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Combined,
+            required_specializations: vec![ReviewerSpecialization::Security],
+        };
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], None, "implementer").unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
+        let reduced_plan = ReviewerPlan {
+            roles: vec![ReviewerRole::Functional],
+            required: vec![ReviewerRole::Functional],
+            independent_principals: true,
+        };
+        let floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Combined,
+            required_specializations: vec![ReviewerSpecialization::CodeQuality],
+        };
+        let error = validate_review_gate_receipts(&floor, &reduced_plan, &[], None, "implementer")
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
+    }
+
+    #[test]
+    fn combined_receipt_shape_validation_precedes_plan_policy_checks() {
+        use crate::execution_profile::{ReviewMode, ReviewPolicy};
+        let plan = ReviewerPlan::for_lane(PlanningLane::Direct, false);
+        let floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Combined,
+            required_specializations: Vec::new(),
+        };
+        // Strict combined-review schema domain validation runs first.
+        let mut wrong_mode = simple_combined(plan.required.clone());
+        wrong_mode.reviewer_mode = ReviewMode::Independent;
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], Some(&wrong_mode), "implementer")
+                .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+
+        let duplicate = simple_combined(vec![ReviewerRole::Functional, ReviewerRole::Functional]);
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], Some(&duplicate), "implementer")
+                .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+
+        let mut invalid = simple_combined(plan.required.clone());
+        invalid.schema_sha256 = "0".repeat(64);
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], Some(&invalid), "implementer")
+                .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+
+        // Well-shaped receipts reach the deterministic plan coverage checks.
+        let missing = simple_combined(vec![ReviewerRole::Functional]);
+        let error =
+            validate_review_gate_receipts(&floor, &plan, &[], Some(&missing), "implementer")
+                .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
+
+        let mut extra = simple_combined(plan.required.clone());
+        extra.specializations.push(ReviewerRole::Security);
+        let error = validate_review_gate_receipts(&floor, &plan, &[], Some(&extra), "implementer")
+            .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
+    }
+
+    #[test]
+    fn independent_receipts_require_distinct_sessions_and_principals() {
+        use crate::execution_profile::{ReviewMode, ReviewPolicy};
+        let plan = ReviewerPlan::for_lane(PlanningLane::Direct, false);
+        let floor = ReviewPolicy {
+            minimum_mode: ReviewMode::Independent,
+            required_specializations: Vec::new(),
+        };
+        let functional = simple_receipt(ReviewerRole::Functional, "session-1", "principal-1");
+        let quality = simple_receipt(ReviewerRole::CodeQuality, "session-2", "principal-2");
+        let (mode, independent) = validate_review_gate_receipts(
+            &floor,
+            &plan,
+            &[functional.clone(), quality.clone()],
+            None,
+            "implementer",
+        )
+        .unwrap();
+        assert_eq!(mode, ReviewMode::Independent);
+        assert!(independent);
+
+        let duplicate_principal =
+            simple_receipt(ReviewerRole::CodeQuality, "session-2", "principal-1");
+        let error = validate_review_gate_receipts(
+            &floor,
+            &plan,
+            &[functional.clone(), duplicate_principal],
+            None,
+            "implementer",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
+
+        let implementer = simple_receipt(ReviewerRole::Functional, "session-1", "implementer");
+        let error = validate_review_gate_receipts(
+            &floor,
+            &plan,
+            &[implementer, quality.clone()],
+            None,
+            "implementer",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEWER_INDEPENDENCE_REQUIRED");
+
+        let mut duplicate_id =
+            simple_receipt(ReviewerRole::CodeQuality, "session-3", "principal-3");
+        duplicate_id.receipt_id = functional.receipt_id.clone();
+        let error = validate_review_gate_receipts(
+            &floor,
+            &plan,
+            &[functional.clone(), duplicate_id],
+            None,
+            "implementer",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_RECEIPT_INVALID");
+
+        let mut combined_in_independent = functional;
+        combined_in_independent.reviewer_mode = ReviewMode::Combined;
+        let error = validate_review_gate_receipts(
+            &floor,
+            &plan,
+            &[combined_in_independent, quality],
+            None,
+            "implementer",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error.code(),
+                "REVIEW_RECEIPT_INVALID" | "REVIEWER_INDEPENDENCE_REQUIRED"
+            ),
+            "{}",
+            error.code()
+        );
+    }
+
+    #[test]
+    fn planner_review_plan_floor_rejects_missing_specialization_or_low_mode() {
+        use crate::agent_roles::ReviewerSpecialization;
+        use crate::execution_profile::ReviewMode;
+        use crate::lead::RiskClass;
+        use crate::planning::route::ReviewFloorInput;
+        use crate::planning::{ReviewPlan, ReviewPlanSpecialization};
+
+        let floor_input = ReviewFloorInput::new(
+            PlanningLane::FormalSpec,
+            crate::agentic::Assurance::Standard,
+            RiskClass::R1,
+        );
+        let incomplete = ReviewPlan {
+            required_specializations: vec![ReviewPlanSpecialization {
+                specialization: ReviewerSpecialization::Functional,
+                rationale: "only one".into(),
+                evidence_refs: vec!["spec:1".into()],
+            }],
+            requested_mode: ReviewMode::Independent,
+        };
+        let error = FrozenReviewFleetPlan::from_planner_review_plan(
+            PlanningLane::FormalSpec,
+            crate::agentic::Assurance::Standard,
+            RiskClass::R1,
+            incomplete,
+            &floor_input,
+            REVIEW_FLEET_POLICY_REVISION,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_PLAN_INCOMPLETE");
+
+        let complete = ReviewPlan {
+            required_specializations: ReviewerSpecialization::ALL
+                .into_iter()
+                .map(|specialization| ReviewPlanSpecialization {
+                    specialization,
+                    rationale: format!("review {}", specialization.as_str()),
+                    evidence_refs: vec!["spec:1".into()],
+                })
+                .collect(),
+            requested_mode: ReviewMode::Combined,
+        };
+        let error = FrozenReviewFleetPlan::from_planner_review_plan(
+            PlanningLane::FormalSpec,
+            crate::agentic::Assurance::Standard,
+            RiskClass::R1,
+            complete,
+            &floor_input,
+            REVIEW_FLEET_POLICY_REVISION,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "REVIEW_MODE_INSUFFICIENT");
     }
 }

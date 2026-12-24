@@ -1,5 +1,18 @@
 # ADR-0039 — Quality-first planning, stack selection and living documentation
 
+**Amendment — 2026-12-23:** [ADR-0052](ADR-0052-agent-execution-cutover.md) and
+the [agent execution cutover contract](../../contracts/agent-execution-cutover.md)
+align this ADR with the cutover: the Planner declares `requiredCapabilities`/
+`requiredSkills` and `reviewPlan` and never authors skill content; the Librarian
+defines/proposes skills through the Skill Registry (no hardcoded Skill Author or
+Planner skill authorship); Core validates the deterministic review floor;
+review is a single `reviewer` role with `COMBINED`/`INDEPENDENT` modes and
+specialization skills; the agent role `supervisor` is replaced by
+`operation_manager` and supervision is always active without
+`supervisorPolicy.enabled`; `semanticReviewer` is removed; routes come only from
+`agents.routes` and execution profiles are policy-only. Original rationale
+preserved below.
+
 **Status:** Proposed — 2026-11-09
 **Supersedes:** none.
 **Extends:** [ADR-0025](ADR-0025-container-native-and-office-parity.md), [ADR-0033](ADR-0033-provider-agnostic-review-and-bounded-autonomy.md), [ADR-0037](ADR-0037-agent-topology-context-and-composition.md), [ADR-0038](ADR-0038-owner-charter-and-delegated-autonomy.md), [ADR-0006](ADR-0006-early-development-compatibility.md).
@@ -9,7 +22,7 @@
 The 2026-11-09 gym-manager live run reached `ACCEPTED` on the first clean
 attempt, but only after the planning path had already chosen a very narrow
 product slice. The evidence is in
-[docs/evidence/gym-manager-2026-11-09/](../evidence/gym-manager-2026-11-09/README.md).
+[docs/evidence/gym-manager-2026-11-09/](../../evidence/gym-manager-2026-11-09/README.md).
 
 The run exposed a structural gap, not just a prompt-quality gap:
 
@@ -48,7 +61,7 @@ Definition of Done, and keeps working through bounded replanning instead of
 stopping halfway or choosing the easiest output.
 
 The contract already allows a model to propose a stack
-([agentic flow contract](../contracts/agentic-flow.md)). The implementation
+([agentic flow contract](../../contracts/agentic-flow.md)). The implementation
 does not yet make that a first-class, validated planning artifact.
 
 ## Owner decisions (2026-11-09)

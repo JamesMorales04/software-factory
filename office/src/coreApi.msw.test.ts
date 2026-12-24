@@ -58,12 +58,38 @@ describe("Core API network boundary", () => {
       http.put("*/core-api/settings/runtime", ({ request }) => {
         csrf = request.headers.get("x-factory-csrf");
         return HttpResponse.json({
-          semanticReviewEnabled: true,
+          officePort: 8893,
+          storage: {
+            eventPageSize: 200,
+            projectTreePageSize: 500,
+            projectRefPageSize: 200,
+            traceEventLimit: 200,
+            stageTelemetryLimit: 500,
+            maxPayloadBytes: 1048576,
+            retentionDays: null,
+          },
+          progress: {
+            enabled: true,
+            identicalFailureThreshold: 3,
+            noDeltaThreshold: 4,
+            action: "DIAGNOSE",
+          },
+          environmentBuilder: {
+            defaultPlatform: "x86_64-linux",
+            platforms: ["x86_64-linux"],
+          },
           updatedAt: "2026-10-27T10:00:00Z",
         });
       }),
     );
-    await coreApi.updateRuntimeSettings({ semanticReviewEnabled: true });
+    await coreApi.updateRuntimeSettings({
+      progress: {
+        enabled: true,
+        identicalFailureThreshold: 3,
+        noDeltaThreshold: 4,
+        action: "DIAGNOSE",
+      },
+    });
     expect(csrf).toBeNull();
   });
 });

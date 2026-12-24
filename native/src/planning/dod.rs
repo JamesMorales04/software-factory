@@ -170,18 +170,9 @@ fn missing_quality_requirements(
 /// generated check ids are `env-<key>`; custom command keys become custom check
 /// kinds. Documentation and reviewer requirements are retained and never
 /// satisfy policy coverage by themselves.
-pub fn build_definition_of_done_with_commands(
-    _lane: PlanningLane,
-    _stack: &StackProfile,
-    documentation: DocumentationPlan,
-    reviewer_plan: ReviewerPlan,
-    commands: &BTreeMap<String, CommandRequirement>,
-    env_checks: &[SpecCheck],
-    quality_policy: &QualityPolicy,
-) -> Result<DefinitionOfDone, String> {
+fn command_checks(commands: &BTreeMap<String, CommandRequirement>) -> Vec<SpecCheck> {
     let test_command = commands.get("test");
-    let mut project_checks = Vec::new();
-
+    let mut checks = Vec::new();
     for (key, requirement) in commands {
         let Some((kind, description)) = command_kind(key) else {
             continue;
@@ -194,13 +185,45 @@ pub fn build_definition_of_done_with_commands(
             // functional evidence.
             continue;
         }
-        project_checks.push(environment_command_check(
+        checks.push(environment_command_check(
             key,
             kind,
             &description,
             requirement,
         ));
     }
+    checks
+}
+
+/// Derive the deterministic project checks for an environment command set,
+/// applying the same QualityPolicy coverage rule as the Definition of Done.
+/// This is the only bridge from untrusted environment commands to executable
+/// ActionSpec checks for a deferred fresh-intake proposal.
+pub fn project_checks_from_environment_commands(
+    commands: &BTreeMap<String, CommandRequirement>,
+    quality_policy: &QualityPolicy,
+) -> Result<Vec<SpecCheck>, String> {
+    let checks = command_checks(commands);
+    let missing = missing_quality_requirements(&checks, quality_policy);
+    if !missing.is_empty() {
+        return Err(format!(
+            "environment commands do not satisfy the quality policy ({})",
+            missing.join(", ")
+        ));
+    }
+    Ok(checks)
+}
+
+pub fn build_definition_of_done_with_commands(
+    _lane: PlanningLane,
+    _stack: &StackProfile,
+    documentation: DocumentationPlan,
+    reviewer_plan: ReviewerPlan,
+    commands: &BTreeMap<String, CommandRequirement>,
+    env_checks: &[SpecCheck],
+    quality_policy: &QualityPolicy,
+) -> Result<DefinitionOfDone, String> {
+    let mut project_checks = command_checks(commands);
     for env_check in env_checks {
         project_checks.push(env_check.clone());
     }

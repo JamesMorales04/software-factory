@@ -6,7 +6,7 @@ import { EmptyState, Panel } from "../ui/Surface";
 import { mapSummary, summarizeUsage } from "./agentRuntimeFormat";
 
 export function AgentRuntimeUsage({ usage }: { usage: AgentRoleUsageDto[] }) {
-  const { t } = useI18n();
+  const { t, locale, formatNumber } = useI18n();
   const summaries = summarizeUsage(usage);
 
   return (
@@ -54,21 +54,21 @@ export function AgentRuntimeUsage({ usage }: { usage: AgentRoleUsageDto[] }) {
                   </div>
                   <div>
                     <dt>{t("agentRuntime.usage.inputTokens")}</dt>
-                    <dd>{summary.inputTokens.toLocaleString()}</dd>
+                    <dd>{formatNumber(summary.inputTokens)}</dd>
                   </div>
                   <div>
                     <dt>{t("agentRuntime.usage.outputTokens")}</dt>
-                    <dd>{summary.outputTokens.toLocaleString()}</dd>
+                    <dd>{formatNumber(summary.outputTokens)}</dd>
                   </div>
                   <div>
                     <dt>{t("agentRuntime.usage.cost")}</dt>
-                    <dd>{formatCostMicros(summary.costMicros)}</dd>
+                    <dd>{formatCostMicros(summary.costMicros, locale)}</dd>
                   </div>
                   <div>
                     <dt>{t("agentRuntime.usage.latency")}</dt>
                     <dd>
                       {t("agentRuntime.usage.latencyValue", {
-                        value: summary.latencyMs.toLocaleString(),
+                        value: formatNumber(summary.latencyMs),
                       })}
                     </dd>
                   </div>
@@ -110,6 +110,56 @@ export function AgentRuntimeUsage({ usage }: { usage: AgentRoleUsageDto[] }) {
                           revision: entry.routeRevision,
                         })}
                       </span>
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.usage.definitionRevision", {
+                          revision: entry.roleDefinitionRevision,
+                        })}
+                      </span>
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.sessions.promptBundle", {
+                          revision:
+                            entry.promptBundleRevision ??
+                            t("agentRuntime.value.notRecorded"),
+                          hash: entry.promptBundleSha256
+                            ? shortId(entry.promptBundleSha256, 12)
+                            : t("agentRuntime.value.notRecorded"),
+                        })}
+                      </span>
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.sessions.outputSchema", {
+                          schema:
+                            entry.schemaId ??
+                            t("agentRuntime.value.notRecorded"),
+                          hash: entry.schemaSha256
+                            ? shortId(entry.schemaSha256, 12)
+                            : t("agentRuntime.value.notRecorded"),
+                        })}
+                      </span>
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.sessions.skills", {
+                          skills:
+                            entry.skillRevisions.length === 0
+                              ? t("agentRuntime.value.none")
+                              : entry.skillRevisions
+                                  .map(
+                                    (skill) =>
+                                      `${skill.skillId}@${skill.revisionId.slice(0, 8)}`,
+                                  )
+                                  .join(", "),
+                        })}
+                      </span>
+                      <span className="agent-runtime-note">
+                        {t("agentRuntime.sessions.reviewer", {
+                          reviewer:
+                            entry.reviewerMode || entry.reviewerSpecialization
+                              ? `${entry.reviewerMode ?? "—"}${
+                                  entry.reviewerSpecialization
+                                    ? ` · ${entry.reviewerSpecialization}`
+                                    : ""
+                                }`
+                              : t("agentRuntime.value.notRecorded"),
+                        })}
+                      </span>
                     </td>
                     <td data-label={t("agentRuntime.usage.route")}>
                       <code>
@@ -122,20 +172,20 @@ export function AgentRuntimeUsage({ usage }: { usage: AgentRoleUsageDto[] }) {
                     <td data-label={t("agentRuntime.usage.tokens")}>
                       {entry.usageKnown
                         ? t("agentRuntime.usage.tokenValue", {
-                            input: entry.inputTokens.toLocaleString(),
-                            output: entry.outputTokens.toLocaleString(),
+                            input: formatNumber(entry.inputTokens),
+                            output: formatNumber(entry.outputTokens),
                           })
                         : "—"}
                     </td>
                     <td data-label={t("agentRuntime.usage.cost")}>
                       {entry.usageKnown
-                        ? formatCostMicros(entry.costMicros)
+                        ? formatCostMicros(entry.costMicros, locale)
                         : "—"}
                     </td>
                     <td data-label={t("agentRuntime.usage.latency")}>
                       {entry.usageKnown
                         ? t("agentRuntime.usage.latencyValue", {
-                            value: entry.latencyMs.toLocaleString(),
+                            value: formatNumber(entry.latencyMs),
                           })
                         : "—"}
                     </td>
@@ -167,7 +217,7 @@ export function AgentRuntimeUsage({ usage }: { usage: AgentRoleUsageDto[] }) {
                       className="muted"
                       data-label={t("agentRuntime.usage.createdAt")}
                     >
-                      {formatTimestamp(entry.createdAt)}
+                      {formatTimestamp(entry.createdAt, locale)}
                     </td>
                   </tr>
                 ))}

@@ -47,7 +47,7 @@ export function ToolRequestList({
   error: string | null;
   emptyMessage?: string;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   return (
     <div className="tool-grants-list">
       {error && (
@@ -167,7 +167,7 @@ export function ToolRequestList({
                     )}
                   </td>
                   <td data-label={t("toolGrants.requests.updated")}>
-                    {formatTimestamp(request.updatedAt)}
+                    {formatTimestamp(request.updatedAt, locale)}
                   </td>
                 </tr>
               ))}

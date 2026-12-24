@@ -17,6 +17,16 @@ function policyError(cause: unknown, fallback: string): string {
   return cause instanceof CoreApiError ? cause.message : fallback;
 }
 
+function mergeMethodFromView(
+  view: ProjectDeliveryPolicyView | null,
+): "squash" | "merge" | "rebase" {
+  const value = view?.policy?.mergeMethod ?? view?.merge_method ?? "squash";
+  return value === "merge" || value === "rebase" ? value : "squash";
+}
+
+const ISO_8601_WITH_ZONE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 function formFromPolicy(policy: DeliveryPolicy | null, defaultBranch = "") {
   const manualBases =
     policy?.manualBaseBranches && policy.manualBaseBranches.length > 0
@@ -37,7 +47,7 @@ function formFromPolicy(policy: DeliveryPolicy | null, defaultBranch = "") {
 }
 
 export function DeliveryPolicyEditor({ projectId }: { projectId: string }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [view, setView] = useState<ProjectDeliveryPolicyView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -65,22 +75,49 @@ export function DeliveryPolicyEditor({ projectId }: { projectId: string }) {
   }, [load]);
 
   async function save() {
-    setSaving(true);
     setActionError(null);
     setNotice(null);
+    const timeoutText = form.timeout.trim();
+    const timeout = Number(timeoutText);
+    if (
+      timeoutText === "" ||
+      !Number.isFinite(timeout) ||
+      !Number.isInteger(timeout) ||
+      timeout < 1 ||
+      timeout > 1800
+    ) {
+      setActionError(t("deliveryPolicy.validation.timeout"));
+      return;
+    }
+    const postMergeCheckId = form.postMerge.trim();
+    if (postMergeCheckId === "") {
+      setActionError(t("deliveryPolicy.validation.postMergeRequired"));
+      return;
+    }
+    const expiresText = form.expiresAt.trim();
+    if (
+      expiresText !== "" &&
+      (!ISO_8601_WITH_ZONE.test(expiresText) ||
+        Number.isNaN(new Date(expiresText).getTime()))
+    ) {
+      setActionError(t("deliveryPolicy.validation.expiresAt"));
+      return;
+    }
+    setSaving(true);
     try {
+      const mergeMethod = mergeMethodFromView(view);
       const result = await coreApi.updateProjectDeliveryPolicy(projectId, {
         enabled: form.enabled,
         r1_enabled: form.r1Enabled,
-        merge_method: "squash",
+        merge_method: mergeMethod,
         required_checks: form.checks
           .split(",")
           .map((value) => value.trim())
           .filter(Boolean),
-        post_merge_check_id: form.postMerge.trim(),
-        post_merge_timeout_secs: Number(form.timeout),
+        post_merge_check_id: postMergeCheckId,
+        post_merge_timeout_secs: timeout,
         kill_switch: form.killSwitch,
-        expires_at: form.expiresAt.trim() || null,
+        expires_at: expiresText || null,
         manual_base_branches: form.manualBases
           .split(",")
           .map((value) => value.trim())
@@ -168,7 +205,7 @@ export function DeliveryPolicyEditor({ projectId }: { projectId: string }) {
             })
           : t("deliveryPolicy.noPolicy")}
         {view.policy
-          ? ` · ${formatTimestamp(view.policy.createdAt)} · ${view.policy.createdBy}`
+          ? ` · ${formatTimestamp(view.policy.createdAt, locale)} · ${view.policy.createdBy}`
           : ""}
       </p>
       <div className="delivery-policy-form">
@@ -195,7 +232,11 @@ export function DeliveryPolicyEditor({ projectId }: { projectId: string }) {
         />
         <Input
           label={t("deliveryPolicy.mergeMethod")}
-          value={t("deliveryPolicy.squash")}
+          value={
+            mergeMethodFromView(view) === "squash"
+              ? t("deliveryPolicy.mergeMethodFixed")
+              : mergeMethodFromView(view)
+          }
           readOnly
         />
         <Input

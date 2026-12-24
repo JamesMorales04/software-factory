@@ -298,7 +298,7 @@ async fn run_candidate(
         };
     let receipt = config
         .client
-        .post(config.core.join("quality/receipts")?)
+        .post(config.core.join("quality/deterministic-receipts")?)
         .bearer_auth(&config.token)
         .json(&json!({
             "candidate_id": candidate_id,
@@ -520,8 +520,24 @@ async fn sandboxed_checks(
             result = outcome;
         }
     }
-    let _ = workspace.cleanup();
-    result
+    let cleanup = workspace.cleanup();
+    combine_verification_cleanup(result, cleanup)
+}
+
+fn combine_verification_cleanup(
+    result: Result<(), VerificationError>,
+    cleanup: Result<(), WorkspaceError>,
+) -> Result<(), VerificationError> {
+    match (result, cleanup) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), Err(error)) => Err(VerificationError::Infrastructure(format!(
+            "verifier workspace cleanup failed: {error}"
+        ))),
+        (Err(error), Err(cleanup)) => Err(VerificationError::Infrastructure(format!(
+            "{error}; verifier workspace cleanup failed: {cleanup}"
+        ))),
+    }
 }
 
 /// Resolve the exact environment target for one verifier check. Missing,
@@ -2136,7 +2152,7 @@ mod tests {
         assert!(text.chars().count() <= 2_000);
         let parsed: factory_native::review::ReviewFinding =
             serde_json::from_value(finding).unwrap();
-        factory_native::semantic_review::validate_findings(&[parsed]).unwrap();
+        factory_native::review_roles::validate_findings(&[parsed]).unwrap();
     }
 
     #[tokio::test]
@@ -2714,5 +2730,37 @@ mod tests {
         assert!(oracle_digest_for_inspection(&inspection).is_err());
         let no_oracle = oracle_test_inspection(None);
         assert_eq!(oracle_digest_for_inspection(&no_oracle).unwrap(), "");
+    }
+
+    #[test]
+    fn verifier_cleanup_failure_is_infrastructure_and_blocks_any_receipt() {
+        let cleanup_error = || WorkspaceError::Cleanup("worktree registration remains".into());
+        let ok = combine_verification_cleanup(Ok(()), Ok(()));
+        assert!(ok.is_ok());
+
+        let check_failure = || VerificationError::Check("check failed".into());
+        let preserved = combine_verification_cleanup(Err(check_failure()), Ok(()));
+        assert!(matches!(preserved, Err(VerificationError::Check(_))));
+
+        let cleanup_only = combine_verification_cleanup(Ok(()), Err(cleanup_error()));
+        assert!(matches!(
+            cleanup_only,
+            Err(VerificationError::Infrastructure(_))
+        ));
+        assert!(
+            cleanup_only
+                .unwrap_err()
+                .to_string()
+                .contains("workspace cleanup failed")
+        );
+
+        let both = combine_verification_cleanup(Err(check_failure()), Err(cleanup_error()));
+        assert!(
+            matches!(both, Err(VerificationError::Infrastructure(_))),
+            "cleanup failure must invalidate PASS/FAIL receipt submission"
+        );
+        let message = both.unwrap_err().to_string();
+        assert!(message.contains("check failed"));
+        assert!(message.contains("worktree registration remains"));
     }
 }

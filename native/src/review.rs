@@ -1,9 +1,12 @@
-//! Deterministic final-diff review.
+//! Deterministic final-diff review (legacy pre-cutover reviewer path).
 //!
-//! The reviewer verifies the exact candidate identity and scope, then applies
-//! closed static rules to the real diff. It never edits the candidate, never
-//! executes candidate code, and never grants authority. Model-based review is
-//! not implemented.
+//! The legacy reviewer verifies the exact candidate identity and scope, then
+//! applies closed static rules to the real diff. It never edits the candidate,
+//! never executes candidate code and never grants authority. Its receipts feed
+//! the legacy deterministic `quality_receipts` pipeline only; canonical
+//! reviewer evidence is produced by Core-issued role sessions and persisted as
+//! `role_verdicts` by `agent_runtime::review_fleet`. Once canonical evidence
+//! exists for a candidate, the Quality Gate ignores legacy receipts.
 
 use std::path::Path;
 

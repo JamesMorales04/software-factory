@@ -89,5 +89,5 @@ projection cap, and browser coverage of a stale/superseded lease.
 
 ## Reproduction
 
-See [Compose deployment](../../operations/compose-deployment.md) for the exact
+See [Compose deployment](../operations/compose-deployment.md) for the exact
 commands. The screenshot is stored in this directory.

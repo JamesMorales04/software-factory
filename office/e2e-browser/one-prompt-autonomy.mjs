@@ -409,23 +409,12 @@ async function configureProjectAndProfile(projectId) {
     maxInputTokens: 100000,
     maxOutputTokens: 12000,
   });
-  await core("PUT", "/settings/runtime", { semanticReviewEnabled: true });
   record.assertions.provider_configuration = "PASS";
 
-  const role = {
-    provider: "opencode",
-    model: "deepseek-v4.1-flash",
-    reasoning: "medium",
-  };
   const profile = await core("POST", "/execution-profiles", {
     name: "One-prompt autonomous R0",
     description: "Deterministic one-prompt autonomy lane profile",
     category: "BALANCED",
-    roles: {
-      lead: role,
-      implementer: role,
-      semanticReviewer: role,
-    },
     operations: {
       modelRequestTimeoutSecs: 300,
       toolCallTimeoutSecs: 600,
@@ -441,6 +430,10 @@ async function configureProjectAndProfile(projectId) {
       action: "DIAGNOSE",
     },
     auto_start: { enabled: true, risk_classes: ["R0"] },
+    review_policy: {
+      minimumMode: "COMBINED",
+      requiredSpecializations: [],
+    },
   });
   const autoStart = profile.autoStart ?? profile.auto_start;
   if (autoStart?.enabled !== true)
@@ -1205,22 +1198,20 @@ async function runLicenseWaitOwner() {
   const licenseDecisions = await core(
     "GET",
     `/agentic/license-decisions?project_id=${projectId}`,
-  ).catch(() => ({ decisions: [] }));
+  );
   const ownerDecisions = await core(
     "GET",
     `/agentic/decisions?project_id=${projectId}`,
-  ).catch(() => ({ decisions: [] }));
+  );
   const licenseReview = await core(
     "GET",
     `/agentic/requests/${requestId}/license-evidence-review`,
-  ).catch(() => ({ available: false }));
+  );
   const environment = await core(
     "GET",
     `/agentic/requests/${requestId}/environment`,
-  ).catch(() => ({ status: "MISSING" }));
-  const spec = await core("GET", `/agentic/requests/${requestId}/spec`).catch(
-    () => ({ frozen: null }),
   );
+  const spec = await core("GET", `/agentic/requests/${requestId}/spec`);
   const licenseAuthority =
     projection.licenseAuthority ?? projection.license_authority ?? null;
   try {

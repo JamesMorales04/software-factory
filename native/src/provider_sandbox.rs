@@ -362,24 +362,61 @@ impl ContainerProviderSandbox {
             egress.stop();
         }
         let cleanup = self.broker.remove_container(&self.container).await;
-        let absent = match self.broker.container_status(&self.container).await {
-            Ok(status) => status.status == "absent" || status.status == "exited",
-            Err(_) => true,
+        let absent =
+            container_status_confirms_absent(self.broker.container_status(&self.container).await);
+        let socket_removed = match std::fs::remove_file(&self.socket) {
+            Ok(()) => !self.socket.exists(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => !self.socket.exists(),
+            Err(_) => false,
         };
-        let socket_removed = std::fs::remove_file(&self.socket).is_err() || !self.socket.exists();
-        let _ = self.session_dir;
-        match cleanup {
-            Ok(()) if absent && socket_removed && tasks_stopped => Ok(()),
-            Ok(()) if !tasks_stopped => Err(SandboxError::NotReady(
-                "provider bridge tasks did not stop".into(),
-            )),
-            Ok(()) => Err(SandboxError::NotReady(
-                "provider container cleanup was not confirmed".into(),
-            )),
-            Err(error) => Err(SandboxError::NotReady(format!(
+        let _ = &self.session_dir;
+        if let Err(error) = cleanup {
+            return Err(SandboxError::NotReady(format!(
                 "provider container cleanup failed: {error}"
-            ))),
+            )));
         }
+        match absent {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(SandboxError::NotReady(
+                    "provider container cleanup was not confirmed".into(),
+                ));
+            }
+            Err(error) => {
+                return Err(SandboxError::NotReady(format!(
+                    "provider container absence could not be confirmed: {error}"
+                )));
+            }
+        }
+        if !socket_removed {
+            return Err(SandboxError::NotReady(
+                "provider socket removal was not confirmed".into(),
+            ));
+        }
+        if !tasks_stopped {
+            return Err(SandboxError::NotReady(
+                "provider bridge tasks did not stop".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Only an explicit `absent`/`exited` status or an explicit broker 404
+/// (`container_status` returns 404 when the container is already gone) proves
+/// absence. Any transport, auth or server error stays unconfirmed.
+fn container_status_confirms_absent(
+    result: Result<crate::runtime_broker::ContainerStatus, crate::runtime_broker::BrokerError>,
+) -> Result<bool, crate::runtime_broker::BrokerError> {
+    match result {
+        Ok(status) => Ok(matches!(status.status.as_str(), "absent" | "exited")),
+        Err(crate::runtime_broker::BrokerError::RefusedCode { status: 404, .. }) => Ok(true),
+        Err(crate::runtime_broker::BrokerError::Refused(message))
+            if message.starts_with("HTTP 404 ") || message.starts_with("HTTP 404:") =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -571,7 +608,7 @@ impl ProviderSandbox {
             if config.provider_bridge.is_some() {
                 script.push_str("/provider/provider-bridge & ");
             }
-            script.push_str("env > /session/shell.env; echo started > /session/shell.started; echo \"$@\" > /session/shell.args; (sleep 2; bash -c 'exec 3<>/dev/tcp/127.0.0.1/18081' && echo ok > /session/tcp.ok || echo fail > /session/tcp.fail) & /provider/provider \"$@\" 2>/session/provider.stderr; echo $? > /session/shell.exit");
+            script.push_str("exec /provider/provider \"$@\" 2>/session/provider.stderr");
             command
                 .arg("/bin/sh")
                 .arg("-c")
@@ -1219,6 +1256,168 @@ mod tests {
             ])
             .output()
             .is_ok_and(|output| output.status.success())
+    }
+
+    async fn fake_broker(
+        status: u16,
+        body: serde_json::Value,
+        remove_status: u16,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use axum::{
+            Json, Router,
+            extract::State,
+            http::StatusCode,
+            routing::{delete, get},
+        };
+        type BrokerState = (u16, serde_json::Value, u16);
+        let router = Router::new()
+            .route(
+                "/v1/containers/{container}/status",
+                get(|State((status, body, _)): State<BrokerState>| async move {
+                    (StatusCode::from_u16(status).unwrap(), Json(body))
+                }),
+            )
+            .route(
+                "/v1/containers/{container}",
+                delete(
+                    |State((_, _, remove_status)): State<BrokerState>| async move {
+                        StatusCode::from_u16(remove_status).unwrap()
+                    },
+                ),
+            )
+            .with_state((status, body, remove_status));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (address, server)
+    }
+
+    fn test_container_sandbox(
+        address: std::net::SocketAddr,
+        session_dir: &Path,
+        socket: PathBuf,
+    ) -> ContainerProviderSandbox {
+        let broker = RuntimeBrokerClient::new(
+            &format!("http://{address}"),
+            "broker-token-0123456789abcdef0123456789".into(),
+            ResourceOwner::Provider,
+        )
+        .unwrap();
+        ContainerProviderSandbox {
+            broker,
+            container: "factory-provider-00000000-0000-0000-0000-000000000000".into(),
+            socket,
+            session_dir: session_dir.to_path_buf(),
+            base_url: String::new(),
+            password: String::new(),
+            tasks: SandboxTasks::new(),
+            egress: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn container_stop_fails_closed_when_status_is_unavailable() {
+        let session_dir =
+            std::env::temp_dir().join(format!("sb-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let socket = session_dir.join("provider.sock");
+        std::fs::write(&socket, b"sock").unwrap();
+        let (address, server) = fake_broker(
+            503,
+            serde_json::json!({"code":"RUNTIME_ERROR","error":"broker unavailable"}),
+            204,
+        )
+        .await;
+        let sandbox = test_container_sandbox(address, &session_dir, socket);
+        let error = sandbox
+            .stop()
+            .await
+            .expect_err("unavailable status is not absence");
+        assert!(
+            error.to_string().contains("absence could not be confirmed"),
+            "{error}"
+        );
+        server.abort();
+        let _ = std::fs::remove_dir_all(session_dir);
+    }
+
+    #[tokio::test]
+    async fn container_stop_fails_closed_when_socket_or_container_removal_fails() {
+        let session_dir =
+            std::env::temp_dir().join(format!("sb-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let socket = session_dir.join("provider.sock");
+        std::fs::create_dir(&socket).unwrap();
+        let (address, server) = fake_broker(
+            200,
+            serde_json::json!({"container":"c","status":"absent","exitCode":0}),
+            204,
+        )
+        .await;
+        let sandbox = test_container_sandbox(address, &session_dir, socket.clone());
+        let error = sandbox
+            .stop()
+            .await
+            .expect_err("socket removal must be confirmed");
+        assert!(error.to_string().contains("socket removal"), "{error}");
+        assert!(
+            socket.exists(),
+            "a directory at the socket path must stay visible"
+        );
+        server.abort();
+        let _ = std::fs::remove_dir_all(session_dir);
+
+        let session_dir =
+            std::env::temp_dir().join(format!("sb-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let socket = session_dir.join("provider.sock");
+        std::fs::write(&socket, b"sock").unwrap();
+        let (address, server) = fake_broker(
+            200,
+            serde_json::json!({"container":"c","status":"absent","exitCode":0}),
+            500,
+        )
+        .await;
+        let sandbox = test_container_sandbox(address, &session_dir, socket);
+        let error = sandbox
+            .stop()
+            .await
+            .expect_err("container removal must be confirmed");
+        assert!(error.to_string().contains("cleanup failed"), "{error}");
+        server.abort();
+        let _ = std::fs::remove_dir_all(session_dir);
+    }
+
+    #[tokio::test]
+    async fn container_stop_accepts_explicit_absence_and_missing_socket() {
+        let session_dir =
+            std::env::temp_dir().join(format!("sb-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let socket = session_dir.join("provider.sock");
+        std::fs::write(&socket, b"sock").unwrap();
+        let (address, server) = fake_broker(
+            200,
+            serde_json::json!({"container":"c","status":"exited","exitCode":0}),
+            204,
+        )
+        .await;
+        let sandbox = test_container_sandbox(address, &session_dir, socket.clone());
+        sandbox.stop().await.expect("confirmed exited container");
+        assert!(!socket.exists());
+        server.abort();
+
+        let socket = session_dir.join("already-absent.sock");
+        let (address, server) =
+            fake_broker(404, serde_json::json!({"error":"not found"}), 204).await;
+        let sandbox = test_container_sandbox(address, &session_dir, socket);
+        sandbox
+            .stop()
+            .await
+            .expect("explicit broker 404 confirms absence");
+        server.abort();
+        let _ = std::fs::remove_dir_all(session_dir);
     }
 
     #[test]

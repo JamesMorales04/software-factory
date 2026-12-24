@@ -1,6 +1,8 @@
 # Containerized trusted Worker. It holds the provider credential, mediates tool
 # calls with the Supervisor and requests provider containers from the runtime
-# broker. It contains no provider executable.
+# broker. It contains no provider executable, no role prompt source and no
+# skill store: Core delivers the frozen prompt bundle, exact output schema and
+# pinned skill revisions in each claim assignment.
 
 ARG RUST_VERSION=1.90.0
 FROM rust:${RUST_VERSION}-bookworm AS builder

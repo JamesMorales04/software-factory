@@ -51,22 +51,9 @@
           "name": "Real recovery e2e-recovery",
           "description": "Pre-run binding for the real generation-2 recovery scenario; the canonical deterministic profile; no turns, attempts, cumulative tokens or monetary cap",
           "category": "BALANCED",
-          "roles": {
-            "lead": {
-              "provider": "opencode-go",
-              "model": "deepseek-v4.1-flash",
-              "reasoning": "medium"
-            },
-            "implementer": {
-              "provider": "opencode-go",
-              "model": "deepseek-v4.1-flash",
-              "reasoning": "medium"
-            },
-            "semanticReviewer": {
-              "provider": "opencode-go",
-              "model": "deepseek-v4.1-flash",
-              "reasoning": "medium"
-            }
+          "review_policy": {
+            "minimumMode": "COMBINED",
+            "requiredSpecializations": []
           },
           "operations": {
             "modelRequestTimeoutSecs": 300,

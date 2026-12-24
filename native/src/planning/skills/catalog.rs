@@ -1,19 +1,27 @@
-//! Curated, source-cited technology packs used when no persisted revision is
-//! available. The catalog is intentionally bounded and deterministic; every
-//! entry cites official documentation and carries a review deadline.
+//! Frozen legacy seed of curated, source-cited technology packs used by the
+//! planning artifact when no persisted canonical revision is available.
 //!
-//! A catalog entry is context only. It never grants tools, authority or a
+//! Do not add implementation/domain skills here: the catalog is frozen at 65
+//! entries. New domain skills are authored only by the Librarian
+//! `skill-author` flow and stored as immutable `SkillRevision` rows. Every
+//! entry is advisory context only; it never grants tools, authority or a
 //! planning lane, and it cannot replace an owner decision.
 
+#[cfg(test)]
 use crate::planning::{SkillPack, SkillReviewBasis};
 
 /// Date on which every cited source URL was checked for availability.
+#[cfg(test)]
 pub const BUILTIN_SOURCE_CHECKED_AT: &str = "2026-11-09T00:00:00Z";
 /// Date on which the curated packs below were reviewed against the cited
 /// source sections. Packs without an entry in `content_review` remain
 /// source-availability-only and blocking.
+#[cfg(test)]
 pub const BUILTIN_CONTENT_REVIEWED_AT: &str = "2026-11-09T00:00:00Z";
+#[cfg(test)]
 pub const BUILTIN_REVIEW_AFTER: &str = "2027-02-07T00:00:00Z";
+#[cfg(test)]
+pub const BUILTIN_CATALOG_FROZEN_LEN: usize = 65;
 
 /// Canonical technology names covered by the curated catalog. The list is used
 /// by the refresh scheduler and by coverage tests; keep it sorted and free of
@@ -86,6 +94,7 @@ pub const BUILTIN_TECHNOLOGIES: &[&str] = &[
     "yarn",
 ];
 
+#[cfg(test)]
 fn pack(
     technology: &str,
     sources: &[&str],
@@ -124,9 +133,9 @@ fn pack(
     }
 }
 
-/// Curated packs for the technologies the Factory supports. These are not a
-/// substitute for refreshing upstream documentation; `review_after` forces a
-/// periodic review.
+/// Archived legacy catalog retained for frozen-evidence tests only. Active
+/// planning and refresh classification use canonical `skill_revisions`.
+#[cfg(test)]
 pub fn builtin_skill_pack(technology: &str) -> Option<SkillPack> {
     let mut pack = match technology.to_ascii_lowercase().as_str() {
         "actix-web" => pack(
@@ -925,6 +934,7 @@ pub fn builtin_skill_pack(technology: &str) -> Option<SkillPack> {
 /// Each scope names the official section headings checked on
 /// `BUILTIN_CONTENT_REVIEWED_AT`; packs not listed here remain
 /// source-availability-only and blocking.
+#[cfg(test)]
 fn content_review(technology: &str) -> Option<(&'static str, &'static [&'static str])> {
     let review = match technology {
         "rust" => (
@@ -1047,6 +1057,7 @@ fn content_review(technology: &str) -> Option<(&'static str, &'static [&'static 
     Some(review)
 }
 
+#[cfg(test)]
 fn apply_content_review(pack: &mut SkillPack) {
     let Some((scope, sections)) = content_review(&pack.technology) else {
         return;

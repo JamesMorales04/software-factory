@@ -1,10 +1,11 @@
 // Fixture-core Chromium acceptance for the Factory Office agent-role settings.
 //
 // This journey starts the real Office Vite app and drives Chromium through the
-// complete Agents settings surface. Every /core-api response comes from a
-// stateful deterministic fixture in this file; no real Core, provider, model or
-// credential is contacted and no paid inference runs. The manifest marks the
-// evidence as fixture-only and not independent acceptance.
+// complete Agents settings surface. Explicitly listed read/write endpoints are
+// answered from a stateful deterministic fixture in this file; unlisted Core
+// requests are not intercepted. No real Core, provider, model or credential is
+// contacted and no paid inference runs. The manifest marks the evidence as
+// fixture-only and not independent acceptance.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -65,6 +66,28 @@ function findChromium() {
 }
 
 const NOW = "2026-11-26T10:00:00Z";
+
+async function nextLayoutFrame(targetPage) {
+  await targetPage.evaluate(
+    () =>
+      new Promise((resolvePromise) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolvePromise));
+      }),
+  );
+}
+
+async function waitForRefreshIdle(targetPage) {
+  await targetPage.waitForFunction(() => {
+    const button = Array.from(document.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === "Refresh",
+    );
+    return (
+      Boolean(button) &&
+      !button.disabled &&
+      !document.body.textContent?.includes("Refreshing agent configuration")
+    );
+  });
+}
 const workspace = (patch = {}) => ({
   enabled: true,
   provider: "opencode-go",
@@ -320,47 +343,40 @@ addRole(
   { sortOrder: 8 },
 );
 addRole(
-  "semantic_reviewer",
-  "Semantic Reviewer",
+  "reviewer",
+  "Reviewer",
   "REVIEW",
   "REVIEW",
   workspace({ toolPack: "REVIEW", maxConcurrency: 8 }),
   { sortOrder: 9 },
 );
 addRole(
-  "reviewer_functional",
-  "Functional Reviewer",
-  "REVIEW",
-  "REVIEW",
-  workspace({ toolPack: "REVIEW", maxConcurrency: 8 }),
-  { sortOrder: 10 },
-);
-for (const [index, [role, label]] of [
-  ["reviewer_architecture", "Architecture Reviewer"],
-  ["reviewer_code_quality", "Code Quality Reviewer"],
-  ["reviewer_security", "Security Reviewer"],
-  ["reviewer_testing", "Testing Reviewer"],
-  ["reviewer_operability", "Operability Reviewer"],
-].entries()) {
-  addRole(role, label, "REVIEW", "REVIEW", seeded("REVIEW"), {
-    source: "SEEDED_DEFAULT",
-    isDefault: true,
-    revision: 1,
-    sortOrder: 11 + index,
-  });
-}
-addRole(
-  "supervisor",
-  "Supervisor",
+  "operation_manager",
+  "Operation Manager",
   "SUPERVISION",
   "SUPERVISION",
   seeded("SUPERVISION"),
-  { source: "SEEDED_DEFAULT", isDefault: true, revision: 1, sortOrder: 16 },
+  {
+    source: "SEEDED_DEFAULT",
+    isDefault: true,
+    revision: 1,
+    sortOrder: 10,
+  },
 );
+state.roles.reviewer.reviewerSpecializationOverrides = [
+  {
+    specialization: "security",
+    provider: "codex",
+    model: "gpt-6-luna",
+    thinking: "high",
+    revision: 1,
+    source: "EXPLICIT",
+    updatedAt: NOW,
+  },
+];
 
 state.supervisor = {
   effectivePolicy: {
-    enabled: false,
     triggers: {
       stageTransition: true,
       failedAttemptsThreshold: 3,
@@ -374,7 +390,6 @@ state.supervisor = {
     escalateToOwner: true,
   },
   defaultPolicy: {
-    enabled: false,
     triggers: {
       stageTransition: true,
       failedAttemptsThreshold: 3,
@@ -393,7 +408,7 @@ state.supervisor = {
   currentUpdatedAt: "2026-11-25T09:00:00Z",
   defaultRevision: 1,
   defaultUpdatedAt: "2026-11-25T09:00:00Z",
-  route: state.roles.supervisor,
+  route: state.roles.operation_manager,
 };
 
 function capabilityFor(provider, model) {
@@ -464,7 +479,7 @@ function recompute(role) {
 }
 
 for (const role of Object.values(state.roles)) recompute(role);
-state.supervisor.route = state.roles.supervisor;
+state.supervisor.route = state.roles.operation_manager;
 
 function json(route, body, status = 200) {
   return route.fulfill({
@@ -525,6 +540,77 @@ async function mockCore(route) {
       runtime: state.runtime,
       supervisor: state.supervisor,
     });
+
+  const overrideMatch = path.match(
+    /^\/agent-roles\/reviewer\/overrides\/([^/]+)$/,
+  );
+  if (overrideMatch) {
+    const specialization = decodeURIComponent(overrideMatch[1]);
+    const reviewer = state.roles.reviewer;
+    const overrides = reviewer.reviewerSpecializationOverrides ?? [];
+    const current = overrides.find(
+      (entry) => entry.specialization === specialization,
+    );
+    if (request.method() === "PUT") {
+      const body = request.postDataJSON();
+      if ((current?.revision ?? null) !== body.expectedRevision) {
+        return json(
+          route,
+          {
+            error: "reviewer route override revision is stale",
+            code: "AGENT_ROLE_REVISION_STALE",
+          },
+          409,
+        );
+      }
+      if (
+        !state.capabilities.some(
+          (entry) =>
+            entry.provider === body.provider && entry.model === body.model,
+        )
+      ) {
+        return json(
+          route,
+          {
+            error: "reviewer override model capability is unknown",
+            code: "AGENT_ROLE_INVALID",
+          },
+          400,
+        );
+      }
+      const saved = {
+        specialization,
+        provider: body.provider,
+        model: body.model,
+        thinking: body.thinking,
+        revision: (current?.revision ?? 0) + 1,
+        source: "EXPLICIT",
+        updatedAt: NOW,
+      };
+      reviewer.reviewerSpecializationOverrides = [
+        ...overrides.filter((entry) => entry.specialization !== specialization),
+        saved,
+      ];
+      return json(route, saved);
+    }
+    if (request.method() === "DELETE") {
+      const body = request.postDataJSON();
+      if (!current || current.revision !== body.expectedRevision) {
+        return json(
+          route,
+          {
+            error: "reviewer route override revision is stale",
+            code: "AGENT_ROLE_REVISION_STALE",
+          },
+          409,
+        );
+      }
+      reviewer.reviewerSpecializationOverrides = overrides.filter(
+        (entry) => entry.specialization !== specialization,
+      );
+      return route.fulfill({ status: 204 });
+    }
+  }
 
   const roleAudit = path.match(/^\/agent-roles\/([^/]+)\/audit$/);
   if (roleAudit) {
@@ -587,7 +673,7 @@ async function mockCore(route) {
       role.revision += 1;
       role.currentUpdatedAt = NOW;
       recompute(role);
-      if (roleName === "supervisor") state.supervisor.route = role;
+      if (roleName === "operation_manager") state.supervisor.route = role;
       return json(route, role);
     }
     if (request.method() === "POST" && roleMatch[2] === "/reset") {
@@ -597,7 +683,7 @@ async function mockCore(route) {
       role.revision += 1;
       role.currentUpdatedAt = NOW;
       recompute(role);
-      state.supervisor.route = state.roles.supervisor;
+      state.supervisor.route = state.roles.operation_manager;
       return json(route, role);
     }
   }
@@ -712,7 +798,7 @@ async function mockCore(route) {
       source: "EXPLICIT",
       isDefault: false,
       currentUpdatedAt: NOW,
-      route: state.roles.supervisor,
+      route: state.roles.operation_manager,
     };
     return json(route, state.supervisor);
   }
@@ -727,7 +813,7 @@ async function mockCore(route) {
       source: "DEFAULT",
       isDefault: true,
       currentUpdatedAt: NOW,
-      route: state.roles.supervisor,
+      route: state.roles.operation_manager,
     };
     return json(route, state.supervisor);
   }
@@ -858,7 +944,18 @@ try {
     localStorage.setItem("factory-office-theme", "light");
     localStorage.setItem("factory-office-density", "comfortable");
   });
-  await context.route("**/core-api/**", mockCore);
+  // Fixture scope: only the agent-role settings endpoints below are mocked;
+  // any other Core request is left visible to fail loudly.
+  const fixturePatterns = [
+    /^\/core-api\/(setup\/status|auth\/session|health|agent-policies|agent-roles|agent-roles\/model-capabilities|agent-policies\/runtime(?:\/reset|\/audit)?|agent-policies\/supervisor(?:\/reset|\/audit)?)$/,
+    /^\/core-api\/agent-roles\/model-capabilities\/probe$/,
+    /^\/core-api\/agent-roles\/[^/]+(?:\/(?:default|reset|audit))?$/,
+    /^\/core-api\/agent-roles\/reviewer\/overrides\/[^/]+$/,
+  ];
+  await context.route(
+    (url) => fixturePatterns.some((pattern) => pattern.test(url.pathname)),
+    mockCore,
+  );
   page = await context.newPage();
   page.on("console", (message) => {
     if (
@@ -898,9 +995,12 @@ try {
 
   await check("matrix", "every seeded role row is visible", async () => {
     const rows = page.locator(".agent-roles-matrix tbody tr");
-    assert.equal(await rows.count(), 16);
+    assert.equal(await rows.count(), 10);
     await page.getByText("Implementer", { exact: true }).waitFor();
-    await page.getByText("Supervisor", { exact: true }).first().waitFor();
+    await page
+      .getByText("Operation Manager", { exact: true })
+      .first()
+      .waitFor();
     assert.ok((await page.getByText("Seeded default").count()) > 0);
     assert.ok((await page.getByText("Implementer policy").count()) > 0);
     assert.ok((await page.getByText("Effective 1 of 2").count()) > 0);
@@ -1036,7 +1136,7 @@ try {
         0,
       );
       await page.getByRole("button", { name: "Refresh" }).first().click();
-      await page.waitForTimeout(150);
+      await waitForRefreshIdle(page);
       assert.equal(
         await page.getByText(/Another operator changed this revision/).count(),
         0,
@@ -1135,6 +1235,39 @@ try {
   });
 
   await check(
+    "reviewer-overrides",
+    "edits and clears reviewer overrides with dropdowns only",
+    async () => {
+      await editRole("Reviewer");
+      const panel = page.getByTestId("reviewer-overrides");
+      const functional = panel.getByTestId("reviewer-override-functional");
+      await functional.getByLabel("Provider").selectOption("codex");
+      await functional.getByLabel("Model").selectOption("gpt-6-luna");
+      await functional.getByLabel("Thinking").selectOption("high");
+      await functional.getByRole("button", { name: "Save override" }).click();
+      await functional.getByText("Override saved at revision 1.").waitFor();
+      assert.equal(
+        state.roles.reviewer.reviewerSpecializationOverrides.find(
+          (entry) => entry.specialization === "functional",
+        )?.thinking,
+        "high",
+      );
+      const security = panel.getByTestId("reviewer-override-security");
+      await security.getByRole("button", { name: "Clear override" }).click();
+      await security
+        .getByText("Override cleared; inherits the base route.")
+        .waitFor();
+      assert.equal(
+        state.roles.reviewer.reviewerSpecializationOverrides.some(
+          (entry) => entry.specialization === "security",
+        ),
+        false,
+      );
+      assert.equal(await panel.locator("input, textarea").count(), 0);
+    },
+  );
+
+  await check(
     "runtime-policy",
     "renders and saves every runtime field",
     async () => {
@@ -1178,22 +1311,24 @@ try {
   );
 
   await check(
-    "supervisor-route",
-    "policy links to the supervisor route and makes it executable",
+    "operation-manager-route",
+    "supervision policy links to the Operation Manager route and makes it executable",
     async () => {
       const policy = page.getByTestId("agent-supervisor-policy");
       await policy
-        .getByRole("button", { name: "Edit supervisor route" })
+        .getByRole("button", { name: "Edit Operation Manager route" })
         .click();
       const editor = page.getByTestId("agent-role-editor");
-      await editor.getByRole("heading", { name: "Supervisor" }).waitFor();
+      await editor
+        .getByRole("heading", { name: "Operation Manager" })
+        .waitFor();
       await editor.getByLabel("Provider").selectOption("opencode-go");
       await editor.getByLabel("Model").selectOption("deepseek-v4.1-flash");
       await editor.getByRole("checkbox").check();
       await editor.getByRole("button", { name: "Save revision" }).click();
       await page.getByText("Role revision 2 saved.").waitFor();
-      assert.equal(state.roles.supervisor.revision, 2);
-      assert.equal(state.roles.supervisor.executable, true);
+      assert.equal(state.roles.operation_manager.revision, 2);
+      assert.equal(state.roles.operation_manager.executable, true);
       await editor
         .getByRole("button", { name: "Run capability probe" })
         .click();
@@ -1206,11 +1341,13 @@ try {
 
   await check(
     "supervisor-policy",
-    "validates, confirms and saves every field",
+    "validates and saves every supervision policy field",
     async () => {
       const supervisor = page.getByTestId("agent-supervisor-policy");
+      await supervisor
+        .getByText(/Operation supervision is always active/)
+        .waitFor();
       for (const label of [
-        "Enable the operation supervisor",
         "Stage transition",
         "Reviewer blocked",
         "Failed attempts",
@@ -1230,29 +1367,25 @@ try {
         .getByLabel("Repair threshold", { exact: true })
         .uncheck();
       await supervisor.getByLabel("No progress", { exact: true }).uncheck();
-      await supervisor.getByLabel("Enable the operation supervisor").check();
       await supervisor.getByRole("button", { name: "Save revision" }).click();
       await supervisor
-        .getByText("An enabled Supervisor requires at least one trigger.")
+        .getByText("Operation supervision requires at least one trigger.")
         .waitFor();
       await supervisor.getByLabel("Stage transition").check();
       await supervisor.getByRole("button", { name: "Save revision" }).click();
-      await supervisor
-        .getByText(/Enabling the Supervisor authorizes bounded/)
+      await page
+        .getByText("Operation supervision policy revision 2 saved.")
         .waitFor();
-      await supervisor
-        .getByRole("button", { name: "Enable supervisor and save" })
-        .click();
-      await page.getByText("Supervisor policy revision 2 saved.").waitFor();
-      assert.equal(state.supervisor.effectivePolicy.enabled, true);
+      assert.equal("enabled" in state.supervisor.effectivePolicy, false);
       await supervisor
         .getByRole("button", { name: "Reset to default" })
         .click();
       await supervisor.getByRole("button", { name: "Reset role" }).click();
       await page
-        .getByText("Supervisor policy reset to the default revision.")
+        .getByText(
+          "Operation supervision policy reset to the default revision.",
+        )
         .waitFor();
-      assert.equal(state.supervisor.effectivePolicy.enabled, false);
     },
   );
 
@@ -1302,13 +1435,10 @@ try {
       state.delayRolesListMs = 400;
       const refresh = page.getByRole("button", { name: "Refresh" }).first();
       await refresh.click();
-      await page.waitForTimeout(50);
+      await page.getByText(/Refreshing agent configuration/).waitFor();
       assert.equal(await refresh.isDisabled(), true);
-      await page.waitForTimeout(500);
+      await waitForRefreshIdle(page);
       assert.equal(state.rolesListRequests, 1);
-      await page.getByText(/Refreshing agent configuration/).waitFor({
-        state: "detached",
-      });
     },
   );
 
@@ -1359,7 +1489,7 @@ try {
       for (const width of [1440, 834, 390, 320]) {
         currentWidth = width;
         await page.setViewportSize({ width, height: 1100 });
-        await new Promise((resolvePromise) => setTimeout(resolvePromise, 80));
+        await nextLayoutFrame(page);
         await noOverflow(`responsive-${width}`);
         const row = page.locator(".agent-roles-matrix tbody tr").first();
         const display = await row.evaluate(
@@ -1385,7 +1515,7 @@ try {
   const responsiveAxe = [];
   for (const width of [834, 390, 320]) {
     await page.setViewportSize({ width, height: 1100 });
-    await page.waitForTimeout(100);
+    await nextLayoutFrame(page);
     const scan = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
       .analyze();

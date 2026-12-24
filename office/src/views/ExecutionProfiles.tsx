@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Checkbox, Input, Select, Textarea } from "../components/ui/Field";
@@ -14,17 +14,14 @@ import {
   type ExecutionOperationLimits,
   type ExecutionProfile,
   type ExecutionProfileCategory,
-  type ExecutionProfileRole,
   type ExecutionProfileWrite,
   type ExecutionProgressPolicy,
-  type ExecutionReasoningEffort,
+  type ExecutionReviewPolicy,
   type ExecutionRiskClass,
-  type ExecutionRoleRoute,
   type Project,
-  type ProviderModelDiscovery,
-  type ProviderView,
   type ResolvedExecutionProfile,
-  type SupportedExecutionRoute,
+  type ReviewerMode,
+  type ReviewerSpecialization,
 } from "../coreApi";
 import {
   DEFAULT_OPERATION_LIMITS,
@@ -32,28 +29,7 @@ import {
 } from "../executionDefaults";
 import { formatTimestamp } from "../format";
 import { type MessageKey, useI18n } from "../i18n";
-
-const ROLES: {
-  id: ExecutionProfileRole;
-  labelKey: MessageKey;
-  responsibilityKey: MessageKey;
-}[] = [
-  {
-    id: "lead",
-    labelKey: "execProfiles.role.lead",
-    responsibilityKey: "execProfiles.role.leadResponsibility",
-  },
-  {
-    id: "implementer",
-    labelKey: "execProfiles.role.implementer",
-    responsibilityKey: "execProfiles.role.implementerResponsibility",
-  },
-  {
-    id: "semanticReviewer",
-    labelKey: "execProfiles.role.semanticReviewer",
-    responsibilityKey: "execProfiles.role.semanticReviewerResponsibility",
-  },
-];
+import { errorMessage, isStaleConflict } from "../lib/errors";
 
 const CATEGORIES: ExecutionProfileCategory[] = [
   "BUDGET",
@@ -64,17 +40,85 @@ const CATEGORIES: ExecutionProfileCategory[] = [
 
 const RISK_CLASSES: ExecutionRiskClass[] = ["R0", "R1", "R2", "R3"];
 
+const REVIEW_MODES: ReviewerMode[] = ["COMBINED", "INDEPENDENT"];
+
+const REVIEW_SPECIALIZATIONS: Array<{
+  id: ReviewerSpecialization;
+  labelKey: MessageKey;
+}> = [
+  {
+    id: "functional",
+    labelKey: "execProfiles.reviewPolicy.specialization.functional",
+  },
+  {
+    id: "architecture",
+    labelKey: "execProfiles.reviewPolicy.specialization.architecture",
+  },
+  {
+    id: "code_quality",
+    labelKey: "execProfiles.reviewPolicy.specialization.code_quality",
+  },
+  {
+    id: "security",
+    labelKey: "execProfiles.reviewPolicy.specialization.security",
+  },
+  {
+    id: "testing",
+    labelKey: "execProfiles.reviewPolicy.specialization.testing",
+  },
+  {
+    id: "operability",
+    labelKey: "execProfiles.reviewPolicy.specialization.operability",
+  },
+];
+
+const DEFAULT_REVIEW_POLICY: ExecutionReviewPolicy = {
+  minimumMode: "COMBINED",
+  requiredSpecializations: [],
+};
+
 function categoryKey(category: ExecutionProfileCategory): MessageKey {
   return `execProfiles.category.${category}` as MessageKey;
 }
 
-const REASONING: ExecutionReasoningEffort[] = ["low", "medium", "high"];
-
-interface RoleDraft {
-  provider: string;
-  model: string;
-  reasoning: "" | ExecutionReasoningEffort;
-}
+const OPERATION_LIMIT_FIELDS: Array<{
+  field: keyof ExecutionOperationLimits;
+  labelKey: MessageKey;
+  helpKey?: MessageKey;
+  max: number;
+}> = [
+  {
+    field: "modelRequestTimeoutSecs",
+    labelKey: "execProfiles.operations.modelRequestTimeout",
+    helpKey: "execProfiles.operations.modelRequestTimeoutHelp",
+    max: 3_600,
+  },
+  {
+    field: "toolCallTimeoutSecs",
+    labelKey: "execProfiles.operations.toolCallTimeout",
+    max: 3_600,
+  },
+  {
+    field: "maxRequestBytes",
+    labelKey: "execProfiles.operations.maxRequestBytes",
+    max: 64 * 1024 * 1024,
+  },
+  {
+    field: "maxResponseBytes",
+    labelKey: "execProfiles.operations.maxResponseBytes",
+    max: 64 * 1024 * 1024,
+  },
+  {
+    field: "maxGenerationTokens",
+    labelKey: "execProfiles.operations.maxGenerationTokens",
+    max: 1_000_000,
+  },
+  {
+    field: "maxInFlightOperations",
+    labelKey: "execProfiles.operations.maxInFlight",
+    max: 32,
+  },
+];
 
 interface ProfileDraft {
   id: string | null;
@@ -82,77 +126,48 @@ interface ProfileDraft {
   name: string;
   description: string;
   category: ExecutionProfileCategory;
-  roles: Record<ExecutionProfileRole, RoleDraft>;
   operations: ExecutionOperationLimits;
   progress: ExecutionProgressPolicy;
   autoStartEnabled: boolean;
   autoStartRiskClasses: ExecutionRiskClass[];
+  reviewMinimumMode: ReviewerMode;
+  reviewSpecializations: ReviewerSpecialization[];
+  reviewPolicyReported: boolean;
 }
 
-function routeDefaults(routes: SupportedExecutionRoute[]): {
-  provider: string;
-  model: string;
-} {
-  const route = routes[0];
-  return route
-    ? { provider: route.provider, model: route.model }
-    : { provider: "", model: "" };
-}
-
-function newDraft(routes: SupportedExecutionRoute[]): ProfileDraft {
-  const defaultRoute = routeDefaults(routes);
-  const role = (route: { provider: string; model: string }): RoleDraft => ({
-    provider: route.provider,
-    model: route.model,
-    reasoning: "medium",
-  });
+function newDraft(t: ReturnType<typeof useI18n>["t"]): ProfileDraft {
   return {
     id: null,
     expectedRevision: null,
-    name: "Balanced",
-    description: "Default supported routes",
+    name: t("execProfiles.new.defaultName"),
+    description: t("execProfiles.new.defaultDescription"),
     category: "BALANCED",
-    roles: {
-      lead: role(defaultRoute),
-      implementer: role(defaultRoute),
-      semanticReviewer: role(defaultRoute),
-    },
     operations: { ...DEFAULT_OPERATION_LIMITS },
     progress: { ...DEFAULT_PROGRESS_POLICY },
     autoStartEnabled: false,
     autoStartRiskClasses: [],
+    reviewMinimumMode: DEFAULT_REVIEW_POLICY.minimumMode,
+    reviewSpecializations: [...DEFAULT_REVIEW_POLICY.requiredSpecializations],
+    reviewPolicyReported: true,
   };
 }
 
 function draftFromProfile(profile: ExecutionProfile): ProfileDraft {
-  const role = (route: ExecutionRoleRoute): RoleDraft => ({
-    provider: route.provider,
-    model: route.model,
-    reasoning: route.reasoning ?? "",
-  });
+  const review = profile.reviewPolicy ?? DEFAULT_REVIEW_POLICY;
   return {
     id: profile.id,
     expectedRevision: profile.revision,
     name: profile.name,
     description: profile.description,
     category: profile.category,
-    roles: {
-      lead: role(profile.roles.lead),
-      implementer: role(profile.roles.implementer),
-      semanticReviewer: role(profile.roles.semanticReviewer),
-    },
-    operations: { ...(profile.operations ?? DEFAULT_OPERATION_LIMITS) },
-    progress: { ...(profile.progress ?? DEFAULT_PROGRESS_POLICY) },
+    operations: { ...profile.operations },
+    progress: { ...profile.progress },
     autoStartEnabled: profile.autoStart.enabled,
     autoStartRiskClasses: [...profile.autoStart.riskClasses],
-  };
-}
-
-function roleToRoute(role: RoleDraft): ExecutionRoleRoute {
-  return {
-    provider: role.provider,
-    model: role.model,
-    ...(role.reasoning === "" ? {} : { reasoning: role.reasoning }),
+    reviewMinimumMode: review.minimumMode,
+    reviewSpecializations: [...review.requiredSpecializations],
+    reviewPolicyReported:
+      profile.reviewPolicy !== undefined && profile.reviewPolicy !== null,
   };
 }
 
@@ -161,112 +176,23 @@ function draftToWrite(draft: ProfileDraft): ExecutionProfileWrite {
     name: draft.name.trim(),
     description: draft.description.trim(),
     category: draft.category,
-    roles: {
-      lead: roleToRoute(draft.roles.lead),
-      implementer: roleToRoute(draft.roles.implementer),
-      semanticReviewer: roleToRoute(draft.roles.semanticReviewer),
-    },
     operations: { ...draft.operations },
     progress: { ...draft.progress },
     auto_start: {
       enabled: draft.autoStartEnabled,
       risk_classes: [...draft.autoStartRiskClasses].sort(),
     },
+    review_policy: {
+      minimumMode: draft.reviewMinimumMode,
+      requiredSpecializations: REVIEW_SPECIALIZATIONS.map(
+        (specialization) => specialization.id,
+      ).filter((id) => draft.reviewSpecializations.includes(id)),
+    },
   };
-}
-
-type DiscoveryState = Record<
-  string,
-  ProviderModelDiscovery | "loading" | { error: string }
->;
-
-function isDiscovery(
-  value: DiscoveryState[string] | undefined,
-): value is ProviderModelDiscovery {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "status" in value &&
-    "models" in value
-  );
-}
-
-function discoveryError(
-  value: DiscoveryState[string] | undefined,
-): string | null {
-  if (typeof value === "object" && value !== null && "error" in value) {
-    return value.error;
-  }
-  return null;
-}
-
-function uniqueModels(models: string[]): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const model of models) {
-    if (model !== "" && !seen.has(model)) {
-      seen.add(model);
-      result.push(model);
-    }
-  }
-  return result;
-}
-
-function validateModelId(
-  model: string,
-  t: ReturnType<typeof useI18n>["t"],
-): string | null {
-  if (model.trim() === "") return t("execProfiles.validation.modelRequired");
-  if (model.length > 128) return t("execProfiles.validation.modelTooLong");
-  if (model.trim() !== model || /\s/.test(model)) {
-    return t("execProfiles.validation.modelWhitespace");
-  }
-  return null;
-}
-
-function routeSupportWarning(
-  role: { id: ExecutionProfileRole; labelKey: MessageKey },
-  provider: ProviderView | undefined,
-  model: string,
-  discoveredModels: string[],
-  baselineModels: string[],
-  t: ReturnType<typeof useI18n>["t"],
-): string | null {
-  const label = t(role.labelKey);
-  if (provider === undefined) {
-    return t("execProfiles.warning.unknownProvider", { role: label });
-  }
-  if (!provider.configured) {
-    return t("execProfiles.warning.unconfiguredProvider", {
-      role: label,
-      provider: provider.provider,
-    });
-  }
-  if (!provider.enabled) {
-    return t("execProfiles.warning.disabledProvider", {
-      role: label,
-      provider: provider.provider,
-    });
-  }
-  const advertised = uniqueModels([
-    provider.model,
-    ...baselineModels,
-    ...discoveredModels,
-  ]);
-  if (model !== "" && !advertised.includes(model)) {
-    return t("execProfiles.warning.unadvertisedModel", {
-      role: label,
-      model,
-      provider: provider.provider,
-    });
-  }
-  return null;
 }
 
 function validateDraft(
   draft: ProfileDraft,
-  routes: SupportedExecutionRoute[],
-  providers: ProviderView[],
   t: ReturnType<typeof useI18n>["t"],
 ): string | null {
   const name = draft.name.trim();
@@ -278,20 +204,14 @@ function validateDraft(
   if (draft.autoStartEnabled && draft.autoStartRiskClasses.length === 0) {
     return t("execProfiles.validation.riskRequired");
   }
-  const providerIds =
-    providers.length > 0
-      ? providers.map((provider) => provider.provider)
-      : uniqueModels(routes.map((route) => route.provider));
-  for (const role of ROLES) {
-    const value = draft.roles[role.id];
-    if (!providerIds.includes(value.provider)) {
-      return t("execProfiles.validation.providerRequired", {
-        role: t(role.labelKey),
+  for (const operation of OPERATION_LIMIT_FIELDS) {
+    const value = draft.operations[operation.field];
+    if (!Number.isFinite(value) || value < 1 || value > operation.max) {
+      return t("execProfiles.validation.operationRange", {
+        field: t(operation.labelKey),
+        min: 1,
+        max: operation.max,
       });
-    }
-    const modelError = validateModelId(value.model, t);
-    if (modelError) {
-      return `${t(role.labelKey)}: ${modelError}`;
     }
   }
   const progressChecks: Array<[MessageKey, number, number, number]> = [
@@ -337,26 +257,34 @@ function validateDraft(
   return null;
 }
 
-function errorMessage(cause: unknown, fallback: string): string {
-  if (cause instanceof CoreApiError) return cause.message;
-  if (cause instanceof Error && cause.message !== "") return cause.message;
-  return fallback;
+function reviewPolicySummary(
+  profile: ExecutionProfile,
+  t: ReturnType<typeof useI18n>["t"],
+  formatNumber: ReturnType<typeof useI18n>["formatNumber"],
+): string {
+  if (!profile.reviewPolicy) {
+    return t("execProfiles.reviewPolicy.unavailable");
+  }
+  const mode =
+    profile.reviewPolicy.minimumMode === "INDEPENDENT"
+      ? t("execProfiles.reviewPolicy.mode.INDEPENDENT")
+      : t("execProfiles.reviewPolicy.mode.COMBINED");
+  const specializations = profile.reviewPolicy.requiredSpecializations;
+  const names =
+    specializations.length === 0
+      ? t("execProfiles.reviewPolicy.none")
+      : specializations.join(", ");
+  return t("execProfiles.reviewPolicy.summary", {
+    mode,
+    count: formatNumber(specializations.length),
+    specializations: names,
+  });
 }
 
 export function ExecutionProfiles() {
-  const { t } = useI18n();
+  const { t, formatNumber, locale } = useI18n();
   const [profiles, setProfiles] = useState<ExecutionProfile[]>([]);
-  const [routes, setRoutes] = useState<SupportedExecutionRoute[]>([]);
-  const [providers, setProviders] = useState<ProviderView[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [discovery, setDiscovery] = useState<DiscoveryState>({});
-  const [modelFilters, setModelFilters] = useState<
-    Record<ExecutionProfileRole, string>
-  >({ lead: "", implementer: "", semanticReviewer: "" });
-  const [manualModel, setManualModel] = useState<
-    Record<ExecutionProfileRole, boolean>
-  >({ lead: false, implementer: false, semanticReviewer: false });
-  const requestedDiscovery = useRef(new Set<string>());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -374,14 +302,11 @@ export function ExecutionProfiles() {
 
   const load = useCallback(async () => {
     try {
-      const [list, projectList, providerList] = await Promise.all([
+      const [list, projectList] = await Promise.all([
         coreApi.listExecutionProfiles(),
         coreApi.listProjects(),
-        coreApi.listProviders(),
       ]);
       setProfiles(list.profiles);
-      setRoutes(list.supportedRoutes);
-      setProviders(providerList.providers);
       setProjects(projectList);
       setLastLoadedAt(new Date().toISOString());
       setLoaded(true);
@@ -390,27 +315,6 @@ export function ExecutionProfiles() {
       setError(errorMessage(cause, t("execProfiles.error.load")));
     }
   }, [t]);
-
-  const discoverProvider = useCallback(
-    async (provider: string) => {
-      if (provider === "" || requestedDiscovery.current.has(provider)) return;
-      requestedDiscovery.current.add(provider);
-      setDiscovery((current) => ({ ...current, [provider]: "loading" }));
-      try {
-        const result = await coreApi.listProviderModels(provider);
-        setDiscovery((current) => ({ ...current, [provider]: result }));
-      } catch (cause) {
-        requestedDiscovery.current.delete(provider);
-        setDiscovery((current) => ({
-          ...current,
-          [provider]: {
-            error: errorMessage(cause, t("execProfiles.error.discovery")),
-          },
-        }));
-      }
-    },
-    [t],
-  );
 
   useEffect(() => {
     void load();
@@ -454,93 +358,6 @@ export function ExecutionProfiles() {
     void refreshResolution();
   }, [refreshResolution]);
 
-  useEffect(() => {
-    if (!draft) return;
-    for (const role of ROLES) {
-      const provider = draft.roles[role.id].provider;
-      if (provider !== "") void discoverProvider(provider);
-    }
-  }, [draft, discoverProvider]);
-
-  function baselineModels(provider: string): string[] {
-    return routes
-      .filter((route) => route.provider === provider)
-      .map((route) => route.model);
-  }
-
-  function discoveredModels(provider: string): string[] {
-    const entry = discovery[provider];
-    return isDiscovery(entry) && entry.status === "AVAILABLE"
-      ? entry.models
-      : [];
-  }
-
-  function modelOptions(provider: string, current: string): string[] {
-    const configured = providers.find(
-      (candidate) => candidate.provider === provider,
-    );
-    return uniqueModels([
-      ...(configured?.model ? [configured.model] : []),
-      ...baselineModels(provider),
-      ...discoveredModels(provider),
-      ...(current !== "" ? [current] : []),
-    ]);
-  }
-
-  function providerOptions(): { value: string; label: string }[] {
-    if (providers.length > 0) {
-      return providers.map((provider) => ({
-        value: provider.provider,
-        label: provider.displayName,
-      }));
-    }
-    return uniqueModels(routes.map((route) => route.provider)).map(
-      (provider) => ({ value: provider, label: provider }),
-    );
-  }
-
-  function changeRoleProvider(role: ExecutionProfileRole, provider: string) {
-    const nextModel = modelOptions(provider, "")[0] ?? "";
-    setManualModel((current) => ({ ...current, [role]: false }));
-    setModelFilters((current) => ({ ...current, [role]: "" }));
-    updateRole(role, { provider, model: nextModel });
-    void discoverProvider(provider);
-  }
-
-  function draftWarnings(): string[] {
-    if (!draft) return [];
-    const warnings: string[] = [];
-    for (const role of ROLES) {
-      const value = draft.roles[role.id];
-      const provider = providers.find(
-        (candidate) => candidate.provider === value.provider,
-      );
-      const warning = routeSupportWarning(
-        role,
-        provider,
-        value.model,
-        discoveredModels(value.provider),
-        baselineModels(value.provider),
-        t,
-      );
-      if (warning) warnings.push(warning);
-    }
-    return warnings;
-  }
-
-  function updateRole(role: ExecutionProfileRole, patch: Partial<RoleDraft>) {
-    setDraft((current) => {
-      if (!current) return current;
-      return {
-        ...current,
-        roles: {
-          ...current.roles,
-          [role]: { ...current.roles[role], ...patch },
-        },
-      };
-    });
-  }
-
   function updateProgress(patch: Partial<ExecutionProgressPolicy>) {
     setDraft((current) =>
       current
@@ -549,13 +366,15 @@ export function ExecutionProfiles() {
     );
   }
 
-  function resetRoleInputs() {
-    setModelFilters({ lead: "", implementer: "", semanticReviewer: "" });
-    setManualModel({
-      lead: false,
-      implementer: false,
-      semanticReviewer: false,
-    });
+  function updateOperation(
+    field: keyof ExecutionOperationLimits,
+    value: number,
+  ) {
+    setDraft((current) =>
+      current
+        ? { ...current, operations: { ...current.operations, [field]: value } }
+        : current,
+    );
   }
 
   function selectProfile(profile: ExecutionProfile) {
@@ -564,16 +383,14 @@ export function ExecutionProfiles() {
     setFormError(null);
     setStale(false);
     setNotice(null);
-    resetRoleInputs();
   }
 
   function startNewProfile() {
     setSelectedId(null);
-    setDraft(newDraft(routes));
+    setDraft(newDraft(t));
     setFormError(null);
     setStale(false);
     setNotice(null);
-    resetRoleInputs();
   }
 
   async function reloadCurrentRevision() {
@@ -601,7 +418,7 @@ export function ExecutionProfiles() {
     setFormError(null);
     setNotice(null);
     setError(null);
-    const validation = validateDraft(draft, routes, providers, t);
+    const validation = validateDraft(draft, t);
     if (validation) {
       setFormError(validation);
       return;
@@ -623,18 +440,17 @@ export function ExecutionProfiles() {
         t("execProfiles.notice.saved", {
           name: saved.name,
           revision: saved.revision,
-          state: saved.executable
-            ? t("execProfiles.state.executable")
-            : t("execProfiles.state.draftNotExecutable"),
+          state:
+            saved.executable === false
+              ? t("execProfiles.state.draftNotExecutable")
+              : saved.executable === true
+                ? t("execProfiles.state.executable")
+                : t("execProfiles.state.notReported"),
         }),
       );
       await load();
     } catch (cause) {
-      if (
-        cause instanceof CoreApiError &&
-        cause.status === 409 &&
-        cause.message.includes("stale")
-      ) {
+      if (isStaleConflict(cause, "EXECUTION_PROFILE_STALE")) {
         setStale(true);
         setFormError(null);
       } else {
@@ -736,7 +552,7 @@ export function ExecutionProfiles() {
             <Button
               variant="primary"
               size="sm"
-              disabled={busy || routes.length === 0}
+              disabled={busy}
               onClick={startNewProfile}
             >
               {t("execProfiles.newProfile")}
@@ -748,12 +564,18 @@ export function ExecutionProfiles() {
         </div>
 
         <p className="muted">
+          <span className="ui-visually-hidden">
+            {t("execProfiles.metaAria", {
+              date: lastLoadedAt ? formatTimestamp(lastLoadedAt, locale) : "—",
+              projects: projects.length,
+            })}
+          </span>
           {t("execProfiles.meta", {
-            date: lastLoadedAt ? formatTimestamp(lastLoadedAt) : "—",
-            routes: routes.length,
-            providers: providers.length,
+            date: lastLoadedAt ? formatTimestamp(lastLoadedAt, locale) : "—",
+            projects: projects.length,
           })}
         </p>
+        <p className="muted">{t("execProfiles.routeSourceNote")}</p>
 
         {error && (
           <div className="ui-callout ui-callout--danger" role="alert">
@@ -772,7 +594,7 @@ export function ExecutionProfiles() {
             action={
               <Button
                 variant="primary"
-                disabled={busy || routes.length === 0}
+                disabled={busy}
                 onClick={startNewProfile}
               >
                 {t("execProfiles.emptyAction")}
@@ -781,11 +603,12 @@ export function ExecutionProfiles() {
           />
         ) : (
           <div className="execution-profiles-table">
-            <table>
+            <table aria-label={t("execProfiles.table.aria")}>
               <thead>
                 <tr>
                   <th scope="col">{t("execProfiles.table.profile")}</th>
                   <th scope="col">{t("execProfiles.table.category")}</th>
+                  <th scope="col">{t("execProfiles.table.reviewPolicy")}</th>
                   <th scope="col">{t("execProfiles.table.revision")}</th>
                   <th scope="col">{t("execProfiles.table.hash")}</th>
                   <th scope="col">{t("execProfiles.table.executable")}</th>
@@ -803,22 +626,14 @@ export function ExecutionProfiles() {
                           {profile.description}
                         </span>
                       )}
-                      <span className="execution-profile-routes">
-                        {ROLES.map((role) => (
-                          <span key={role.id}>
-                            {t(role.labelKey)}:{" "}
-                            <code>
-                              {profile.roles[role.id].provider}/
-                              {profile.roles[role.id].model}
-                            </code>
-                          </span>
-                        ))}
-                      </span>
                     </th>
                     <td data-label={t("execProfiles.table.category")}>
                       <Badge tone="neutral">
                         {t(categoryKey(profile.category))}
                       </Badge>
+                    </td>
+                    <td data-label={t("execProfiles.table.reviewPolicy")}>
+                      {reviewPolicySummary(profile, t, formatNumber)}
                     </td>
                     <td data-label={t("execProfiles.table.revision")}>
                       {profile.revision}
@@ -832,15 +647,23 @@ export function ExecutionProfiles() {
                       </code>
                     </td>
                     <td data-label={t("execProfiles.table.executable")}>
-                      <Badge
-                        tone={profile.executable ? "success" : "attention"}
-                      >
-                        {profile.executable ? "EXECUTABLE" : "DRAFT"}
-                      </Badge>
-                      {profile.warnings.length > 0 && (
+                      {profile.executable === undefined ? (
+                        <Badge tone="neutral">
+                          {t("execProfiles.state.notReported")}
+                        </Badge>
+                      ) : (
+                        <Badge
+                          tone={profile.executable ? "success" : "attention"}
+                        >
+                          {profile.executable
+                            ? t("execProfiles.badge.executable")
+                            : t("execProfiles.badge.draft")}
+                        </Badge>
+                      )}
+                      {(profile.warnings?.length ?? 0) > 0 && (
                         <span className="execution-profile-role-note">
                           {t("execProfiles.table.warnings", {
-                            count: profile.warnings.length,
+                            count: profile.warnings?.length ?? 0,
                           })}
                         </span>
                       )}
@@ -887,11 +710,15 @@ export function ExecutionProfiles() {
           >
             <h3>{t("execProfiles.defaults.title")}</h3>
             <div className="execution-profile-meta">
-              <Badge
-                tone={selectedProfile.executable ? "success" : "attention"}
-              >
-                {selectedProfile.executable ? "EXECUTABLE" : "DRAFT"}
-              </Badge>
+              {selectedProfile.executable !== undefined && (
+                <Badge
+                  tone={selectedProfile.executable ? "success" : "attention"}
+                >
+                  {selectedProfile.executable
+                    ? t("execProfiles.badge.executable")
+                    : t("execProfiles.badge.draft")}
+                </Badge>
+              )}
               <span>
                 {t("execProfiles.defaults.revision")}{" "}
                 <strong>{selectedProfile.revision}</strong>
@@ -907,30 +734,19 @@ export function ExecutionProfiles() {
                 </code>
               </span>
             </div>
-            {selectedProfile.warnings.length > 0 && (
+            <p className="muted">
+              {reviewPolicySummary(selectedProfile, t, formatNumber)}
+            </p>
+            {(selectedProfile.warnings?.length ?? 0) > 0 && (
               <div className="ui-callout ui-callout--attention" role="status">
                 <p>{t("execProfiles.defaults.warning")}</p>
                 <ul>
-                  {selectedProfile.warnings.map((warning) => (
+                  {selectedProfile.warnings?.map((warning) => (
                     <li key={warning}>{warning}</li>
                   ))}
                 </ul>
               </div>
             )}
-            <ul className="execution-profile-routes">
-              {ROLES.map((role) => {
-                const route = selectedProfile.roles[role.id];
-                return (
-                  <li key={role.id}>
-                    <strong>{t(role.labelKey)}</strong>{" "}
-                    <code>
-                      {route.provider}/{route.model}
-                    </code>
-                    {route.reasoning ? ` · ${route.reasoning}` : ""}
-                  </li>
-                );
-              })}
-            </ul>
             <div className="execution-profile-default-actions">
               <div className="row">
                 {selectedProfile.globalDefault ? (
@@ -945,7 +761,7 @@ export function ExecutionProfiles() {
                   </Button>
                 ) : (
                   <Button
-                    disabled={busy || !selectedProfile.executable}
+                    disabled={busy || selectedProfile.executable === false}
                     onClick={() => {
                       if (selectedProfile)
                         void setDefault(selectedProfile, "global");
@@ -991,7 +807,7 @@ export function ExecutionProfiles() {
                     </Button>
                   ) : (
                     <Button
-                      disabled={busy || !selectedProfile.executable}
+                      disabled={busy || selectedProfile.executable === false}
                       onClick={() => {
                         if (selectedProfile)
                           void setDefault(selectedProfile, "project");
@@ -1075,16 +891,7 @@ export function ExecutionProfiles() {
                 {formError}
               </p>
             )}
-            {draftWarnings().length > 0 && (
-              <div className="ui-callout ui-callout--attention" role="status">
-                <p>{t("execProfiles.editor.draftWarning")}</p>
-                <ul>
-                  {draftWarnings().map((warning) => (
-                    <li key={warning}>{warning}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
+
             <div className="grid-2">
               <Input
                 label={t("execProfiles.editor.name")}
@@ -1133,229 +940,100 @@ export function ExecutionProfiles() {
                 )
               }
             />
+            <p className="muted">{t("execProfiles.editor.routesMoved")}</p>
 
-            <section aria-label={t("execProfiles.matrix.aria")}>
-              <div className="section-heading">
-                <div>
-                  <h3>{t("execProfiles.matrix.title")}</h3>
-                  <span className="muted">{t("execProfiles.matrix.hint")}</span>
+            <section
+              className="execution-profile-review-policy"
+              aria-label={t("execProfiles.reviewPolicy.title")}
+            >
+              <h3>{t("execProfiles.reviewPolicy.title")}</h3>
+              <p className="muted">{t("execProfiles.reviewPolicy.hint")}</p>
+              {!draft.reviewPolicyReported && (
+                <p className="ui-callout ui-callout--attention" role="status">
+                  {t("execProfiles.reviewPolicy.missing")}
+                </p>
+              )}
+              <Select
+                label={t("execProfiles.reviewPolicy.minimumMode")}
+                value={draft.reviewMinimumMode}
+                help={t("execProfiles.reviewPolicy.modeHelp")}
+                onChange={(event) =>
+                  setDraft((current) =>
+                    current
+                      ? {
+                          ...current,
+                          reviewMinimumMode: event.target.value as ReviewerMode,
+                        }
+                      : current,
+                  )
+                }
+              >
+                {REVIEW_MODES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {t(`execProfiles.reviewPolicy.mode.${mode}` as MessageKey)}
+                  </option>
+                ))}
+              </Select>
+              <fieldset className="agent-role-fields">
+                <legend>
+                  {t("execProfiles.reviewPolicy.specializations")}
+                </legend>
+                <div className="settings-checks">
+                  {REVIEW_SPECIALIZATIONS.map((specialization) => (
+                    <Checkbox
+                      key={specialization.id}
+                      label={t(specialization.labelKey)}
+                      checked={draft.reviewSpecializations.includes(
+                        specialization.id,
+                      )}
+                      onChange={(event) =>
+                        setDraft((current) => {
+                          if (!current) return current;
+                          const selected = new Set(
+                            current.reviewSpecializations,
+                          );
+                          if (event.target.checked) {
+                            selected.add(specialization.id);
+                          } else {
+                            selected.delete(specialization.id);
+                          }
+                          return {
+                            ...current,
+                            reviewSpecializations: REVIEW_SPECIALIZATIONS.map(
+                              (entry) => entry.id,
+                            ).filter((id) => selected.has(id)),
+                          };
+                        })
+                      }
+                    />
+                  ))}
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    requestedDiscovery.current.clear();
-                    for (const role of ROLES) {
-                      void discoverProvider(draft.roles[role.id].provider);
-                    }
-                  }}
-                >
-                  {t("execProfiles.matrix.refresh")}
-                </Button>
-              </div>
-              <div className="execution-profile-matrix">
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">{t("execProfiles.matrix.role")}</th>
-                      <th scope="col">{t("execProfiles.matrix.provider")}</th>
-                      <th scope="col">{t("execProfiles.matrix.model")}</th>
-                      <th scope="col">{t("execProfiles.matrix.reasoning")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ROLES.map((role) => {
-                      const value = draft.roles[role.id];
-                      const provider = providers.find(
-                        (candidate) => candidate.provider === value.provider,
-                      );
-                      const entry = discovery[value.provider];
-                      const error = discoveryError(entry);
-                      const filter = modelFilters[role.id].toLowerCase();
-                      const options = modelOptions(
-                        value.provider,
-                        value.model,
-                      ).sort((left, right) => left.localeCompare(right));
-                      const filtered =
-                        filter === ""
-                          ? options
-                          : options.filter((model) =>
-                              model.toLowerCase().includes(filter),
-                            );
-                      const manual = manualModel[role.id];
-                      const configured = provider?.configured === true;
-                      return (
-                        <tr key={role.id}>
-                          <th scope="row">
-                            <strong>{t(role.labelKey)}</strong>
-                            <span className="execution-profile-role-note">
-                              {t(role.responsibilityKey)}
-                            </span>
-                          </th>
-                          <td>
-                            <Select
-                              label={t("execProfiles.matrix.providerLabel", {
-                                role: t(role.labelKey),
-                              })}
-                              value={value.provider}
-                              onChange={(event) =>
-                                changeRoleProvider(role.id, event.target.value)
-                              }
-                            >
-                              {providerOptions().map((option) => (
-                                <option key={option.value} value={option.value}>
-                                  {option.label}
-                                </option>
-                              ))}
-                              {!providerOptions().some(
-                                (option) => option.value === value.provider,
-                              ) && (
-                                <option value={value.provider}>
-                                  {t("execProfiles.matrix.notConfigured", {
-                                    provider: value.provider,
-                                  })}
-                                </option>
-                              )}
-                            </Select>
-                            <span className="execution-profile-role-note">
-                              {entry === "loading"
-                                ? t("execProfiles.matrix.discovering")
-                                : error
-                                  ? t(
-                                      "execProfiles.matrix.catalogUnavailable",
-                                      {
-                                        error,
-                                      },
-                                    )
-                                  : isDiscovery(entry)
-                                    ? entry.status === "AVAILABLE"
-                                      ? t("execProfiles.matrix.discovered", {
-                                          count: entry.models.length,
-                                        })
-                                      : t(
-                                          "execProfiles.matrix.discoveryUnavailable",
-                                          { detail: entry.detail },
-                                        )
-                                    : configured
-                                      ? t(
-                                          "execProfiles.matrix.catalogNotLoaded",
-                                        )
-                                      : t(
-                                          "execProfiles.matrix.providerUnconfigured",
-                                        )}
-                            </span>
-                          </td>
-                          <td>
-                            {!manual && (
-                              <>
-                                <Input
-                                  label={t("execProfiles.matrix.searchModels", {
-                                    role: t(role.labelKey),
-                                  })}
-                                  value={modelFilters[role.id]}
-                                  placeholder={t(
-                                    "execProfiles.matrix.filterPlaceholder",
-                                  )}
-                                  onChange={(event) =>
-                                    setModelFilters((current) => ({
-                                      ...current,
-                                      [role.id]: event.target.value,
-                                    }))
-                                  }
-                                />
-                                <Select
-                                  label={t("execProfiles.matrix.modelLabel", {
-                                    role: t(role.labelKey),
-                                  })}
-                                  value={value.model}
-                                  onChange={(event) =>
-                                    updateRole(role.id, {
-                                      model: event.target.value,
-                                    })
-                                  }
-                                >
-                                  {filtered.length === 0 && (
-                                    <option value={value.model}>
-                                      {value.model === ""
-                                        ? t(
-                                            "execProfiles.matrix.noAdvertisedModel",
-                                          )
-                                        : t("execProfiles.matrix.unverified", {
-                                            model: value.model,
-                                          })}
-                                    </option>
-                                  )}
-                                  {filtered.map((model) => (
-                                    <option key={model} value={model}>
-                                      {model}
-                                    </option>
-                                  ))}
-                                </Select>
-                              </>
-                            )}
-                            {manual && (
-                              <Input
-                                label={t("execProfiles.matrix.manualLabel", {
-                                  role: t(role.labelKey),
-                                })}
-                                value={value.model}
-                                placeholder="provider-model-id"
-                                help={t("execProfiles.matrix.manualHelp")}
-                                onChange={(event) =>
-                                  updateRole(role.id, {
-                                    model: event.target.value,
-                                  })
-                                }
-                              />
-                            )}
-                            <Checkbox
-                              label={t("execProfiles.matrix.manualToggle", {
-                                role: t(role.labelKey),
-                              })}
-                              checked={manual}
-                              onChange={(event) =>
-                                setManualModel((current) => ({
-                                  ...current,
-                                  [role.id]: event.target.checked,
-                                }))
-                              }
-                            />
-                          </td>
-                          <td>
-                            <Select
-                              label={t("execProfiles.matrix.reasoningLabel", {
-                                role: t(role.labelKey),
-                              })}
-                              value={value.reasoning}
-                              onChange={(event) =>
-                                updateRole(role.id, {
-                                  reasoning: event.target
-                                    .value as RoleDraft["reasoning"],
-                                })
-                              }
-                            >
-                              <option value="">
-                                {t("execProfiles.matrix.providerDefault")}
-                              </option>
-                              {REASONING.map((reasoning) => (
-                                <option key={reasoning} value={reasoning}>
-                                  {reasoning}
-                                </option>
-                              ))}
-                            </Select>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              </fieldset>
             </section>
 
             <details className="settings-advanced execution-profile-advanced">
               <summary>{t("execProfiles.advanced.title")}</summary>
               <p className="muted">{t("execProfiles.advanced.hint")}</p>
+              <h4>{t("execProfiles.operations.title")}</h4>
+              <div className="grid-2">
+                {OPERATION_LIMIT_FIELDS.map((operation) => (
+                  <Input
+                    key={operation.field}
+                    label={t(operation.labelKey)}
+                    type="number"
+                    min={1}
+                    max={operation.max}
+                    value={draft.operations[operation.field]}
+                    help={operation.helpKey ? t(operation.helpKey) : undefined}
+                    onChange={(event) =>
+                      updateOperation(
+                        operation.field,
+                        Number(event.target.value),
+                      )
+                    }
+                  />
+                ))}
+              </div>
               <h4>{t("execProfiles.progress.title")}</h4>
               <p className="muted">{t("execProfiles.progress.hint")}</p>
               <Checkbox

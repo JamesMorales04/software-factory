@@ -56,11 +56,16 @@ const REVIEWER_TOKEN: &str = "reviewer-token-1234567890123456789012";
 const ATTEMPT_GRANT_KEY: &str = "attempt-grant-key-0123456789abcdef";
 const SUPERVISOR_CAPABILITY_KEY: &str = "capability-key-0123456789abcdef0";
 const SUPERVISOR_TOKEN: &str = "supervisor-token-123456789012345678901234";
+const SUPERVISOR_WORKER_TOKEN: &str = "supervisor-worker-token-12345678901234567890";
 const FIXTURE_IMAGE: &str = "test/image:1";
+
+const FIXTURE_ROLE_PROVIDER: &str = "opencode";
+const FIXTURE_ROLE_MODEL: &str = "deepseek-v4.1-flash";
 
 struct CoreProcess {
     child: Child,
     log: PathBuf,
+    database: PathBuf,
 }
 
 impl CoreProcess {
@@ -119,6 +124,7 @@ impl CoreProcess {
         Self {
             child,
             log: log.to_path_buf(),
+            database: database.to_path_buf(),
         }
     }
 
@@ -143,7 +149,7 @@ impl CoreProcess {
         port: u16,
         log: &Path,
         model_url: &str,
-        codex_review: bool,
+        _codex_review: bool,
     ) -> Self {
         let file = File::create(log).expect("core log");
         let mut command = Command::new(env!("CARGO_BIN_EXE_factory-core"));
@@ -168,13 +174,11 @@ impl CoreProcess {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(file));
-        if codex_review {
-            command.env("FACTORY_ENABLE_CODEX_REVIEW", "1");
-        }
         let child = command.spawn().expect("spawn factory-core");
         Self {
             child,
             log: log.to_path_buf(),
+            database: database.to_path_buf(),
         }
     }
 
@@ -213,6 +217,7 @@ impl SupervisorProcess {
         let mut command = Command::new(env!("CARGO_BIN_EXE_factory-supervisor"));
         command
             .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+            .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
             .env("FACTORY_CORE_URL", spec.core_url)
             .env("FACTORY_ATTEMPT_GRANT_KEY", ATTEMPT_GRANT_KEY)
             .env(
@@ -263,6 +268,66 @@ fn free_port() -> u16 {
         .port()
 }
 
+fn provider_session_root() -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let name = format!("fp{}-{nanos}", std::process::id());
+    let root = std::env::temp_dir().join(&name);
+    // The confined provider binds `<root>/<uuid>/provider.sock`; a Unix socket
+    // pathname is limited to 107 bytes. Fall back to the short pre-created
+    // directory when TMPDIR is too deep for the appended identity and name.
+    if root.to_string_lossy().len() + 1 + 36 + "/provider.sock".len() <= 107 {
+        root
+    } else {
+        PathBuf::from("/tmp/opencode").join(name)
+    }
+}
+
+async fn open_seed_database(database: &Path) -> factory_native::db::Database {
+    let mut delay = Duration::from_millis(100);
+    for attempt in 0..10 {
+        match factory_native::db::Database::open(database).await {
+            Ok(db) => return db,
+            Err(factory_native::db::Error::Busy) if attempt < 9 => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(1));
+            }
+            Err(error) => panic!("open database to seed fixture role routes: {error:?}"),
+        }
+    }
+    panic!("open database to seed fixture role routes remained Busy");
+}
+
+async fn seed_agent_role_routes(database: &Path, overrides: &[(&str, &str, &str)]) {
+    let db = open_seed_database(database).await;
+    let views = retry_busy!("read fixture role routes", db.agent_role_views());
+    for role in factory_native::agent_roles::SEEDED_ROLES {
+        let override_route = overrides
+            .iter()
+            .find(|(override_role, _, _)| *override_role == role)
+            .map(|(_, provider, model)| (*provider, *model));
+        let desired = override_route.unwrap_or((FIXTURE_ROLE_PROVIDER, FIXTURE_ROLE_MODEL));
+        let current = views.iter().find(|view| view.role == role);
+        let satisfied = current.is_some_and(|view| {
+            view.executable
+                && view.blockers.is_empty()
+                && (override_route.is_none()
+                    || (view.effective_route.provider == desired.0
+                        && view.effective_route.model == desired.1))
+        });
+        if satisfied {
+            continue;
+        }
+        retry_busy!(
+            "seed fixture role route",
+            db.seed_agent_role_route_fixture(role, desired.0, desired.1)
+        );
+    }
+    db.close().await;
+}
+
 async fn wait_healthy(client: &reqwest::Client, base: &str, core: &mut CoreProcess) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -273,6 +338,7 @@ async fn wait_healthy(client: &reqwest::Client, base: &str, core: &mut CoreProce
         if let Ok(response) = client.get(format!("{base}/health")).send().await
             && response.status() == StatusCode::OK
         {
+            seed_agent_role_routes(&core.database, &[]).await;
             return;
         }
         if Instant::now() >= deadline {
@@ -1019,7 +1085,7 @@ async fn fixture_campaign_dispatches_candidate_and_gate_without_provider() {
         .env("FACTORY_WORKER_ID", "worker-e2e")
         .env("FACTORY_WORKER_REGISTRATION_KEY", "registration-key-e2e")
         .env("FACTORY_SUPERVISOR_URL", &supervisor_url)
-        .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", fixture_image)
         .env("FACTORY_WORKER_ONCE", "1")
         .env("FACTORY_FIXTURE_FILE", "src/fixture.txt")
@@ -1252,9 +1318,9 @@ async fn drive_fixture_campaign_to_candidate(
         format!("{base_url}/campaigns/{campaign_id}/authorize"),
         Some(v2_fixture_authorization(
             &format!("{suffix}-auth"),
-            "semantic-review-delegation",
-            "semantic-review-e2e",
-            "deterministic semantic review fixture",
+            "deterministic-review-delegation",
+            "deterministic-review-e2e",
+            "deterministic review fixture",
         )),
     )
     .await;
@@ -1282,7 +1348,7 @@ async fn drive_fixture_campaign_to_candidate(
     assert!(attempt["id"].is_string());
 
     let worker_log = File::create(
-        std::env::temp_dir().join(format!("factory-semantic-review-worker-{suffix}.log")),
+        std::env::temp_dir().join(format!("factory-deterministic-review-worker-{suffix}.log")),
     )
     .unwrap();
     let worker_status = Command::new(env!("CARGO_BIN_EXE_factory-worker"))
@@ -1294,7 +1360,7 @@ async fn drive_fixture_campaign_to_candidate(
             format!("registration-{suffix}"),
         )
         .env("FACTORY_SUPERVISOR_URL", supervisor_url)
-        .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", image)
         .env("FACTORY_WORKER_ONCE", "1")
         .env("FACTORY_FIXTURE_FILE", "src/fixture.txt")
@@ -1430,8 +1496,7 @@ async fn admit_test_campaign(database: &Path, campaign_id: &str) {
 
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_reject_malformed_output()
- {
+async fn reviewer_process_is_deterministic_and_never_calls_the_model_gateway() {
     use axum::{Router, routing::post};
     use std::sync::{Arc, Mutex};
 
@@ -1449,6 +1514,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
             "usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30,"cost_micros":25}
         }))
     }
+
     let model_content = Arc::new(Mutex::new(String::new()));
     let model_calls = Arc::new(Mutex::new(0));
     let model_app = Router::new()
@@ -1464,7 +1530,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     });
 
     let root = std::env::temp_dir().join(format!(
-        "factory-e2e-semantic-review-{}-{}",
+        "factory-e2e-deterministic-review-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1475,17 +1541,19 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     let repository = root.join("repo");
     std::fs::create_dir(&repository).unwrap();
     git(&repository, &["init", "-q"]);
-    git(&repository, &["config", "user.name", "Semantic Review E2E"]);
     git(
         &repository,
-        &["config", "user.email", "semantic-review@example.invalid"],
+        &["config", "user.name", "Deterministic Review E2E"],
     );
-    std::fs::write(
-        repository.join("seed.txt"),
-        "seed
-",
-    )
-    .unwrap();
+    git(
+        &repository,
+        &[
+            "config",
+            "user.email",
+            "deterministic-review@example.invalid",
+        ],
+    );
+    std::fs::write(repository.join("seed.txt"), "seed\n").unwrap();
     git(&repository, &["add", "seed.txt"]);
     git(&repository, &["commit", "-qm", "seed"]);
 
@@ -1503,21 +1571,12 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
         .build()
         .unwrap();
     wait_healthy(&client, &base_url, &mut core).await;
-    operator(
-        &client,
-        reqwest::Method::PUT,
-        format!("{base_url}/settings/runtime"),
-        Some(json!({
-            "semanticReviewEnabled": true
-        })),
-    )
-    .await;
 
     let project: Value = operator(
         &client,
         reqwest::Method::POST,
         format!("{base_url}/projects"),
-        Some(json!({"repository": repository, "idempotency_key": "semantic-review-project"})),
+        Some(json!({"repository": repository, "idempotency_key": "deterministic-review-project"})),
     )
     .await
     .json()
@@ -1548,8 +1607,7 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
         FIXTURE_IMAGE,
         "first",
         "Add the bounded fixture content.",
-        "fixture candidate
-",
+        "fixture candidate\n",
     )
     .await;
     run_fixture_verifier(
@@ -1581,14 +1639,25 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
     )
     .await;
     admit_test_campaign(&database, &first.campaign_id).await;
+
+    let calls_before = *model_calls.lock().unwrap();
+    // A legacy mechanism selector in the process environment must have no
+    // effect: the reviewer process is deterministic and never renders a prompt
+    // or calls `/model/calls` or the model gateway.
     run_reviewer_with(
         &root,
         &base_url,
         &first.candidate_id,
-        "semantic-reviewer-model",
+        "reviewer-process",
         "reviewer-first.log",
         Some("MODEL"),
     );
+    assert_eq!(
+        *model_calls.lock().unwrap(),
+        calls_before,
+        "reviewer process must not call the model gateway"
+    );
+
     let gate: Value = operator(
         &client,
         reqwest::Method::GET,
@@ -1621,186 +1690,21 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
         .unwrap()
         .clone();
     assert_eq!(reviewer["result"], "PASS");
-    assert_eq!(reviewer["mechanism"], "MODEL");
-    assert_eq!(reviewer["model_provider"], "opencode");
-    assert_eq!(reviewer["model_name"], "deepseek-v4.1-flash");
-    assert_eq!(reviewer["input_tokens"], 10);
-    assert_eq!(reviewer["output_tokens"], 20);
-    assert_eq!(reviewer["total_tokens"], 30);
-    assert_eq!(reviewer["cost_micros"], 25);
-    assert_eq!(reviewer["usage_known"], true);
-    let reservation_id = reviewer["model_reservation_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    assert_eq!(reviewer["mechanism"], "DETERMINISTIC");
+    assert_eq!(reviewer["commit_sha"], first.commit_sha);
+    assert_eq!(reviewer["tree_sha"], first.tree_sha);
+    assert_eq!(reviewer["model_reservation_id"], "");
+
     let ledger = factory_native::db::Database::open(&database).await.unwrap();
     let calls = ledger
         .model_calls_for_scope(&first.candidate_id)
         .await
         .unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].reservation_id, reservation_id);
-    assert_eq!(calls[0].state, "SETTLED");
-    assert_eq!(
-        calls[0].role,
-        factory_native::db::ModelCallRole::SemanticReviewer
-    );
-    assert_eq!(calls[0].input_tokens, 10);
-    assert_eq!(calls[0].output_tokens, 20);
-    assert_eq!(calls[0].cost_micros, 25);
-    ledger.close().await;
-
-    let second = drive_fixture_campaign_to_candidate(
-        &client,
-        &base_url,
-        &project_id,
-        &supervisor_url,
-        FIXTURE_IMAGE,
-        "second",
-        "Add a second bounded fixture content.",
-        "fixture candidate two
-",
-    )
-    .await;
-    run_fixture_verifier(
-        &root,
-        &base_url,
-        &second.candidate_id,
-        "verifier-process",
-        "second",
-        FIXTURE_IMAGE,
-    )
-    .await;
-    *model_content.lock().unwrap() = r#"{"verdict":"approve"}"#.into();
-    admit_test_campaign(&database, &second.campaign_id).await;
-    run_reviewer_with(
-        &root,
-        &base_url,
-        &second.candidate_id,
-        "semantic-reviewer-model",
-        "reviewer-second.log",
-        Some("MODEL"),
-    );
-    let gate: Value = operator(
-        &client,
-        reqwest::Method::GET,
-        format!("{base_url}/quality/candidates/{}/gate", second.candidate_id),
-        None,
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    assert_ne!(gate["outcome"], "ACCEPTED", "{gate}");
-    let receipts: Value = operator(
-        &client,
-        reqwest::Method::GET,
-        format!(
-            "{base_url}/quality/candidates/{}/receipts",
-            second.candidate_id
-        ),
-        None,
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    let reviewer = receipts
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|receipt| receipt["role"] == "reviewer")
-        .unwrap()
-        .clone();
-    assert_eq!(reviewer["result"], "FAIL");
-    assert_eq!(reviewer["mechanism"], "MODEL");
     assert!(
-        reviewer["findings"]
-            .as_array()
-            .is_some_and(|findings| !findings.is_empty())
+        calls.is_empty(),
+        "deterministic reviewer must not create a model call reservation"
     );
-    assert_eq!(*model_calls.lock().unwrap(), 2);
-
-    let third = drive_fixture_campaign_to_candidate(
-        &client,
-        &base_url,
-        &project_id,
-        &supervisor_url,
-        FIXTURE_IMAGE,
-        "third",
-        "Add a third bounded fixture content.",
-        "fixture candidate three
-",
-    )
-    .await;
-    run_fixture_verifier(
-        &root,
-        &base_url,
-        &third.candidate_id,
-        "verifier-process",
-        "third",
-        FIXTURE_IMAGE,
-    )
-    .await;
-    seed_test_provider(
-        &database,
-        "codex",
-        "codex-app-server",
-        "gpt-6-luna",
-        "https://api.openai.com/v1",
-    )
-    .await;
-    admit_test_campaign(&database, &third.campaign_id).await;
-    run_reviewer_with(
-        &root,
-        &base_url,
-        &third.candidate_id,
-        "semantic-reviewer-codex",
-        "reviewer-third.log",
-        Some("CODEX_APP_SERVER"),
-    );
-    let gate: Value = operator(
-        &client,
-        reqwest::Method::GET,
-        format!("{base_url}/quality/candidates/{}/gate", third.candidate_id),
-        None,
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    assert_eq!(gate["outcome"], "ACCEPTED", "{gate}");
-    let receipts: Value = operator(
-        &client,
-        reqwest::Method::GET,
-        format!(
-            "{base_url}/quality/candidates/{}/receipts",
-            third.candidate_id
-        ),
-        None,
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    let reviewer = receipts
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|receipt| receipt["role"] == "reviewer")
-        .unwrap()
-        .clone();
-    assert_eq!(reviewer["result"], "PASS");
-    assert_eq!(reviewer["mechanism"], "CODEX_APP_SERVER");
-    assert_eq!(reviewer["model_provider"], "codex");
-    assert_eq!(reviewer["model_name"], "gpt-6-luna");
-    assert_eq!(reviewer["model_reservation_id"], "");
-    assert_eq!(reviewer["usage_known"], true);
-    assert_eq!(reviewer["input_tokens"], 120);
-    assert_eq!(reviewer["output_tokens"], 80);
-    assert_eq!(reviewer["total_tokens"], 200);
-    assert_eq!(reviewer["cost_micros"], 0);
-    assert_eq!(*model_calls.lock().unwrap(), 2);
+    ledger.close().await;
 
     supervisor.stop();
     model_server.abort();
@@ -1812,7 +1716,6 @@ async fn semantic_reviewer_model_and_codex_modes_bind_findings_provenance_and_re
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_lead_start_dispatches_through_supervisor_to_accepted_gate() {
     use axum::{Router, routing::post};
-    use factory_native::lead::{ActionBinding, ActionStatus, ProjectConfig};
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone)]
@@ -2013,24 +1916,40 @@ async fn model_lead_start_dispatches_through_supervisor_to_accepted_gate() {
     let request_id = lead["id"].as_str().unwrap().to_owned();
     #[cfg(feature = "test-support")]
     admit_test_campaign(&database, &request_id).await;
-    let project_config: ProjectConfig = serde_json::from_value(config.clone()).unwrap();
-    let action_spec: factory_native::db::ActionSpec =
-        serde_json::from_value(action["spec"].clone()).unwrap();
-    let (assessment, _) = factory_native::lead::fixture_lead_assessment(
-        &request_id,
-        &project_config,
-        &ActionBinding {
-            id: action_id.clone(),
-            project_id: project_id.clone(),
-            status: ActionStatus::Pending,
+    let triage_decision = json!({
+        "requestKind": "CHANGE",
+        "route": "DIRECT",
+        "assurance": "STANDARD",
+        "stack": {
+            "languages": ["rust"],
+            "frameworks": [],
+            "runtimes": [],
+            "packageManagers": ["cargo"],
+            "buildTools": ["cargo"],
+            "data": [],
+            "testFrameworks": [],
+            "browser": [],
+            "infra": [],
+            "securitySensitive": [],
+            "conventions": ["cargo workspace"],
+            "evidenceRefs": ["Cargo.toml"],
+            "confidence": "low",
+            "unknowns": []
         },
-        &action_spec,
-        "Implement the fixture.",
-        &grant,
-        chrono::Utc::now(),
-    )
-    .unwrap();
-    *model_content.lock().unwrap() = serde_json::to_string(&assessment).unwrap();
+        "files": ["src/provider.txt"],
+        "domains": [],
+        "risk": "low",
+        "expectedWorkUnits": 1,
+        "ambiguous": false,
+        "architectureUncertainty": false,
+        "crossModule": false,
+        "publicContract": false,
+        "dataOrSchema": false,
+        "securityBoundary": false,
+        "skillNeeds": [],
+        "unknowns": []
+    });
+    *model_content.lock().unwrap() = serde_json::to_string(&triage_decision).unwrap();
 
     let assessed = operator(
         &client,
@@ -2138,6 +2057,55 @@ async fn model_lead_start_dispatches_through_supervisor_to_accepted_gate() {
     assert_eq!(projected_calls[0]["state"], "SETTLED");
     assert_eq!(projected_calls[0]["input_tokens"], 10);
     assert_eq!(projected_calls[0]["output_tokens"], 20);
+    // Explicit start resolves executable units from a validated Planner
+    // WorkGraph, or from a legacy frozen proposal for pre-cutover standalone
+    // Lead requests (which have no unified-intake planning row). This disposable
+    // fixture keeps the legacy proposal-unit shape so the test stays focused on
+    // the MODEL assessment, ledger, authorization and start; WorkGraph planning
+    // is covered by the unified-intake tests. The model assessment records an
+    // empty-units proposal by contract, so the fixture rewrites that row after
+    // dropping the immutability trigger in this test-only database.
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx_sqlite::SqliteConnectOptions::new()
+                .filename(&database)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+    sqlx::query::query("DROP TRIGGER IF EXISTS lead_proposals_immutable_update")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (proposal_id, proposal_json): (String, String) =
+        sqlx::query_as::query_as("SELECT id,proposal_json FROM lead_proposals WHERE request_id=?1")
+            .bind(&request_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut proposal: factory_native::lead::LeadPlanProposal =
+        serde_json::from_str(&proposal_json).unwrap();
+    proposal.work_units = vec![factory_native::lead::LeadWorkUnit {
+        id: "implementation".into(),
+        kind: factory_native::lead::WorkUnitKind::Implementation,
+        description: "Implement the fixture.".into(),
+        depends_on: Vec::new(),
+        allowed_paths: vec!["src".into()],
+        capabilities: vec!["repository-edit".into(), "generic-toolchain".into()],
+        acceptance_criteria: Vec::new(),
+        negative_cases: Vec::new(),
+    }];
+    let updated_proposal = serde_json::to_string(&proposal).unwrap();
+    let updated_proposal_hash = proposal.content_hash();
+    sqlx::query::query("UPDATE lead_proposals SET proposal_json=?1,proposal_hash=?2 WHERE id=?3")
+        .bind(&updated_proposal)
+        .bind(&updated_proposal_hash)
+        .bind(&proposal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
     let frozen = operator(
         &client,
         reqwest::Method::POST,
@@ -2224,8 +2192,10 @@ async fn model_lead_start_dispatches_through_supervisor_to_accepted_gate() {
         )),
     )
     .await;
-    assert_eq!(started_response.status(), StatusCode::CREATED);
-    let started: Value = started_response.json().await.unwrap();
+    let started_status = started_response.status();
+    let started_body = started_response.text().await.unwrap_or_default();
+    assert_eq!(started_status, StatusCode::CREATED, "{started_body}");
+    let started: Value = serde_json::from_str(&started_body).unwrap();
     let attempt_id = started["attempt"]["id"].as_str().unwrap().to_owned();
     assert_eq!(started["campaign"]["status"], "AUTHORIZED");
     let campaign_id = started["campaign"]["id"].as_str().unwrap().to_owned();
@@ -2273,14 +2243,7 @@ async fn model_lead_start_dispatches_through_supervisor_to_accepted_gate() {
     });
     wait_supervisor(&client, &supervisor_url, &mut supervisor).await;
 
-    let provider_session_root = std::env::temp_dir().join(format!(
-        "fp-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let provider_session_root = provider_session_root();
     let worker_log = File::create(root.join("worker.log")).unwrap();
     let worker_status = Command::new(env!("CARGO_BIN_EXE_factory-worker"))
         .env("FACTORY_CORE_URL", &base_url)
@@ -2288,7 +2251,7 @@ async fn model_lead_start_dispatches_through_supervisor_to_accepted_gate() {
         .env("FACTORY_WORKER_ID", "lead-worker")
         .env("FACTORY_WORKER_REGISTRATION_KEY", "lead-registration")
         .env("FACTORY_SUPERVISOR_URL", &supervisor_url)
-        .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_WORKER_ONCE", "1")
         .env("FACTORY_PROVIDER_SANDBOX", "bwrap")
@@ -2551,8 +2514,10 @@ async fn parallel_workgraph_reaches_accepted_on_integrated_candidate() {
         None,
     )
     .await;
-    assert_eq!(started_response.status(), StatusCode::CREATED);
-    let started: Value = started_response.json().await.unwrap();
+    let started_status = started_response.status();
+    let started_body = started_response.text().await.unwrap_or_default();
+    assert_eq!(started_status, StatusCode::CREATED, "{started_body}");
+    let started: Value = serde_json::from_str(&started_body).unwrap();
     assert_eq!(started["campaign"]["status"], "AUTHORIZED");
 
     let supervisor_port = free_port();
@@ -2586,7 +2551,7 @@ async fn parallel_workgraph_reaches_accepted_on_integrated_candidate() {
                 "integration-registration",
             )
             .env("FACTORY_SUPERVISOR_URL", &supervisor_url)
-            .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+            .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
             .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
             .env("FACTORY_WORKER_ONCE", "1")
             .env("FACTORY_FIXTURE_MAP", &fixture_map)
@@ -2629,7 +2594,7 @@ async fn parallel_workgraph_reaches_accepted_on_integrated_candidate() {
             "integration-registration",
         )
         .env("FACTORY_SUPERVISOR_URL", &supervisor_url)
-        .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_WORKER_ONCE", "1")
         .stdin(Stdio::null())
@@ -3026,7 +2991,7 @@ async fn restarted_fanin_workgraph_reaches_accepted_on_integrated_base() {
                 .env("FACTORY_WORKER_ID", "fanin-worker")
                 .env("FACTORY_WORKER_REGISTRATION_KEY", "fanin-registration")
                 .env("FACTORY_SUPERVISOR_URL", supervisor_url)
-                .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+                .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
                 .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
                 .env("FACTORY_WORKER_ONCE", "1")
                 .stdin(Stdio::null())
@@ -3350,7 +3315,7 @@ async fn failed_fanin_dependency_is_not_dispatched() {
                     "failed-dependency-registration",
                 )
                 .env("FACTORY_SUPERVISOR_URL", supervisor_url)
-                .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+                .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
                 .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
                 .env("FACTORY_WORKER_ONCE", "1")
                 .stdin(Stdio::null())
@@ -3652,7 +3617,7 @@ async fn failed_fanin_integration_propagates_without_dependent_dispatch() {
                     "integration-failure-registration",
                 )
                 .env("FACTORY_SUPERVISOR_URL", supervisor_url)
-                .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+                .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
                 .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
                 .env("FACTORY_WORKER_ONCE", "1")
                 .stdin(Stdio::null())
@@ -4279,14 +4244,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
     });
     wait_supervisor(&client, &supervisor_url, &mut supervisor).await;
 
-    let provider_session_root = std::env::temp_dir().join(format!(
-        "fp-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let provider_session_root = provider_session_root();
     let worker_log = File::create(root.join("provider-worker.log")).unwrap();
     let worker_status = Command::new(env!("CARGO_BIN_EXE_factory-worker"))
         .env("FACTORY_CORE_URL", &base_url)
@@ -4294,7 +4252,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
         .env("FACTORY_WORKER_ID", "provider-worker")
         .env("FACTORY_WORKER_REGISTRATION_KEY", "provider-registration")
         .env("FACTORY_SUPERVISOR_URL", &supervisor_url)
-        .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_PROVIDER_SANDBOX", "bwrap")
         .env(
@@ -4589,6 +4547,7 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
         "FACTORY_PROVIDER_PASSWORD",
         "FACTORY_OPERATOR_TOKEN",
         "FACTORY_SUPERVISOR_TOKEN",
+        "FACTORY_SUPERVISOR_WORKER_TOKEN",
         "FACTORY_WORKER_BOOTSTRAP_TOKEN",
         "FACTORY_CORE_URL",
     ] {
@@ -4626,7 +4585,15 @@ async fn provider_backed_campaign_reaches_accepted_gate_with_source_and_tools() 
     assert_eq!(session.2, 400);
     assert_eq!(session.3, 1);
     assert_eq!(session.4, 40);
-    assert_eq!(session.5.as_deref(), Some("session_delete_verified_absent"));
+    assert!(
+        session
+            .5
+            .as_deref()
+            .is_some_and(|receipt| receipt == "sandbox_process_identity_absent"
+                || receipt == "sandbox_process_terminated_verified"),
+        "confined cleanup must report its real verified absence receipt: {:?}",
+        session.5
+    );
     let turns: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as::query_as(
         "SELECT state,input_tokens,output_tokens,total_tokens,cost_micros
          FROM provider_turn_reservations
@@ -5008,7 +4975,7 @@ async fn codex_fixture_runs_a_mediated_tool_turn_and_records_core_accounting() {
         .env("FACTORY_WORKER_ID", "codex-worker")
         .env("FACTORY_WORKER_REGISTRATION_KEY", "codex-registration")
         .env("FACTORY_SUPERVISOR_URL", &supervisor_url)
-        .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_PROVIDER_SANDBOX", "bwrap")
         .env("FACTORY_PROVIDER_KIND", "codex-app-server")
@@ -5314,7 +5281,7 @@ async fn codex_real_executable_reaches_a_candidate_and_binds_upstream_requests()
         .env("FACTORY_WORKER_ID", "codex-worker")
         .env("FACTORY_WORKER_REGISTRATION_KEY", "codex-registration")
         .env("FACTORY_SUPERVISOR_URL", &supervisor_url)
-        .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
         .env("FACTORY_WORKER_FIXTURE_IMAGE", FIXTURE_IMAGE)
         .env("FACTORY_PROVIDER_SANDBOX", "bwrap")
         .env("FACTORY_PROVIDER_KIND", "codex-app-server")
@@ -5699,7 +5666,7 @@ async fn recovery_worker_cleans_an_orphaned_provider_session_after_restart() {
         .env("FACTORY_WORKER_ID", "recovery-worker")
         .env("FACTORY_WORKER_REGISTRATION_KEY", "recovery-registration")
         .env("FACTORY_SUPERVISOR_URL", "http://127.0.0.1:1")
-        .env("FACTORY_SUPERVISOR_TOKEN", SUPERVISOR_TOKEN)
+        .env("FACTORY_SUPERVISOR_WORKER_TOKEN", SUPERVISOR_WORKER_TOKEN)
         .env("FACTORY_PROVIDER_SANDBOX", "unconfined")
         .env("FACTORY_ALLOW_UNCONFINED_PROVIDER", "1")
         .env("FACTORY_PROVIDER_BASE_URL", &provider_url)
@@ -6218,6 +6185,14 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
         "deepseek-v4.1-flash",
     )
     .await;
+    seed_agent_role_routes(
+        &database,
+        &[
+            ("lead", "opencode-go", "deepseek-v4.1-flash"),
+            ("implementer", "opencode-go", "deepseek-v4.1-flash"),
+        ],
+    )
+    .await;
 
     let profile_response = operator(
         &client,
@@ -6227,11 +6202,6 @@ async fn core_startup_consumer_enqueues_authorized_repair_once_and_records_refus
             "name": "Autonomous R0",
             "description": "startup repair consumer fixture",
             "category": "BALANCED",
-            "roles": {
-                "lead": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
-                "implementer": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"},
-                "semanticReviewer": {"provider": "opencode-go", "model": "deepseek-v4.1-flash"}
-            },
             "operations": {
                 "modelRequestTimeoutSecs": 300,
                 "toolCallTimeoutSecs": 600,

@@ -1,15 +1,11 @@
-import { type ReactNode, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { ErrorState, LoadingState, Panel } from "../components/ui/Surface";
-import { CoreApiError, coreApi, type RequestFundingStatus } from "../coreApi";
+import { coreApi, type RequestFundingStatus } from "../coreApi";
+import { useCoreResource } from "../hooks/useCoreResource";
 import { useI18n } from "../i18n";
-
-type FundingLoadState =
-  | { kind: "loading" }
-  | { kind: "unavailable" }
-  | { kind: "error"; message: string }
-  | { kind: "ready"; data: RequestFundingStatus };
+import { errorMessage } from "../lib/errors";
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -61,69 +57,41 @@ export function FundingReadinessPanel({
   refreshKey?: string | null;
 }) {
   const { t } = useI18n();
-  const [state, setState] = useState<FundingLoadState>({ kind: "loading" });
-  const [reload, setReload] = useState(0);
-  const loadKey = `${requestId}:${refreshKey ?? ""}:${reload}`;
-
-  useEffect(() => {
-    void loadKey;
-    let active = true;
-    setState({ kind: "loading" });
-    coreApi
-      .getIntakeFundingReadiness(requestId)
-      .then((data) => {
-        if (active) setState({ kind: "ready", data });
-      })
-      .catch((cause) => {
-        if (!active) return;
-        if (cause instanceof CoreApiError && cause.status === 404) {
-          setState({ kind: "unavailable" });
-          return;
-        }
-        setState({
-          kind: "error",
-          message:
-            cause instanceof Error ? cause.message : t("request.funding.error"),
-        });
-      });
-    return () => {
-      active = false;
-    };
-  }, [loadKey, requestId, t]);
+  const { state, reload } = useCoreResource<RequestFundingStatus>({
+    load: () => coreApi.getIntakeFundingReadiness(requestId),
+    resourceKey: `${requestId}:${refreshKey ?? ""}`,
+    notFoundAsUnavailable: true,
+  });
 
   return (
     <Panel className="request-panel" data-testid="funding-readiness">
       <div className="section-heading">
         <h2>{t("request.funding.title")}</h2>
-        {state.kind === "ready" && (
+        {state.status === "ready" && (
           <Badge tone={verdictTone(state.data)}>{state.data.verdict}</Badge>
         )}
       </div>
       <p className="muted">{t("request.funding.hint")}</p>
 
-      {state.kind === "loading" && (
+      {state.status === "loading" && (
         <LoadingState label={t("request.funding.loading")} />
       )}
 
-      {state.kind === "unavailable" && (
+      {state.status === "unavailable" && (
         <p className="ui-callout ui-callout--attention" role="status">
           {t("request.funding.unavailable")}
         </p>
       )}
 
-      {state.kind === "error" && (
+      {state.status === "error" && (
         <ErrorState
           title={t("common.errorTitle")}
-          message={state.message}
-          action={
-            <Button onClick={() => setReload((value) => value + 1)}>
-              {t("common.retry")}
-            </Button>
-          }
+          message={errorMessage(state.cause, t("request.funding.error"))}
+          action={<Button onClick={reload}>{t("common.retry")}</Button>}
         />
       )}
 
-      {state.kind === "ready" && <FundingStatus data={state.data} />}
+      {state.status === "ready" && <FundingStatus data={state.data} />}
     </Panel>
   );
 }

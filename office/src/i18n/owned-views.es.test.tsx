@@ -77,7 +77,26 @@ vi.mock("../coreApi", () => {
         stale: false,
       }),
       getRuntimeSettings: vi.fn().mockResolvedValue({
-        semanticReviewEnabled: false,
+        officePort: 8893,
+        storage: {
+          eventPageSize: 200,
+          projectTreePageSize: 500,
+          projectRefPageSize: 200,
+          traceEventLimit: 200,
+          stageTelemetryLimit: 500,
+          maxPayloadBytes: 1048576,
+          retentionDays: null,
+        },
+        progress: {
+          enabled: true,
+          identicalFailureThreshold: 3,
+          noDeltaThreshold: 4,
+          action: "DIAGNOSE",
+        },
+        environmentBuilder: {
+          defaultPlatform: "x86_64-linux",
+          platforms: ["x86_64-linux"],
+        },
         updatedAt: "2026-10-27T10:00:00Z",
       }),
       getProviderFundingStatus: vi.fn().mockResolvedValue({
@@ -107,9 +126,7 @@ vi.mock("../coreApi", () => {
         ],
         note: "UNSCOPED PROVIDER STATUS: this projection cannot decide a request or Campaign.",
       }),
-      listExecutionProfiles: vi
-        .fn()
-        .mockResolvedValue({ profiles: [], supportedRoutes: [] }),
+      listExecutionProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
       getProjectExecutionProfile: vi.fn().mockResolvedValue(null),
       getProjectExecutionProfileDefault: vi.fn(),
     },
@@ -431,7 +448,7 @@ describe("newly translated operational surfaces", () => {
       providers: [provider],
     });
     vi.mocked(coreApi.getRuntimeSettings).mockResolvedValue({
-      semanticReviewEnabled: false,
+      officePort: 8893,
       storage: {
         eventPageSize: 200,
         projectTreePageSize: 500,
@@ -455,7 +472,6 @@ describe("newly translated operational surfaces", () => {
     });
     vi.mocked(coreApi.listExecutionProfiles).mockResolvedValue({
       profiles: [],
-      supportedRoutes: [],
     });
   });
 
@@ -560,6 +576,30 @@ describe("newly translated operational surfaces", () => {
     expect(screen.getByLabelText("Modelo")).toBeDefined();
     expect(screen.getByText("Modelo actual")).toBeDefined();
     expect(screen.getByText("Ruta manual avanzada")).toBeDefined();
+  });
+
+  it("renders the Spanish static runtime policy without the retired toggle", async () => {
+    renderRoutes("/settings?tab=runtime", "/settings", <Settings />, "es");
+    expect(
+      await screen.findByRole("heading", {
+        name: "Política de revisión y entorno",
+      }),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        /Las llamadas al modelo revisor están siempre habilitadas para cada candidato/,
+      ),
+    ).toBeDefined();
+    expect(
+      screen.queryByLabelText(
+        "Habilitar llamadas al modelo revisor (ruta de proveedor de pago)",
+      ),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "Guardar política del entorno",
+      }),
+    ).toBeNull();
   });
 
   it("renders the Spanish Execution Profiles editor chrome", async () => {

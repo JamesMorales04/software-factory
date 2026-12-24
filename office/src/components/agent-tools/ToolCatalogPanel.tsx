@@ -79,7 +79,7 @@ export function ToolCatalogPanel({
   ) => Promise<boolean>;
   onRefresh: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [draft, setDraft] = useState<RegisterDraft>(EMPTY_REGISTER);
   const [errors, setErrors] = useState<RegisterErrors>({});
   const [target, setTarget] = useState<PolicyTarget | null>(null);
@@ -320,7 +320,7 @@ export function ToolCatalogPanel({
                       {source.registeredBy}
                       <br />
                       <span className="muted">
-                        {formatTimestamp(source.registeredAt)}
+                        {formatTimestamp(source.registeredAt, locale)}
                       </span>
                     </td>
                     <td data-label={t("toolGrants.catalog.actions")}>

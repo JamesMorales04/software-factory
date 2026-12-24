@@ -1,6 +1,8 @@
 # Wave 12 integration evidence
 
-**Status:** implementation integrated on
+**Status:** historical pre-cutover integration record (superseded by the
+agent-execution cutover; six reviewer services and `factory-codex-home` are
+retired). Integrated on
 `factory/quality-wave12-integration` through WP3-WP12; **not accepted, certified
 or deployed**. This document records the integration owner's merge, conflict
 resolution and validation evidence. WP10/WP12 implementer acceptance harnesses

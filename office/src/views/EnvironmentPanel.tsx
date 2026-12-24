@@ -4,13 +4,13 @@ import { Button } from "../components/ui/Button";
 import { Textarea } from "../components/ui/Field";
 import { EmptyState, Panel } from "../components/ui/Surface";
 import {
-  CoreApiError,
   coreApi,
   type EnvironmentPlanStatus,
   type EnvironmentStateView,
 } from "../coreApi";
 import { shortId } from "../format";
 import { useI18n } from "../i18n";
+import { errorMessage } from "../lib/errors";
 
 function statusTone(status: string | null | undefined): BadgeTone {
   switch (status) {
@@ -47,14 +47,6 @@ function reviewDecisionTone(decision: string): BadgeTone {
   if (decision === "APPROVED") return "success";
   if (decision === "REJECTED") return "danger";
   return "attention";
-}
-
-function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError
-    ? cause.message
-    : cause instanceof Error
-      ? cause.message
-      : fallback;
 }
 
 export function EnvironmentPanel({

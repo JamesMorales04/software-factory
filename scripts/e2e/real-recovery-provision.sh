@@ -146,9 +146,7 @@ podman volume create "$CONFIG_VOLUME" >/dev/null
 # guard and the database would never be migrated.
 BUNDLE_VOLUME="${PROJECT}_factory-image-bundle"
 STACK_SERVICES=(
-  core runtime supervisor worker verifier
-  reviewer-functional reviewer-architecture reviewer-code-quality
-  reviewer-security reviewer-testing reviewer-operability git-fixture
+  core runtime supervisor worker verifier reviewer git-fixture
 )
 
 service_state() {

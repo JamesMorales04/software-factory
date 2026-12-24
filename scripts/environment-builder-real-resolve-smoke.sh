@@ -5,9 +5,9 @@
 # evidence. It uses the already-built builder image, its Rust entrypoint and its
 # Nix store, and performs a real
 # `nix flake lock` + `nix develop` + closure-license audit against the pinned
-# nixpkgs. `--privileged` is required only because this developer host does not
-# grant the nested kernel namespaces that Nix sandboxing uses; the product runs
-# through the broker with its own container policy.
+# nixpkgs. It runs rootless without `--privileged` or `label=disable`: if the
+# host cannot run the nested Nix sandbox rootless, report BLOCKED instead of
+# adding privilege flags.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,14 +15,13 @@ IMAGE="${FACTORY_ENVIRONMENT_BUILDER_IMAGE:-localhost/software-factory-environme
 PIN="${FACTORY_ENVIRONMENT_REAL_NIXPKGS:-github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d}"
 CARGO_VERSION="${FACTORY_ENVIRONMENT_REAL_CARGO_VERSION:-1.86.0}"
 CARGO_CONSTRAINT="${FACTORY_ENVIRONMENT_REAL_CARGO_CONSTRAINT:-1.86}"
+if ! podman image exists "$IMAGE"; then
+  echo "BLOCKED: builder image $IMAGE is not present; build it with compose first" >&2
+  exit 2
+fi
 DIGEST="sha256:$(podman image inspect --format '{{.Id}}' "$IMAGE")"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/factory-real-nix-resolve.XXXXXX")"
 trap 'podman unshare rm -rf "$TMP" 2>/dev/null || rm -rf "$TMP"' EXIT
-
-if ! podman image exists "$IMAGE"; then
-  echo "builder image $IMAGE is not present; build it with compose first" >&2
-  exit 2
-fi
 
 mkdir -p "$TMP/cache" "$TMP/workspace"
 chmod 0777 "$TMP/cache" "$TMP/workspace"
@@ -127,7 +126,7 @@ request = {"schemaVersion": 1, "plan": plan, "fetchNetwork": "none", "runDir": "
 (root / "workspace" / "flake.nix").write_text(flake, encoding="utf-8")
 PY
 
-podman run --rm --privileged --security-opt label=disable --entrypoint /bin/sh \
+podman run --rm --entrypoint /bin/sh \
   -v "$TMP/cache:/cache:Z" \
   -v "$TMP/workspace:/inputs/workspace:Z" \
   -e FACTORY_ENVIRONMENT_BUILDER_IMAGE="$IMAGE" \

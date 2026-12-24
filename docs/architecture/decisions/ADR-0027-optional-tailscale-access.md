@@ -101,7 +101,7 @@ contains no credentials.
   `internal` control network; the final `isolate=true` /
   `no_default_route=true` policy and its probe supersede that claim. The
   isolation repair and real Podman probes are recorded in
-  [personal-access-tailscale-isolation-2026-11-02.json](../evidence/personal-access-tailscale-isolation-2026-11-02.json).
+  [personal-access-tailscale-isolation-2026-11-02.json](../../evidence/personal-access-tailscale-isolation-2026-11-02.json).
   Serve over
   this socket was not exercised because the disposable node was left
   unauthenticated. Current remote Serve/HTTPS is `NOT_TESTED`. Mobile-network

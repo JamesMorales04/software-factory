@@ -515,14 +515,14 @@ function flowLead() {
 function flowReviewerCall() {
   return {
     reservation_id: "review-reservation",
-    role: "SEMANTIC_REVIEWER",
+    role: "AGENT",
     principal_id: "reviewer-1",
     project_id: "project-1",
-    objective_id: "candidate-1",
-    scope_id: "candidate-1",
+    objective_id: "campaign-1",
+    scope_id: "campaign-1",
     provider: PROVIDER,
     model: MODEL,
-    purpose: "semantic_review",
+    purpose: "agent:reviewer:factory.review_receipt.v1",
     request_sha256: "2".repeat(64),
     input_tokens: 500,
     output_tokens: 50,
@@ -600,16 +600,16 @@ function flowReceipts() {
       result: "PASS",
       evidence: "EXECUTED",
       findings: [],
-      mechanism: "MODEL",
-      model_provider: PROVIDER,
-      model_name: MODEL,
-      model_reservation_id: "review-reservation",
-      model_request_sha256: "2".repeat(64),
-      input_tokens: 500,
-      output_tokens: 50,
-      total_tokens: 550,
-      cost_micros: 75,
-      usage_known: true,
+      mechanism: "DETERMINISTIC",
+      model_provider: "",
+      model_name: "",
+      model_reservation_id: "",
+      model_request_sha256: "",
+      input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      cost_micros: 0,
+      usage_known: false,
       received_at: "2026-10-29T15:00:00Z",
     },
   ];
@@ -683,7 +683,7 @@ async function handleFakeCoreRequest(request, response) {
       });
       return;
     }
-    if (path === `/funding/subscription/${PROVIDER}` && request.method === "GET") {
+    if (path === `/funding/providers/${PROVIDER}` && request.method === "GET") {
       if (flow.coreSubscriptionUnavailable) {
         send(404, { error: "not found" });
         return;
@@ -771,14 +771,6 @@ async function handleFakeCoreRequest(request, response) {
         discoveredAt: "2026-10-29T15:00:00Z",
         lastKnown: null,
         credential: PROVIDER_CREDENTIAL,
-      });
-      return;
-    }
-    if (path === "/settings/runtime") {
-      send(200, {
-        semanticReviewEnabled: true,
-        semanticReviewMaxOutputTokens: 8192,
-        updatedAt: "2026-10-29T15:00:00Z",
       });
       return;
     }
@@ -1120,7 +1112,7 @@ test("dry-run preflight is read-only and records no inference", async () => {
   const env = baseGate(port, { FACTORY_REAL_PROVIDER_DRY_RUN: "1" });
   const result = await runDriver(["preflight"], env);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(requests.length, 7);
+  assert.equal(requests.length, 6);
   assert.ok(
     requests.every((request) => request.method === "GET"),
     `dry-run made a non-GET request: ${JSON.stringify(requests)}`,
@@ -1394,7 +1386,7 @@ test("fake-Core simulation exercises downstream flow without runtime acceptance"
   assert.equal(evidence.usage.provider_reported_actual_charge.observation, "VERIFIED_ZERO");
   assert.equal(evidence.usage.provider_reported_actual_charge.micros, 0);
   assert.equal(evidence.ids.candidate_commit, COMMIT);
-  assert.equal(evidence.receipts.reviewer.mechanism, "MODEL");
+  assert.equal(evidence.receipts.reviewer.mechanism, "DETERMINISTIC");
   assert.equal(evidence.quality_gate.outcome, "ACCEPTED");
   assert.equal(evidence.pr_preparation.status, "UNBOUND_READY");
   assert.equal(evidence.pr_preparation.write_attempted, false);

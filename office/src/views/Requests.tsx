@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "../components/ui/Button";
 import { Select } from "../components/ui/Field";
@@ -10,13 +10,14 @@ import {
   Panel,
 } from "../components/ui/Surface";
 import {
-  CoreApiError,
   coreApi,
   type IntakeRequestSummary,
   type IntakeState,
   type Project,
 } from "../coreApi";
+import { useCorePolling } from "../hooks/useCorePolling";
 import { useI18n } from "../i18n";
+import { errorText } from "../lib/errors";
 import { projectDisplayName } from "../workspace";
 import { IntakeStateBadge } from "./RequestState";
 import "./requests.css";
@@ -34,10 +35,6 @@ const STATES: IntakeState[] = [
   "ASSESSED",
 ];
 
-function errorText(cause: unknown, fallback: string): string {
-  return cause instanceof CoreApiError ? cause.message : fallback;
-}
-
 export function Requests() {
   const { t, formatDate } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -48,30 +45,33 @@ export function Requests() {
   const [error, setError] = useState<string | null>(null);
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const [nextProjects, nextRequests] = await Promise.all([
-        coreApi.listProjects(),
-        coreApi.listIntakeRequests({
-          projectId: projectId || undefined,
-          state: state || undefined,
-          limit: 100,
-        }),
-      ]);
-      setProjects(nextProjects);
-      setRequests(nextRequests);
-      setError(null);
-      setLastLoadedAt(new Date().toISOString());
-    } catch (cause) {
-      setError(errorText(cause, t("requests.error.load")));
-    }
-  }, [projectId, state, t]);
+  const load = useCallback(
+    async (poll = false) => {
+      try {
+        const [nextProjects, nextRequests] = await Promise.all([
+          coreApi.listProjects(),
+          coreApi.listIntakeRequests({
+            projectId: projectId || undefined,
+            state: state || undefined,
+            limit: 100,
+          }),
+        ]);
+        setProjects(nextProjects);
+        setRequests(nextRequests);
+        setError(null);
+        setLastLoadedAt(new Date().toISOString());
+      } catch (cause) {
+        setError(errorText(cause, t("requests.error.load")));
+        if (poll) throw cause;
+      }
+    },
+    [projectId, state, t],
+  );
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 8000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  useCorePolling(() => load(true), {
+    intervalMs: 8000,
+    resetKey: `${projectId}:${state}`,
+  });
 
   const projectById = useMemo(
     () => new Map(projects.map((project) => [project.id, project])),

@@ -27,6 +27,14 @@ done
 log "Python scenario-runner unit tests"
 python3 -m unittest discover -s scripts/e2e/tests -v
 
+log "Active execution-cutover and Refactor 2 vocabulary audits"
+python3 scripts/ci/audit-agent-execution-cutover.py --quiet-exclusions
+python3 scripts/ci/audit-refactor-2.py --quiet-exclusions
+python3 -m unittest scripts.ci.test_audit_refactor_2
+
+log "Markdown relative links"
+python3 scripts/ci/check-markdown-links.py --root .
+
 if [[ "${QUALITY_HARNESS_SKIP_AGENT_RUNTIME_GENERATED:-0}" != "1" ]]; then
   log "Agent runtime DTO drift"
   bash scripts/ci/check-agent-runtime-generated.sh
@@ -35,6 +43,11 @@ fi
 if [[ "${QUALITY_HARNESS_SKIP_AGENT_TOOLS_GENERATED:-0}" != "1" ]]; then
   log "Agent tool-grant DTO drift"
   bash scripts/ci/check-agent-tools-generated.sh
+fi
+
+if [[ "${QUALITY_HARNESS_SKIP_OFFICE_API_GENERATED:-0}" != "1" ]]; then
+  log "Office API DTO drift"
+  bash scripts/ci/check-office-api-generated.sh
 fi
 
 if [[ "${QUALITY_HARNESS_SKIP_AGENT_ROLES_GENERATED:-0}" != "1" ]]; then
