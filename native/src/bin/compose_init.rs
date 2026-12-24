@@ -74,9 +74,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("FACTORY_PROVIDER_SESSIONS_DIR")
             .unwrap_or_else(|_| "/provider-sessions".into()),
     );
-    let codex_home = PathBuf::from(
-        std::env::var("FACTORY_CODEX_HOME_DIR").unwrap_or_else(|_| "/codex-home".into()),
-    );
     let office_socket = PathBuf::from(
         std::env::var("FACTORY_OFFICE_SOCKET_DIR").unwrap_or_else(|_| "/office-socket".into()),
     );
@@ -132,8 +129,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Local Office access has no enrollment/bootstrap code; remove a retired
     // code file left in an older data volume.
     let _ = fs::remove_file(data.join("enrollment-code"));
-    prepare_directory(&codex_home, uid)?;
-    fs::set_permissions(&codex_home, fs::Permissions::from_mode(0o700))?;
     // The dedicated Office socket volume is shared with the Tailscale
     // container, whose root is mapped outside Core's UID in rootless Podman.
     fs::set_permissions(&office_socket, fs::Permissions::from_mode(0o755))?;
