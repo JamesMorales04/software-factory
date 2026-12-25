@@ -34,47 +34,117 @@ fn check(
     }
 }
 
-/// Conventional environment command keys keep their established kind mapping;
-/// any other valid taxonomy key becomes its own check kind so custom workflows
-/// are not rejected by a closed key list.
-fn command_kind(key: &str) -> Option<(String, String)> {
-    let conventional = match key {
-        "build" => Some((
+fn conventional_kind(key: &str) -> Option<(&'static str, String)> {
+    let (kind, description) = match key {
+        "build" => (
             "build",
             "Build the project using the environment build command.",
-        )),
-        "lint" => Some((
+        ),
+        "lint" => (
             "lint",
             "Lint the project using the environment lint command.",
-        )),
-        "format" => Some((
+        ),
+        "format" => (
             "format",
             "Check formatting using the environment format command.",
-        )),
-        "typecheck" => Some((
+        ),
+        "typecheck" => (
             "lint",
             "Typecheck the project using the environment typecheck command.",
-        )),
-        "test" => Some((
+        ),
+        "test" => (
             "test",
             "Run the project test suite using the environment test command.",
-        )),
-        "functional" => Some((
+        ),
+        "functional" => (
             "functional",
             "Verify functional behavior using the environment functional command.",
-        )),
-        "negative" => Some((
+        ),
+        "negative" => (
             "negative",
             "Verify negative behavior using the environment negative command.",
-        )),
-        "run" => Some((
+        ),
+        "run" => (
             "functional",
             "Run the project using the environment run command.",
-        )),
-        _ => None,
+        ),
+        _ => return None,
     };
-    if let Some((kind, description)) = conventional {
-        return Some((kind.to_string(), description.to_string()));
+    Some((kind, description.to_string()))
+}
+
+/// CI-discovered commands use collision-free `ci-<tool>-<index>` keys. Their
+/// purpose is read from the command's own subcommand token so a discovered
+/// `cargo test`/`pnpm test` run can satisfy the project's `test` QualityPolicy
+/// without renaming or dropping other commands from the same tool.
+fn ci_argv_kind(argv: &[String]) -> Option<(&'static str, String)> {
+    let mut matched: Option<(&'static str, String)> = None;
+    for token in argv.iter().skip(1) {
+        let head = token.split(':').next().unwrap_or(token.as_str());
+        let kind = match head {
+            "test" | "tests" | "testing" => Some((
+                "test",
+                "Run the project test suite using the discovered CI test command.",
+            )),
+            "build" | "compile" => Some((
+                "build",
+                "Build the project using the discovered CI build command.",
+            )),
+            "lint" => Some((
+                "lint",
+                "Lint the project using the discovered CI lint command.",
+            )),
+            "format" | "fmt" => Some((
+                "format",
+                "Check formatting using the discovered CI format command.",
+            )),
+            "typecheck" | "type-check" => Some((
+                "lint",
+                "Typecheck the project using the discovered CI typecheck command.",
+            )),
+            "functional" => Some((
+                "functional",
+                "Verify functional behavior using the discovered CI functional command.",
+            )),
+            "negative" => Some((
+                "negative",
+                "Verify negative behavior using the discovered CI negative command.",
+            )),
+            // `npm run <script>` and similar wrappers name the executable's
+            // launcher first; a later purpose token (for example `test`) takes
+            // precedence over the generic `run` verb.
+            "run" => Some((
+                "functional",
+                "Run the project using the discovered CI run command.",
+            )),
+            _ => None,
+        };
+        if let Some((kind, description)) = kind {
+            if matched.is_none()
+                || (kind != "functional"
+                    && matched
+                        .as_ref()
+                        .is_some_and(|(current, _)| *current == "functional"))
+            {
+                matched = Some((kind, description.to_string()));
+            }
+        }
+    }
+    matched
+}
+
+/// Conventional environment command keys keep their established kind mapping;
+/// any other valid taxonomy key becomes its own check kind so custom workflows
+/// are not rejected by a closed key list. CI-discovered commands classify by
+/// their argv subcommand rather than their generated key.
+fn command_kind(key: &str, requirement: &CommandRequirement) -> Option<(String, String)> {
+    if let Some((kind, description)) = conventional_kind(key) {
+        return Some((kind.to_string(), description));
+    }
+    if key.starts_with("ci-")
+        && let Some((kind, description)) = ci_argv_kind(&requirement.argv)
+    {
+        return Some((kind.to_string(), description));
     }
     if crate::lead::is_taxonomy_token(key) {
         return Some((
@@ -174,7 +244,7 @@ fn command_checks(commands: &BTreeMap<String, CommandRequirement>) -> Vec<SpecCh
     let test_command = commands.get("test");
     let mut checks = Vec::new();
     for (key, requirement) in commands {
-        let Some((kind, description)) = command_kind(key) else {
+        let Some((kind, description)) = command_kind(key, requirement) else {
             continue;
         };
         if key == "run"
@@ -392,6 +462,49 @@ mod tests {
                 .iter()
                 .any(|check| check.id == "agents-contract")
         );
+    }
+
+    #[test]
+    fn discovered_ci_commands_classify_by_argv_for_quality_policy() {
+        let policy = quality(&["test"], &[]);
+        let commands = BTreeMap::from([(
+            "ci-cargo-0".into(),
+            command(&["cargo", "test", "--all-targets"]),
+        )]);
+        let checks = project_checks_from_environment_commands(&commands, &policy)
+            .expect("a committed CI test command satisfies the test kind");
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].id, "env-ci-cargo-0");
+        assert_eq!(checks[0].kind, "test");
+        assert_eq!(checks[0].command, vec!["cargo", "test", "--all-targets"]);
+        let dod = build_definition_of_done_with_commands(
+            PlanningLane::Direct,
+            &elixir_stack(),
+            DocumentationPlan::default(),
+            ReviewerPlan::for_lane(PlanningLane::Direct, false),
+            &commands,
+            &[],
+            &policy,
+        )
+        .expect("the Definition of Done uses the same CI classification");
+        assert!(
+            dod.project_checks
+                .iter()
+                .any(|check| check.id == "env-ci-cargo-0" && check.kind == "test")
+        );
+
+        let wrapper = BTreeMap::from([("ci-npm-0".into(), command(&["npm", "run", "test:unit"]))]);
+        let checks = project_checks_from_environment_commands(&wrapper, &policy)
+            .expect("npm run test:unit classifies as test, not the generic run verb");
+        assert_eq!(checks[0].kind, "test");
+
+        let wrong = BTreeMap::from([(
+            "ci-cargo-0".into(),
+            command(&["cargo", "build", "--release"]),
+        )]);
+        let error = project_checks_from_environment_commands(&wrong, &policy)
+            .expect_err("a CI build command does not satisfy a required test kind");
+        assert!(error.contains("kind:test"), "{error}");
     }
 
     #[test]

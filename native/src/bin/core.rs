@@ -17732,28 +17732,6 @@ async fn persist_planning_plan(
     reviewer_plan
         .validate()
         .map_err(|error| api_error(Error::Validation(error)))?;
-    let dod = match stack.environment_proposal.as_ref() {
-        Some(proposal) => factory_native::planning::dod::build_definition_of_done_with_commands(
-            lane,
-            &stack.stack_profile,
-            documentation.clone(),
-            reviewer_plan.clone(),
-            &proposal.commands,
-            &[],
-            &config.quality_profile,
-        )
-        .map_err(|error| api_error(Error::Validation(error)))?,
-        None => factory_native::planning::dod::build_definition_of_done(
-            lane,
-            &stack.stack_profile,
-            documentation.clone(),
-            reviewer_plan.clone(),
-            &config.quality_profile,
-        ),
-    };
-    dod.validate()
-        .map_err(|error| api_error(Error::Validation(error)))?;
-
     let required = required_artifacts_for(lane, &config.planning);
     let revision = match app.db.latest_planning_artifact(&record.id, "PLAN").await {
         Ok(plan) => plan.revision.saturating_add(1),
@@ -17771,6 +17749,29 @@ async fn persist_planning_plan(
         stack.environment_proposal.clone(),
     )
     .await?;
+    let dod = match factory_native::planning::dod::build_definition_of_done_with_commands(
+        lane,
+        &stack.stack_profile,
+        documentation.clone(),
+        reviewer_plan.clone(),
+        &environment_plan.commands,
+        &[],
+        &config.quality_profile,
+    ) {
+        Ok(dod) => dod,
+        Err(error) if stack.environment_proposal.is_some() => {
+            return Err(api_error(Error::Validation(error)));
+        }
+        Err(_) => factory_native::planning::dod::build_definition_of_done(
+            lane,
+            &stack.stack_profile,
+            documentation.clone(),
+            reviewer_plan.clone(),
+            &config.quality_profile,
+        ),
+    };
+    dod.validate()
+        .map_err(|error| api_error(Error::Validation(error)))?;
     if let Ok(checks) = factory_native::planning::dod::project_checks_from_environment_commands(
         &environment_plan.commands,
         &config.quality_profile,
