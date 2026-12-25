@@ -1755,6 +1755,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_model_call_dispatch_uses_the_campaign_subscription_policy() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-agent-dispatch-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup_v3(&db).await;
+        let now = Utc::now().to_rfc3339();
+        let expires_at_ms = Utc::now().timestamp_millis() + 60_000;
+        sqlx::query::query(
+            "INSERT INTO model_call_reservations
+             (reservation_id,role,principal_id,project_id,objective_id,scope_id,provider,model,
+              purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
+              max_cost_micros,state,expires_at_ms,created_at,updated_at)
+             VALUES ('reservation-agent-v3','AGENT','triage','project','campaign-v3','handoff-1',
+                     'opencode-go','model','agent:triage',?1,100,100,200,1000,
+                     'RESERVED',?2,?3,?3)",
+        )
+        .bind("c".repeat(64))
+        .bind(expires_at_ms)
+        .bind(&now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let dispatch = db
+            .acquire_model_call_dispatch("reservation-agent-v3", "provider-request")
+            .await
+            .expect("an Agent dispatch validates the Campaign policy, not a post-start request admission");
+        assert!(dispatch.acquired);
+        let dispatched: (Option<i64>,) = sqlx::query_as::query_as(
+            "SELECT dispatched_at_ms FROM model_call_reservations
+             WHERE reservation_id='reservation-agent-v3'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(dispatched.0.is_some());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn claim_assignment_rejects_subscription_without_an_active_policy() {
         let path = std::env::temp_dir().join(format!(
             "factory-agent-workgraph-v3-missing-{}.sqlite",

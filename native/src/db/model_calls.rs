@@ -826,7 +826,7 @@ impl Database {
         .fetch_optional(&mut *transaction)
         .await?;
         let Some((
-            _role,
+            role,
             state,
             dispatched_at_ms,
             ledger_reservation_id,
@@ -838,10 +838,20 @@ impl Database {
         else {
             return Err(Error::NotFound);
         };
-        // Candidate-bound Core calls share the same campaign funding check as
-        // Worker turns. Re-read it at dispatch so a funding proposal recorded
-        // after reservation cannot be bypassed by a stale reservation.
-        if let Some((campaign_id,)) = sqlx::query_as::query_as::<_, (String,)>(
+        // Per-role Agent calls identify their Campaign directly in
+        // `objective_id` and validate the Campaign's frozen funding policy
+        // exactly like authorize_model_call. The pre-start request admission
+        // is consumed when a subscription Campaign starts and is not a valid
+        // gate for Agent dispatch.
+        if role == ModelCallRole::Agent.as_str() {
+            super::inference_ledger::require_enabled_subscription_funding_for_route_in_tx(
+                &mut transaction,
+                &objective_id,
+                &provider,
+                &model,
+            )
+            .await?;
+        } else if let Some((campaign_id,)) = sqlx::query_as::query_as::<_, (String,)>(
             "SELECT r.campaign_id FROM candidates cd
              JOIN attempts a ON a.id=cd.attempt_id
              JOIN runs r ON r.id=a.run_id WHERE cd.id=?1",
@@ -850,6 +860,10 @@ impl Database {
         .fetch_optional(&mut *transaction)
         .await?
         {
+            // Candidate-bound Core calls share the same campaign funding check
+            // as Worker turns. Re-read it at dispatch so a funding proposal
+            // recorded after reservation cannot be bypassed by a stale
+            // reservation.
             super::inference_ledger::require_enabled_subscription_funding_for_route_in_tx(
                 &mut transaction,
                 &campaign_id,
