@@ -816,6 +816,30 @@ fn role_handoff_idempotency_key(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Four bytes per verified output token is the compact UTF-8 upper bound
+/// Core admits for one role output; the scheduler handoff ceiling still caps
+/// it. Handoff admission independently derives the same target-role bound
+/// from the route's effective `max_output_tokens`, so the envelope constraint
+/// must be this target-role bound rather than the campaign-wide handoff cap.
+fn handoff_output_bound(output_tokens: u32, max_handoff_bytes: u32) -> u32 {
+    output_tokens.saturating_mul(4).min(max_handoff_bytes)
+}
+
+async fn target_handoff_output_bound(
+    database: &Database,
+    role: &str,
+    campaign_facts_max_output_bytes: u32,
+) -> Result<u32, AgentCampaignError> {
+    let view = database.agent_role_view(role).await?;
+    let scheduler = database.agent_scheduler_policy().await?;
+    Ok(handoff_output_bound(
+        view.effective_route.max_output_tokens,
+        scheduler
+            .max_handoff_bytes
+            .min(campaign_facts_max_output_bytes),
+    ))
+}
+
 async fn dispatch_role_handoff(
     database: &Database,
     runtime: &AgentRuntime,
@@ -840,6 +864,8 @@ async fn dispatch_role_handoff(
                 target_session.role
             ))
         })?;
+    let max_output_bytes =
+        target_handoff_output_bound(database, &target_session.role, facts.max_output_bytes).await?;
     let task = decision.task;
     let context = lead_handoff_context(
         &format!("handoff-{}", uuid::Uuid::new_v4()),
@@ -851,7 +877,7 @@ async fn dispatch_role_handoff(
         &tool_pack_revision,
         facts.allowed_paths.clone(),
         facts.forbidden_paths.clone(),
-        facts.max_output_bytes,
+        max_output_bytes,
         inputs,
         evidence_refs,
         spec_revision,
@@ -1426,6 +1452,55 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[test]
+    fn handoff_output_bound_respects_target_route_tokens_and_policy_cap() {
+        assert_eq!(handoff_output_bound(32_768, 262_144), 131_072);
+        assert_eq!(handoff_output_bound(32_768, 65_536), 65_536);
+        assert_eq!(handoff_output_bound(8_192, 262_144), 32_768);
+    }
+
+    #[tokio::test]
+    async fn campaign_preparation_uses_the_target_role_output_bound_not_the_campaign_cap() {
+        let (path, db) = fixture("factory-agent-campaign-role-bound").await;
+        db.freeze_agent_campaign_topology(FreezeAgentCampaign {
+            campaign_id: "campaign-1",
+            operation_id: "campaign-1",
+            required_roles: &PREPARATION_ROLES,
+            strict: true,
+            actor: "owner",
+            max_output_bytes: 262_144,
+        })
+        .await
+        .unwrap();
+        let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
+        let expected = target_handoff_output_bound(&db, "triage", facts.max_output_bytes)
+            .await
+            .unwrap();
+        assert!(expected < facts.max_output_bytes);
+        let provider = provider();
+        let preparation = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: triage_signals(),
+                spec_required: true,
+                actor: "owner",
+            },
+        )
+        .await
+        .expect("triage handoff uses the route-derived bound below the campaign cap");
+        assert_eq!(preparation.handoff_ids.len(), 3);
+        let handoffs = db.agent_campaign_handoffs("campaign-1").await.unwrap();
+        let triage = handoffs
+            .iter()
+            .find(|handoff| handoff.envelope.to_role == "triage")
+            .expect("triage handoff");
+        assert_eq!(triage.envelope.constraints.max_output_bytes, expected);
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
