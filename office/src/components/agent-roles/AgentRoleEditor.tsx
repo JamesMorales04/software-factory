@@ -69,6 +69,8 @@ export function AgentRoleEditor({
   notice: string | null;
   staleRevision: boolean;
   probe: {
+    provider: string;
+    model: string;
     running: boolean;
     result: AgentCapabilityProbeResult | null;
     error: ProbeErrorView | null;
@@ -81,7 +83,7 @@ export function AgentRoleEditor({
   onSave: (route: AgentRoleRouteInput) => void;
   onReset: () => void;
   onReload: () => void;
-  onProbe: () => void;
+  onProbe: (provider: string, model: string) => void;
   onRetryAudit: () => void;
   onDirtyChange: (dirty: boolean) => void;
   onSaveReviewerOverride: (
@@ -114,7 +116,19 @@ export function AgentRoleEditor({
   }, [dirty, onDirtyChange]);
   const effective = role.effectiveRoute;
   const sources = role.fieldSources;
-  const capability = role.capabilities;
+  const draftProvider = draft.provider.trim();
+  const draftModel = draft.model.trim();
+  const draftCapability =
+    capabilities.find(
+      (entry) => entry.provider === draftProvider && entry.model === draftModel,
+    ) ?? null;
+  const draftProbeMatches =
+    probe.provider === draftProvider && probe.model === draftModel;
+  const draftProbe = {
+    running: draftProbeMatches && probe.running,
+    result: draftProbeMatches ? probe.result : null,
+    error: draftProbeMatches ? probe.error : null,
+  };
 
   const providers = unique([
     ...capabilities.map((entry) => entry.provider),
@@ -637,18 +651,20 @@ export function AgentRoleEditor({
 
         <CapabilityProbePanel
           role={role}
-          capability={capability}
-          busy={probe.running}
-          disabled={disabled || busy}
-          result={probe.result}
-          error={probe.error}
-          onProbe={onProbe}
+          provider={draftProvider}
+          model={draftModel}
+          capability={draftCapability}
+          busy={draftProbe.running}
+          disabled={disabled || busy || probe.running}
+          result={draftProbe.result}
+          error={draftProbe.error}
+          onProbe={() => onProbe(draftProvider, draftModel)}
         />
 
-        {capability && (
+        {draftCapability && (
           <p className="muted">
             {t("agentRoles.editor.probeHint", {
-              state: capability.verificationState,
+              state: draftCapability.verificationState,
             })}
           </p>
         )}

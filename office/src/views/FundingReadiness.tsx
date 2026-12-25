@@ -1,11 +1,36 @@
 import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { RequestSubscriptionAdmission } from "../components/office/RequestSubscriptionAdmission";
 import { Badge } from "../components/ui/Badge";
-import { Button } from "../components/ui/Button";
+import { Button, buttonClass } from "../components/ui/Button";
 import { ErrorState, LoadingState, Panel } from "../components/ui/Surface";
-import { coreApi, type RequestFundingStatus } from "../coreApi";
+import {
+  coreApi,
+  type RequestFundingStatus,
+  type RequestFundingVerdict,
+} from "../coreApi";
 import { useCoreResource } from "../hooks/useCoreResource";
 import { useI18n } from "../i18n";
 import { errorMessage } from "../lib/errors";
+
+const ADMISSION_ACTIONABLE_VERDICTS: RequestFundingVerdict[] = [
+  "ADMISSION_MISSING",
+  "ADMISSION_INACTIVE",
+  "ADMISSION_EXPIRED",
+  "OWNER_ASSUMPTION_INVALID",
+  "EXTRA_USAGE_NOT_DISABLED",
+  "BINDING_REQUIRED",
+];
+
+const ROUTE_CONFIG_VERDICTS: RequestFundingVerdict[] = [
+  "PROVIDER_NOT_CONFIGURED",
+  "PROVIDER_DISABLED",
+  "SCOPE_MISMATCH",
+  "ROUTE_MISMATCH",
+  "SETTINGS_REVISION_MISMATCH",
+  "NON_CANONICAL_ROUTE",
+  "ROUTE_NOT_ADMITTED",
+];
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -52,9 +77,11 @@ function verdictTone(
 export function FundingReadinessPanel({
   requestId,
   refreshKey,
+  onChanged,
 }: {
   requestId: string;
   refreshKey?: string | null;
+  onChanged?: () => void;
 }) {
   const { t } = useI18n();
   const { state, reload } = useCoreResource<RequestFundingStatus>({
@@ -91,19 +118,52 @@ export function FundingReadinessPanel({
         />
       )}
 
-      {state.status === "ready" && <FundingStatus data={state.data} />}
+      {state.status === "ready" && (
+        <FundingStatus
+          data={state.data}
+          requestId={requestId}
+          onRecorded={() => {
+            reload();
+            onChanged?.();
+          }}
+        />
+      )}
     </Panel>
   );
 }
 
-function FundingStatus({ data }: { data: RequestFundingStatus }) {
+function FundingStatus({
+  data,
+  requestId,
+  onRecorded,
+}: {
+  data: RequestFundingStatus;
+  requestId: string;
+  onRecorded: () => void;
+}) {
   const { t, formatDate } = useI18n();
+  const actionableAdmission =
+    data.requestScoped &&
+    !data.requestScopedAdmissible &&
+    ADMISSION_ACTIONABLE_VERDICTS.includes(data.verdict);
+  const routeBlocked =
+    data.requestScoped &&
+    !data.requestScopedAdmissible &&
+    ROUTE_CONFIG_VERDICTS.includes(data.verdict);
   return (
     <div className="request-funding">
       {!data.requestScoped && (
         <p className="ui-callout ui-callout--danger" role="alert">
           {t("request.funding.unscopedWarning")}
         </p>
+      )}
+      {routeBlocked && (
+        <div className="ui-callout ui-callout--attention" role="status">
+          <p>{t("request.funding.action.configureProvider")}</p>
+          <Link className={buttonClass("secondary")} to="/settings">
+            {t("request.funding.action.openProviders")}
+          </Link>
+        </div>
       )}
       {data.requestScoped &&
         data.requestScopedAdmissible &&
@@ -121,6 +181,14 @@ function FundingStatus({ data }: { data: RequestFundingStatus }) {
         <p className="ui-callout ui-callout--attention" role="status">
           {t("request.funding.notAdmitted")}
         </p>
+      )}
+
+      {actionableAdmission && (
+        <RequestSubscriptionAdmission
+          requestId={requestId}
+          provider={data.provider}
+          onRecorded={onRecorded}
+        />
       )}
 
       <dl className="request-facts">

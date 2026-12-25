@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { StatusBadge } from "../components/office/StatusBadge";
+import { PortableConfigPanel } from "../components/settings/PortableConfigPanel";
+import { ProviderExtraUsagePanel } from "../components/settings/ProviderExtraUsagePanel";
+import { RuntimePolicyEditor } from "../components/settings/RuntimePolicyEditor";
 import { Button } from "../components/ui/Button";
 import { Checkbox, Input, Select } from "../components/ui/Field";
 import {
@@ -95,7 +98,9 @@ function ProviderCard({
     providerBoundText(provider.maxOutputTokens),
   );
   const [credential, setCredential] = useState("");
-  const [enabled, setEnabled] = useState(provider.enabled);
+  const [enabled, setEnabled] = useState(
+    provider.configured ? provider.enabled : true,
+  );
   const [isDefault, setIsDefault] = useState(provider.isDefault);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -331,6 +336,14 @@ function ProviderCard({
       </section>
 
       <ProviderFundingStatus provider={provider.provider} />
+
+      <ProviderExtraUsagePanel
+        key={`${provider.provider}:${provider.configured}:${provider.enabled}:${provider.revision}`}
+        provider={provider.provider}
+        providerName={provider.displayName}
+        providerConfigured={provider.configured}
+        onChanged={onChanged}
+      />
 
       <section aria-label={t("settings.provider.catalog.aria")}>
         <div className="section-heading">
@@ -657,6 +670,7 @@ function ProviderCard({
 export function Settings() {
   const { t, locale } = useI18n();
   const [tab, selectTab] = useTabParam<SettingsTab>(TABS, "providers");
+  const [configEpoch, setConfigEpoch] = useState(0);
   const needsProviderSettings = tab === "providers";
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -814,6 +828,10 @@ export function Settings() {
               {t("settings.runtime.alwaysOn")}
             </p>
           </Panel>
+          <RuntimePolicyEditor key={configEpoch} />
+          <PortableConfigPanel
+            onImported={() => setConfigEpoch((value) => value + 1)}
+          />
           <Panel>
             <div className="section-heading">
               <h2>{t("settings.boundaries.title")}</h2>

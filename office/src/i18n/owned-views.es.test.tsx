@@ -99,6 +99,19 @@ vi.mock("../coreApi", () => {
         },
         updatedAt: "2026-10-27T10:00:00Z",
       }),
+      updateRuntimeSettings: vi.fn(),
+      exportPortableConfig: vi.fn(),
+      validatePortableConfig: vi.fn(),
+      importPortableConfig: vi.fn(),
+      getProviderExtraUsage: vi.fn().mockResolvedValue({
+        provider: "codex",
+        baseUrl: "https://api.openai.com/v1",
+        credentialBound: true,
+        active: false,
+        declaration: null,
+      }),
+      declareProviderExtraUsage: vi.fn(),
+      revokeProviderExtraUsage: vi.fn(),
       getProviderFundingStatus: vi.fn().mockResolvedValue({
         scope: "UNSCOPED_PROVIDER_STATUS",
         requestScoped: false,
@@ -578,7 +591,7 @@ describe("newly translated operational surfaces", () => {
     expect(screen.getByText("Ruta manual avanzada")).toBeDefined();
   });
 
-  it("renders the Spanish static runtime policy without the retired toggle", async () => {
+  it("renders the Spanish runtime editor and portable configuration controls", async () => {
     renderRoutes("/settings?tab=runtime", "/settings", <Settings />, "es");
     expect(
       await screen.findByRole("heading", {
@@ -596,10 +609,17 @@ describe("newly translated operational surfaces", () => {
       ),
     ).toBeNull();
     expect(
-      screen.queryByRole("button", {
-        name: "Guardar política del entorno",
-      }),
-    ).toBeNull();
+      await screen.findByRole("heading", { name: "Ajustes de runtime" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Guardar ajustes de runtime" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "Configuración portable" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Descargar configuración portable" }),
+    ).toBeDefined();
   });
 
   it("renders the Spanish Execution Profiles editor chrome", async () => {

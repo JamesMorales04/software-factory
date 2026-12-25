@@ -64,15 +64,6 @@ const EMPTY_AUDIT: PolicyAuditState = {
   loading: false,
 };
 
-const EMPTY_PROBE: ProbeState = {
-  role: null,
-  provider: "",
-  model: "",
-  running: false,
-  result: null,
-  error: null,
-};
-
 const EMPTY_ROLE_FEEDBACK: RoleFeedback = {
   role: null,
   busy: false,
@@ -605,15 +596,19 @@ export function AgentRoles() {
     }
   }
 
-  async function runProbe(view: AgentRoleConfigView) {
+  async function runProbe(
+    view: AgentRoleConfigView,
+    target?: { provider: string; model: string },
+  ) {
     if (Object.values(probes).some((entry) => entry.running)) return;
     if (roleDirty && view.role !== selectedRoleRef.current) {
       setPendingRole(view.role);
       return;
     }
+    const provider = (target?.provider ?? view.effectiveRoute.provider).trim();
+    const model = (target?.model ?? view.effectiveRoute.model).trim();
+    if (provider === "" || model === "") return;
     commitRoleSelection(view.role);
-    const provider = view.effectiveRoute.provider;
-    const model = view.effectiveRoute.model;
     setProbes((current) => ({
       ...current,
       [view.role]: {
@@ -851,17 +846,13 @@ export function AgentRoles() {
     pendingRole ??
     "";
   const selectedProbe = selected ? probes[selected.role] : undefined;
-  const probeForSelected =
-    selected !== null &&
-    selected.capabilities !== null &&
-    selectedProbe !== undefined &&
-    selectedProbe.provider === selected.effectiveRoute.provider &&
-    selectedProbe.model === selected.effectiveRoute.model &&
-    (selectedProbe.result === null ||
-      selectedProbe.result.capability.evidenceRef ===
-        selected.capabilities.evidenceRef)
-      ? selectedProbe
-      : EMPTY_PROBE;
+  const probeForSelected = {
+    provider: selectedProbe?.provider ?? "",
+    model: selectedProbe?.model ?? "",
+    running: selectedProbe?.running ?? false,
+    result: selectedProbe?.result ?? null,
+    error: selectedProbe?.error ?? null,
+  };
   const roleAuditForSelected =
     selected !== null && roleAudit.role === selected.role
       ? roleAudit
@@ -995,11 +986,7 @@ export function AgentRoles() {
                 saveError={selectedFeedback.error}
                 notice={selectedFeedback.notice}
                 staleRevision={selectedFeedback.stale}
-                probe={{
-                  running: probeForSelected.running,
-                  result: probeForSelected.result,
-                  error: probeForSelected.error,
-                }}
+                probe={probeForSelected}
                 audit={{
                   entries: roleAuditForSelected.entries,
                   error: roleAuditForSelected.error,
@@ -1008,7 +995,9 @@ export function AgentRoles() {
                 onSave={(input) => void saveRole(selected, input)}
                 onReset={() => void resetRole(selected)}
                 onReload={() => void reloadRole(selected)}
-                onProbe={() => void runProbe(selected)}
+                onProbe={(provider, model) =>
+                  void runProbe(selected, { provider, model })
+                }
                 onRetryAudit={() => void loadRoleAudit(selected.role)}
                 onDirtyChange={handleRoleDirtyChange}
                 onSaveReviewerOverride={saveReviewerOverride}

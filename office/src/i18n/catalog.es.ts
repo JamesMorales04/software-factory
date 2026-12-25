@@ -3987,10 +3987,10 @@ export const es: Catalog = {
     "Actualizar reemplaza los cambios sin guardar del editor del rol seleccionado. ¿Continuar?",
   "agentRoles.editor.confirmRefreshAction": "Actualizar y descartar cambios",
   "agentRoles.supervisor.editRoute": "Editar ruta del Operation Manager",
-  "agentRoles.probe.savedRouteNote":
-    "Se prueba la ruta guardada {provider}/{model}; los cambios sin guardar no se prueban.",
+  "agentRoles.probe.draftRouteNote":
+    "Se prueba el proveedor y modelo seleccionados en el formulario de ruta ({provider}/{model}); guarda la ruta tras una prueba correcta para que Core aplique la capacidad verificada.",
   "agentRoles.probe.configureRoute":
-    "Configura y guarda un proveedor y un modelo antes de probar.",
+    "Selecciona un proveedor y un modelo antes de probar.",
   "agentRoles.editor.confirmRoleSwitch":
     "Cambiar a {role} descarta los cambios sin guardar del editor del rol actual. ¿Continuar?",
   "agentRoles.editor.confirmRoleSwitchAction":
@@ -5092,4 +5092,177 @@ export const es: Catalog = {
     "La caducidad debe ser una marca ISO-8601 con zona horaria, por ejemplo 2026-12-31T23:59:59Z.",
   "deliveryPolicy.mergeMethodFixed":
     "Squash (derivado del contrato de política actual)",
+  "settings.extraUsage.title": "Declaración de Extra Usage del propietario",
+  "settings.extraUsage.description":
+    "El propietario confirma si Extra Usage está desactivado en este endpoint y credencial exactos del proveedor. Core guarda la declaración de forma durable y la reutiliza para admisiones acotadas por solicitud; no verifica la consola del proveedor.",
+  "settings.extraUsage.loading": "Cargando declaración de Extra Usage…",
+  "settings.extraUsage.loadError":
+    "No se pudo cargar la declaración de Extra Usage del propietario.",
+  "settings.extraUsage.retry": "Reintentar declaración",
+  "settings.extraUsage.active": "Activa",
+  "settings.extraUsage.revoked": "No activa",
+  "settings.extraUsage.none":
+    "No hay una declaración activa de Extra Usage del propietario para esta configuración exacta del proveedor.",
+  "settings.extraUsage.configureFirst":
+    "Configura y habilita {provider} primero; después declara si Extra Usage está DESACTIVADO para este endpoint y credencial exactos.",
+  "settings.extraUsage.declaration": "Declaración",
+  "settings.extraUsage.declaredBy": "Declarada por",
+  "settings.extraUsage.declaredAt": "Declarada",
+  "settings.extraUsage.statement": "Declaración del propietario",
+  "settings.extraUsage.statementLabel":
+    "Declaración de confirmación del propietario",
+  "settings.extraUsage.statementHelp":
+    "Al menos 20 caracteres. La declaración queda vinculada a este proveedor, endpoint y huella de credencial.",
+  "settings.extraUsage.defaultStatement":
+    "El propietario confirma que Extra Usage está DESACTIVADO para {provider} en este endpoint y credencial exactos.",
+  "settings.extraUsage.confirmLabel":
+    "Confirmo que Extra Usage está DESACTIVADO para esta cuenta y endpoint del proveedor",
+  "settings.extraUsage.save": "Guardar declaración del propietario",
+  "settings.extraUsage.saving": "Guardando declaración…",
+  "settings.extraUsage.saved":
+    "Declaración de Extra Usage del propietario guardada.",
+  "settings.extraUsage.revoke": "Revocar declaración",
+  "settings.extraUsage.revokeConfirm":
+    "¿Revocar la declaración activa de Extra Usage? Las nuevas admisiones requerirán una confirmación fresca del propietario.",
+  "settings.extraUsage.confirmRevoke": "Confirmar revocación",
+  "settings.extraUsage.keep": "Conservar declaración",
+  "settings.extraUsage.revoking": "Revocando…",
+  "settings.extraUsage.revokedNotice":
+    "Declaración de Extra Usage del propietario revocada.",
+  "settings.extraUsage.confirmRequired":
+    "Confirma que Extra Usage está DESACTIVADO antes de guardar.",
+  "settings.extraUsage.statementRequired":
+    "Escribe una declaración del propietario de al menos 20 caracteres.",
+  "settings.extraUsage.actionError":
+    "No se pudo actualizar la declaración del propietario.",
+  "request.funding.action.title": "Admisión de suscripción del propietario",
+  "request.funding.action.declarationActiveBadge": "Declaración activa",
+  "request.funding.action.declarationRequiredBadge":
+    "Acción del propietario requerida",
+  "request.funding.action.description":
+    "Esta solicitud financiada por suscripción necesita una admisión acotada confirmada por el propietario antes de que Core despache la evaluación del Lead. Al confirmar una vez se registra la declaración y la admisión; la misma solicitud se reanuda automáticamente.",
+  "request.funding.action.loading":
+    "Comprobando la declaración de Extra Usage del propietario…",
+  "request.funding.action.loadError":
+    "No se pudo comprobar la declaración de Extra Usage del propietario.",
+  "request.funding.action.retry": "Reintentar comprobación de declaración",
+  "request.funding.action.declarationActive":
+    "La declaración activa {id} del propietario cubre este endpoint exacto del proveedor; se vinculará a esta solicitud.",
+  "request.funding.action.declarationMissing":
+    "No existe una declaración activa de Extra Usage para {provider}. Al confirmar se guarda la declaración durable del propietario y se registra esta admisión acotada por solicitud.",
+  "request.funding.action.noDeclarationNeeded":
+    "El proveedor configurado {provider} necesita esta admisión acotada por solicitud y no tiene un ajuste de Extra Usage que declarar.",
+  "request.funding.action.statementLabel":
+    "Declaración de confirmación del propietario",
+  "request.funding.action.defaultStatement":
+    "El propietario confirma que Extra Usage está DESACTIVADO para {provider} en este endpoint exacto y registra una admisión de suscripción acotada por solicitud.",
+  "request.funding.action.confirmExtraUsage":
+    "Confirmo que Extra Usage está DESACTIVADO para esta cuenta del proveedor",
+  "request.funding.action.confirmAdmission":
+    "Confirmo una admisión de suscripción acotada para esta solicitud exacta",
+  "request.funding.action.submit": "Confirmar y reanudar solicitud",
+  "request.funding.action.submitting": "Registrando admisión…",
+  "request.funding.action.success":
+    "Admisión de suscripción registrada. La solicitud se reanuda automáticamente.",
+  "request.funding.action.error":
+    "No se pudo registrar la admisión de suscripción.",
+  "request.funding.action.confirmRequired":
+    "Confirma la declaración del propietario antes de continuar.",
+  "request.funding.action.statementRequired":
+    "Escribe una declaración del propietario de al menos 20 caracteres.",
+  "request.funding.action.configureProvider":
+    "La configuración del proveedor o de la ruta bloquea esta solicitud. Abre la configuración de proveedores para reparar la ruta antes de registrar una admisión.",
+  "request.funding.action.openProviders": "Abrir configuración de proveedores",
+  "settings.runtimeEditor.title": "Ajustes de runtime",
+  "settings.runtimeEditor.description":
+    "Límites técnicos de almacenamiento, política de no progreso y valores por defecto del constructor de entorno. Core valida los cambios; las secciones omitidas se conservan.",
+  "settings.runtimeEditor.loading": "Cargando ajustes de runtime…",
+  "settings.runtimeEditor.loadError":
+    "No se pudieron cargar los ajustes de runtime.",
+  "settings.runtimeEditor.updated": "Actualizado {date}",
+  "settings.runtimeEditor.storageTitle": "Política de almacenamiento",
+  "settings.runtimeEditor.eventPageSize": "Tamaño de página de eventos",
+  "settings.runtimeEditor.projectTreePageSize":
+    "Tamaño de página del árbol del proyecto",
+  "settings.runtimeEditor.projectRefPageSize":
+    "Tamaño de página de referencias del proyecto",
+  "settings.runtimeEditor.traceEventLimit": "Límite de eventos de traza",
+  "settings.runtimeEditor.stageTelemetryLimit":
+    "Límite de telemetría de etapas",
+  "settings.runtimeEditor.maxPayloadBytes": "Bytes máximos de payload",
+  "settings.runtimeEditor.retentionDays": "Días de retención",
+  "settings.runtimeEditor.unlimitedPlaceholder": "Ilimitado",
+  "settings.runtimeEditor.retentionHelp":
+    "Vacío para retención ilimitada (null). En otro caso, introduce 1–36500 días. La retención solo purga cachés efímeras reconstruibles.",
+  "settings.runtimeEditor.progressTitle": "Política de no progreso",
+  "settings.runtimeEditor.progressEnabled":
+    "Activar supervisión de no progreso por delta de evidencia",
+  "settings.runtimeEditor.identicalFailureThreshold":
+    "Umbral de fallos idénticos",
+  "settings.runtimeEditor.noDeltaThreshold": "Umbral sin delta (checkpoints)",
+  "settings.runtimeEditor.progressAction": "Acción sin progreso",
+  "settings.runtimeEditor.actionDiagnose": "Diagnosticar",
+  "settings.runtimeEditor.actionEscalate": "Escalar",
+  "settings.runtimeEditor.actionPause": "Pausar",
+  "settings.runtimeEditor.environmentTitle":
+    "Valores por defecto del constructor de entorno",
+  "settings.runtimeEditor.defaultPlatform": "Plataforma Nix por defecto",
+  "settings.runtimeEditor.platforms": "Plataformas Nix objetivo",
+  "settings.runtimeEditor.platformsHelp":
+    "Tokens de plataforma separados por comas, por ejemplo x86_64-linux.",
+  "settings.runtimeEditor.defaultNixpkgs": "Pin de nixpkgs por defecto",
+  "settings.runtimeEditor.defaultNixpkgsHelp":
+    "Vacío o github:NixOS/nixpkgs/<commit de 40 hex>.",
+  "settings.runtimeEditor.save": "Guardar ajustes de runtime",
+  "settings.runtimeEditor.saving": "Guardando ajustes de runtime…",
+  "settings.runtimeEditor.saved": "Ajustes de runtime guardados.",
+  "settings.runtimeEditor.error":
+    "No se pudieron guardar los ajustes de runtime.",
+  "settings.runtimeEditor.validation":
+    "Introduce números enteros dentro de los límites de Core antes de guardar.",
+  "settings.portable.title": "Configuración portable",
+  "settings.portable.description":
+    "Exporta o restaura toda la configuración local de propietario único (proveedores, perfiles, rutas de agentes, proyectos, políticas y secretos). El estado de trabajo, candidatos y recibos nunca se incluyen.",
+  "settings.portable.secretWarning":
+    "El archivo exportado contiene secretos en claro (credenciales de proveedor, GitHub y MCP). Mantenlo privado. Importar reemplaza atómicamente toda la configuración y nunca restaura el estado de trabajo.",
+  "settings.portable.export": "Descargar configuración portable",
+  "settings.portable.exporting": "Preparando exportación…",
+  "settings.portable.exported":
+    "Configuración exportada: {providers} proveedor(es), {profiles} perfil(es), {projects} proyecto(s). El archivo descargado contiene secretos locales en claro; guárdalo con modo 0600 y nunca lo compartas.",
+  "settings.portable.exportError":
+    "No se pudo exportar la configuración portable.",
+  "settings.portable.fileLabel": "Archivo JSON de configuración portable",
+  "settings.portable.fileHelp":
+    "Selecciona un archivo factory.local.json exportado desde una instancia compatible con schema version 1.",
+  "settings.portable.fileSelected":
+    "Archivo seleccionado: {name} ({size} bytes)",
+  "settings.portable.validate": "Validar configuración",
+  "settings.portable.validating": "Validando…",
+  "settings.portable.valid":
+    "La configuración es válida: {providers} proveedor(es), {profiles} perfil(es), {projects} proyecto(s). La validación no hizo cambios.",
+  "settings.portable.validateError": "Falló la validación de la configuración.",
+  "settings.portable.confirmImport":
+    "Entiendo que importar reemplaza atómicamente la configuración actual y no restaura el estado de trabajo",
+  "settings.portable.import": "Importar configuración",
+  "settings.portable.importing": "Importando configuración…",
+  "settings.portable.imported":
+    "Configuración importada (import {id}, hash {hash}): {providers} proveedor(es), {profiles} perfil(es), {projects} proyecto(s).",
+  "settings.portable.importError": "Falló la importación de la configuración.",
+  "settings.portable.readError": "No se pudo leer el archivo seleccionado.",
+  "settings.portable.confirmRequired":
+    "Confirma que importar reemplaza la configuración actual antes de importar.",
+  "settings.portable.noFile":
+    "Selecciona primero un archivo de configuración portable.",
+  "settings.portable.hint.unknownField":
+    "Elimina los campos desconocidos o retirados antes de reintentar; parte de una exportación fresca o de factory.example.json.",
+  "settings.portable.hint.schema":
+    "Usa schemaVersion 1 producido por esta compilación de Core.",
+  "settings.portable.hint.conflict":
+    "Termina, cancela o elimina el trabajo activo de Campaign/Run/Worker antes de importar en una base no vacía.",
+  "settings.portable.hint.projectSource":
+    "Verifica que cada ruta de repositorio exista dentro de la raíz de proyectos gestionada y que su commit base coincida.",
+  "settings.portable.hint.route":
+    "Configura las diez rutas de agentes y referencias de proveedor válidas en el archivo antes de importar.",
+  "settings.portable.hint.generic":
+    "Corrige el campo de configuración indicado arriba y vuelve a validar antes de importar.",
 };

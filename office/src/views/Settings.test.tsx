@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProviderView } from "../coreApi";
+import { CoreApiError, type ProviderView } from "../coreApi";
 import { I18nProvider, type Locale } from "../i18n";
 import {
   capabilitiesFixture,
@@ -20,6 +20,14 @@ const mocks = vi.hoisted(() => ({
   revokeProviderCredential: vi.fn(),
   providerAudit: vi.fn(),
   getProviderFundingStatus: vi.fn(),
+  getProviderExtraUsage: vi.fn(),
+  declareProviderExtraUsage: vi.fn(),
+  revokeProviderExtraUsage: vi.fn(),
+  getRuntimeSettings: vi.fn(),
+  updateRuntimeSettings: vi.fn(),
+  exportPortableConfig: vi.fn(),
+  validatePortableConfig: vi.fn(),
+  importPortableConfig: vi.fn(),
   getAccessStatus: vi.fn(),
   listExecutionProfiles: vi.fn(),
   listProjects: vi.fn(),
@@ -45,7 +53,18 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../coreApi", () => ({
   coreApi: mocks,
-  CoreApiError: class CoreApiError extends Error {},
+  newIdempotencyKey: () => "idem-test",
+  CoreApiError: class CoreApiError extends Error {
+    readonly status: number;
+    readonly code: string | null = null;
+    readonly reason: string | null = null;
+    readonly body: unknown = null;
+    constructor(status = 500, message = "core error") {
+      super(message);
+      this.name = "CoreApiError";
+      this.status = status;
+    }
+  },
 }));
 
 const provider: ProviderView = {
@@ -161,6 +180,34 @@ describe("Settings", () => {
       ],
       note: "UNSCOPED PROVIDER STATUS: this projection cannot decide a request or Campaign.",
     });
+    mocks.getProviderExtraUsage
+      .mockReset()
+      .mockRejectedValue(new CoreApiError(404, "record not found"));
+    const runtimeSettings = {
+      officePort: 8893,
+      storage: {
+        eventPageSize: 200,
+        projectTreePageSize: 500,
+        projectRefPageSize: 200,
+        traceEventLimit: 200,
+        stageTelemetryLimit: 500,
+        maxPayloadBytes: 1_048_576,
+        retentionDays: null,
+      },
+      progress: {
+        enabled: true,
+        identicalFailureThreshold: 3,
+        noDeltaThreshold: 4,
+        action: "DIAGNOSE" as const,
+      },
+      environmentBuilder: {
+        defaultPlatform: "x86_64-linux",
+        platforms: ["x86_64-linux"],
+      },
+      updatedAt: "2026-12-24T12:00:00Z",
+    };
+    mocks.getRuntimeSettings.mockReset().mockResolvedValue(runtimeSettings);
+    mocks.updateRuntimeSettings.mockReset().mockResolvedValue(runtimeSettings);
     mocks.getAccessStatus.mockReset().mockResolvedValue({
       local: { status: "LOOPBACK" },
       tailscale: {
@@ -495,7 +542,7 @@ describe("Settings", () => {
     ).toBeNull();
   });
 
-  it("deep-links to the static runtime policy without a retired settings endpoint", async () => {
+  it("deep-links to the runtime editor and portable configuration controls", async () => {
     renderSettings("/settings?tab=runtime");
     await screen.findByRole("heading", {
       name: "Review and runtime policy",
@@ -514,8 +561,15 @@ describe("Settings", () => {
       ),
     ).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Save runtime policy" }),
-    ).toBeNull();
+      await screen.findByRole("heading", { name: "Runtime settings" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Save runtime settings" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "Portable configuration" }),
+    ).toBeDefined();
+    expect(mocks.getRuntimeSettings).toHaveBeenCalled();
     expect(mocks.listProviders).not.toHaveBeenCalled();
   });
 

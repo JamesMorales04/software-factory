@@ -35,6 +35,7 @@ import type {
   ProjectDeliveryPolicyView,
 } from "./generated/deliveryPolicy";
 import type { RequestFundingStatus } from "./generated/funding";
+import type { ProviderExtraUsageView } from "./generated/providers";
 import type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
 export type {
@@ -399,6 +400,27 @@ export const coreApi = {
   listProviderModels: (provider: string) =>
     request<ProviderModelDiscovery>(
       `/settings/providers/${encodeURIComponent(provider)}/models`,
+    ),
+  getProviderExtraUsage: (provider: string) =>
+    request<ProviderExtraUsageView>(
+      `/settings/providers/${encodeURIComponent(provider)}/extra-usage`,
+    ),
+  declareProviderExtraUsage: (
+    provider: string,
+    input: {
+      extra_usage_disabled: boolean;
+      statement: string;
+      idempotency_key?: string;
+    },
+  ) =>
+    request<ProviderExtraUsageView>(
+      `/settings/providers/${encodeURIComponent(provider)}/extra-usage`,
+      { method: "PUT", body: JSON.stringify(input) },
+    ),
+  revokeProviderExtraUsage: (provider: string) =>
+    request<ProviderExtraUsageView>(
+      `/settings/providers/${encodeURIComponent(provider)}/extra-usage`,
+      { method: "DELETE" },
     ),
   revokeProviderCredential: (provider: string) =>
     request<ProviderView>(
@@ -1147,11 +1169,55 @@ export const coreApi = {
     request<ProviderFundingStatusView>(
       `/funding/providers/${encodeURIComponent(provider)}`,
     ),
+  createIntakeSubscriptionAdmission: (
+    id: string,
+    input: {
+      assumption_id: string;
+      confirmed_by: string;
+      confirmed_at_ms: number;
+      valid_until_ms: number;
+      extra_usage_disabled?: boolean;
+      statement: string;
+      test_profile_id: string;
+      idempotency_key: string;
+    },
+  ) =>
+    request<{
+      admissionId?: string;
+      state?: string;
+      intakeRequestId?: string;
+      leadRequestId?: string;
+      provider?: string;
+      model?: string;
+      expiresAtMs?: number;
+    }>(`/intake/requests/${encodeURIComponent(id)}/subscription-admission`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   createIntakeRequest: (input: NewIntakeRequest) =>
     request<IntakeRequestProjection>("/intake/requests", {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  exportPortableConfig: () =>
+    request<Record<string, unknown>>("/config/export"),
+  validatePortableConfig: (raw: string) =>
+    request<{
+      valid: boolean;
+      schemaVersion?: number;
+      code?: string;
+      error?: string;
+      summary?: Record<string, unknown>;
+    }>("/config/validate", { method: "POST", body: raw }),
+  importPortableConfig: (raw: string) =>
+    request<{
+      imported: boolean;
+      importId?: string;
+      contentSha256?: string;
+      code?: string;
+      error?: string;
+      summary?: Record<string, unknown>;
+    }>("/config/import", { method: "POST", body: raw }),
   assessIntakeRequest: (id: string) =>
     request<IntakeRequestProjection>(
       `/intake/requests/${encodeURIComponent(id)}/assess`,

@@ -3852,10 +3852,10 @@ export const en = {
     "Refresh replaces unsaved edits in the selected role editor. Continue?",
   "agentRoles.editor.confirmRefreshAction": "Refresh and discard edits",
   "agentRoles.supervisor.editRoute": "Edit Operation Manager route",
-  "agentRoles.probe.savedRouteNote":
-    "Probing the saved route {provider}/{model}; unsaved draft changes are not probed.",
+  "agentRoles.probe.draftRouteNote":
+    "Probing the provider and model selected in the route form ({provider}/{model}); save the route after a successful probe so Core can apply the verified capability.",
   "agentRoles.probe.configureRoute":
-    "Configure and save a provider and model before probing.",
+    "Select a provider and model before probing.",
   "agentRoles.editor.confirmRoleSwitch":
     "Switching to {role} discards unsaved edits in the current role editor. Continue?",
   "agentRoles.editor.confirmRoleSwitchAction": "Switch role and discard edits",
@@ -4920,6 +4920,165 @@ export const en = {
     "Expiry must be an ISO-8601 timestamp with timezone, for example 2026-12-31T23:59:59Z.",
   "deliveryPolicy.mergeMethodFixed":
     "Squash (derived from the current policy contract)",
+  "settings.extraUsage.title": "Owner Extra Usage declaration",
+  "settings.extraUsage.description":
+    "The Owner confirms whether upstream Extra Usage is disabled for this exact provider endpoint and credential. Core stores the statement durably and reuses it for bounded request admissions; it does not verify the provider Console.",
+  "settings.extraUsage.loading": "Loading Extra Usage declaration…",
+  "settings.extraUsage.loadError":
+    "Could not load the Owner Extra Usage declaration.",
+  "settings.extraUsage.retry": "Retry declaration",
+  "settings.extraUsage.active": "Active",
+  "settings.extraUsage.revoked": "Not active",
+  "settings.extraUsage.none":
+    "No active Owner Extra Usage declaration exists for this exact provider configuration.",
+  "settings.extraUsage.configureFirst":
+    "Configure and enable {provider} first; then declare whether Extra Usage is OFF for this exact endpoint and credential.",
+  "settings.extraUsage.declaration": "Declaration",
+  "settings.extraUsage.declaredBy": "Declared by",
+  "settings.extraUsage.declaredAt": "Declared",
+  "settings.extraUsage.statement": "Owner statement",
+  "settings.extraUsage.statementLabel": "Owner confirmation statement",
+  "settings.extraUsage.statementHelp":
+    "At least 20 characters. The statement is bound to this provider, endpoint and credential fingerprint.",
+  "settings.extraUsage.defaultStatement":
+    "Owner confirms Extra Usage is OFF for {provider} at this exact endpoint and credential.",
+  "settings.extraUsage.confirmLabel":
+    "I confirm Extra Usage is OFF for this provider account and endpoint",
+  "settings.extraUsage.save": "Save Owner declaration",
+  "settings.extraUsage.saving": "Saving declaration…",
+  "settings.extraUsage.saved": "Owner Extra Usage declaration saved.",
+  "settings.extraUsage.revoke": "Revoke declaration",
+  "settings.extraUsage.revokeConfirm":
+    "Revoke the active Extra Usage declaration? New admissions will require a fresh Owner confirmation.",
+  "settings.extraUsage.confirmRevoke": "Confirm revocation",
+  "settings.extraUsage.keep": "Keep declaration",
+  "settings.extraUsage.revoking": "Revoking…",
+  "settings.extraUsage.revokedNotice": "Owner Extra Usage declaration revoked.",
+  "settings.extraUsage.confirmRequired":
+    "Confirm Extra Usage is OFF before saving.",
+  "settings.extraUsage.statementRequired":
+    "Write an Owner statement of at least 20 characters.",
+  "settings.extraUsage.actionError": "Could not update the Owner declaration.",
+  "request.funding.action.title": "Owner subscription admission",
+  "request.funding.action.declarationActiveBadge": "Declaration active",
+  "request.funding.action.declarationRequiredBadge": "Owner action needed",
+  "request.funding.action.description":
+    "This subscription-funded request needs a bounded Owner-confirmed admission before Core can dispatch the Lead assessment. Confirming once records the declaration and the admission; the same request resumes automatically.",
+  "request.funding.action.loading":
+    "Checking the Owner Extra Usage declaration…",
+  "request.funding.action.loadError":
+    "Could not check the Owner Extra Usage declaration.",
+  "request.funding.action.retry": "Retry declaration check",
+  "request.funding.action.declarationActive":
+    "Active Owner declaration {id} covers this exact provider endpoint; it will be bound to this request.",
+  "request.funding.action.declarationMissing":
+    "No active Extra Usage declaration exists for {provider}. Confirming stores the durable Owner declaration and records this request-scoped admission.",
+  "request.funding.action.noDeclarationNeeded":
+    "The configured provider {provider} needs this bounded request admission and has no Extra Usage setting for the Owner to declare.",
+  "request.funding.action.statementLabel": "Owner confirmation statement",
+  "request.funding.action.defaultStatement":
+    "Owner confirms Extra Usage is OFF for {provider} at this exact endpoint and records a bounded request-scoped subscription admission.",
+  "request.funding.action.confirmExtraUsage":
+    "I confirm Extra Usage is OFF for this provider account",
+  "request.funding.action.confirmAdmission":
+    "I confirm a bounded subscription admission for this exact request",
+  "request.funding.action.submit": "Confirm and resume request",
+  "request.funding.action.submitting": "Recording admission…",
+  "request.funding.action.success":
+    "Subscription admission recorded. The request resumes automatically.",
+  "request.funding.action.error":
+    "Could not record the subscription admission.",
+  "request.funding.action.confirmRequired":
+    "Confirm the Owner statement before continuing.",
+  "request.funding.action.statementRequired":
+    "Write an Owner statement of at least 20 characters.",
+  "request.funding.action.configureProvider":
+    "Provider or route settings block this request. Open provider settings to repair the route before recording an admission.",
+  "request.funding.action.openProviders": "Open provider settings",
+  "settings.runtimeEditor.title": "Runtime settings",
+  "settings.runtimeEditor.description":
+    "Technical storage bounds, no-progress policy and environment-builder defaults. Changes are validated by Core; omitted sections stay unchanged.",
+  "settings.runtimeEditor.loading": "Loading runtime settings…",
+  "settings.runtimeEditor.loadError": "Could not load runtime settings.",
+  "settings.runtimeEditor.updated": "Updated {date}",
+  "settings.runtimeEditor.storageTitle": "Storage policy",
+  "settings.runtimeEditor.eventPageSize": "Event page size",
+  "settings.runtimeEditor.projectTreePageSize": "Project tree page size",
+  "settings.runtimeEditor.projectRefPageSize": "Project ref page size",
+  "settings.runtimeEditor.traceEventLimit": "Trace event limit",
+  "settings.runtimeEditor.stageTelemetryLimit": "Stage telemetry limit",
+  "settings.runtimeEditor.maxPayloadBytes": "Max payload bytes",
+  "settings.runtimeEditor.retentionDays": "Retention days",
+  "settings.runtimeEditor.unlimitedPlaceholder": "Unlimited",
+  "settings.runtimeEditor.retentionHelp":
+    "Leave empty for unlimited retention (null). Otherwise enter 1–36500 days. Retention only prunes rebuildable ephemeral caches.",
+  "settings.runtimeEditor.progressTitle": "No-progress policy",
+  "settings.runtimeEditor.progressEnabled":
+    "Enable evidence-delta no-progress supervision",
+  "settings.runtimeEditor.identicalFailureThreshold":
+    "Identical failure threshold",
+  "settings.runtimeEditor.noDeltaThreshold": "No-delta threshold (checkpoints)",
+  "settings.runtimeEditor.progressAction": "Action on no progress",
+  "settings.runtimeEditor.actionDiagnose": "Diagnose",
+  "settings.runtimeEditor.actionEscalate": "Escalate",
+  "settings.runtimeEditor.actionPause": "Pause",
+  "settings.runtimeEditor.environmentTitle": "Environment builder defaults",
+  "settings.runtimeEditor.defaultPlatform": "Default Nix platform",
+  "settings.runtimeEditor.platforms": "Target Nix platforms",
+  "settings.runtimeEditor.platformsHelp":
+    "Comma-separated platform tokens such as x86_64-linux.",
+  "settings.runtimeEditor.defaultNixpkgs": "Default nixpkgs pin",
+  "settings.runtimeEditor.defaultNixpkgsHelp":
+    "Empty or github:NixOS/nixpkgs/<40-hex commit>.",
+  "settings.runtimeEditor.save": "Save runtime settings",
+  "settings.runtimeEditor.saving": "Saving runtime settings…",
+  "settings.runtimeEditor.saved": "Runtime settings saved.",
+  "settings.runtimeEditor.error": "Could not save runtime settings.",
+  "settings.runtimeEditor.validation":
+    "Enter whole numbers within the Core bounds before saving.",
+  "settings.portable.title": "Portable configuration",
+  "settings.portable.description":
+    "Export or restore the complete single-owner local configuration (providers, profiles, agent routes, projects, policies and secrets). Work state, candidates and receipts are never included.",
+  "settings.portable.secretWarning":
+    "The exported file contains clear secrets (provider, GitHub and MCP credentials). Keep it private. Importing atomically replaces the whole configuration and never restores work state.",
+  "settings.portable.export": "Download portable configuration",
+  "settings.portable.exporting": "Preparing export…",
+  "settings.portable.exported":
+    "Exported configuration: {providers} provider(s), {profiles} profile(s), {projects} project(s). The downloaded file contains clear local secrets; store it with mode 0600 and never share it.",
+  "settings.portable.exportError":
+    "Could not export the portable configuration.",
+  "settings.portable.fileLabel": "Portable configuration JSON file",
+  "settings.portable.fileHelp":
+    "Select a factory.local.json file exported from a compatible schema version 1 instance.",
+  "settings.portable.fileSelected": "Selected file: {name} ({size} bytes)",
+  "settings.portable.validate": "Validate configuration",
+  "settings.portable.validating": "Validating…",
+  "settings.portable.valid":
+    "Configuration is valid: {providers} provider(s), {profiles} profile(s), {projects} project(s). Validation made no changes.",
+  "settings.portable.validateError": "Configuration validation failed.",
+  "settings.portable.confirmImport":
+    "I understand import atomically replaces the current configuration and does not restore work state",
+  "settings.portable.import": "Import configuration",
+  "settings.portable.importing": "Importing configuration…",
+  "settings.portable.imported":
+    "Configuration imported (import {id}, hash {hash}): {providers} provider(s), {profiles} profile(s), {projects} project(s).",
+  "settings.portable.importError": "Configuration import failed.",
+  "settings.portable.readError": "Could not read the selected file.",
+  "settings.portable.confirmRequired":
+    "Confirm that import replaces the current configuration before importing.",
+  "settings.portable.noFile": "Select a portable configuration file first.",
+  "settings.portable.hint.unknownField":
+    "Remove unknown or retired fields before retrying; start from a fresh export or factory.example.json.",
+  "settings.portable.hint.schema":
+    "Use schemaVersion 1 produced by this Core build.",
+  "settings.portable.hint.conflict":
+    "Finish, cancel or remove active Campaign/Run/Worker work before importing into a non-empty database.",
+  "settings.portable.hint.projectSource":
+    "Verify every project repository path exists inside the managed projects root and its base commit matches.",
+  "settings.portable.hint.route":
+    "Configure all ten agent routes and valid provider references in the file before importing.",
+  "settings.portable.hint.generic":
+    "Fix the configuration field reported above and validate again before importing.",
 } as const;
 
 export type MessageKey = keyof typeof en;

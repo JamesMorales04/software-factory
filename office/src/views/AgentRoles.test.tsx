@@ -948,9 +948,7 @@ describe("AgentRoles", () => {
       ).disabled,
     ).toBe(true);
     expect(
-      within(editor).getByText(
-        /Configure and save a provider and model before probing/,
-      ),
+      within(editor).getByText(/Select a provider and model before probing/),
     ).toBeDefined();
   });
 
@@ -1355,6 +1353,68 @@ describe("AgentRoles", () => {
     expect(
       screen.getByText(/No provider credential is rendered/),
     ).toBeDefined();
+  });
+
+  it("probes the draft provider and model before saving a fresh role", async () => {
+    const user = userEvent.setup();
+    const draftResult = probeResult();
+    mocks.probeAgentModelCapability.mockImplementationOnce(
+      async (provider: string, model: string) => ({
+        ...draftResult,
+        capability: {
+          ...draftResult.capability,
+          provider,
+          model,
+          evidenceRef: "capability-probe:draft-probe",
+          lastProbeId: "draft-probe",
+        },
+      }),
+    );
+    renderAgentRoles();
+    await screen.findByRole("heading", { name: "Agent roles and policies" });
+    await user.click(
+      within(
+        screen.getByText("Triage").closest("tr") as HTMLTableRowElement,
+      ).getByRole("button", { name: "Edit" }),
+    );
+    const editor = await screen.findByTestId("agent-role-editor");
+    await user.selectOptions(
+      within(editor).getByLabelText("Provider"),
+      "codex",
+    );
+    await user.selectOptions(
+      within(editor).getByLabelText("Model"),
+      "gpt-6-luna",
+    );
+    expect(
+      (
+        within(editor).getByRole("button", {
+          name: "Run capability probe",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+    await user.click(
+      within(editor).getByRole("button", { name: "Run capability probe" }),
+    );
+    await waitFor(() =>
+      expect(mocks.probeAgentModelCapability).toHaveBeenCalledWith(
+        "codex",
+        "gpt-6-luna",
+      ),
+    );
+    expect(await screen.findByText("Probe PASSED")).toBeDefined();
+    expect(
+      within(editor).getAllByText(/codex\/gpt-6-luna/).length,
+    ).toBeGreaterThan(0);
+    expect(mocks.updateAgentRole).not.toHaveBeenCalled();
+    await user.click(
+      within(editor).getByRole("button", { name: "Save revision" }),
+    );
+    await waitFor(() => expect(mocks.updateAgentRole).toHaveBeenCalled());
+    expect(mocks.updateAgentRole.mock.calls[0][2]).toMatchObject({
+      provider: "codex",
+      model: "gpt-6-luna",
+    });
   });
 
   it("hides a probe result after the saved route changes", async () => {

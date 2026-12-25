@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { RequestAutonomyExceptions } from "../components/office/AutonomyExceptions";
 import { LinkedIssues } from "../components/office/LinkedIssues";
 import { PlanConsistencyPanel } from "../components/office/PlanConsistencyPanel";
+import { RequestAutonomyDecisions } from "../components/office/RequestAutonomyDecisions";
+import { RequestPlanReview } from "../components/office/RequestPlanReview";
 import { StatusBadge } from "../components/office/StatusBadge";
 import { Badge } from "../components/ui/Badge";
 import { Button, buttonClass } from "../components/ui/Button";
@@ -386,6 +388,12 @@ export function RequestWorkspace() {
   const planningRejected =
     planningReviewStatus === "REJECTED" ||
     planningReviewStatus === "CHANGES_REQUESTED";
+  const inlinePlanReviewAvailable =
+    !terminal &&
+    data.state !== "EXECUTING" &&
+    planning?.review != null &&
+    reviewBinding.current &&
+    (planningReviewStatus === "PENDING" || planningRejected);
   const planningCalloutTitle = planningWaitingForOwner
     ? t("request.planning.incompleteTitle")
     : planningRejected
@@ -826,6 +834,12 @@ export function RequestWorkspace() {
             </Panel>
           )}
 
+          <FundingReadinessPanel
+            requestId={data.id}
+            refreshKey={data.updatedAt}
+            onChanged={() => void load(true)}
+          />
+
           {(data.state === "SUBMITTED" ||
             data.state === "ASSESSING" ||
             data.state === "PLAN_READY" ||
@@ -840,11 +854,6 @@ export function RequestWorkspace() {
               </p>
             </Panel>
           )}
-
-          <FundingReadinessPanel
-            requestId={data.id}
-            refreshKey={data.updatedAt}
-          />
 
           {data.state === "EXECUTING" && (
             <Panel className="request-panel">
@@ -1127,6 +1136,15 @@ export function RequestWorkspace() {
             specifications={data.specifications}
             participantState={data.planning?.participantPlan.workGraphState}
           />
+          {inlinePlanReviewAvailable && planning?.review && (
+            <RequestPlanReview
+              requestId={data.id}
+              review={planning.review}
+              materialsReady={planning.materialsReady === true}
+              revisitable={planningRejected}
+              onChanged={() => void load(true)}
+            />
+          )}
           <PlanConsistencyPanel
             review={planning?.consistencyReview ?? null}
             current={planning?.consistencyReviewCurrent === true}
@@ -1141,6 +1159,10 @@ export function RequestWorkspace() {
             }
             offline={offline}
             onRun={() => void runConsistencyReview()}
+          />
+          <RequestAutonomyDecisions
+            exceptions={data.autonomyExceptions ?? []}
+            onChanged={() => void load(true)}
           />
           <RequestAutonomyExceptions
             exceptions={data.autonomyExceptions ?? []}

@@ -1217,7 +1217,7 @@ try {
         true,
       );
       await editor
-        .getByText(/Configure and save a provider and model before probing/)
+        .getByText(/Select a provider and model before probing/)
         .waitFor();
     },
   );

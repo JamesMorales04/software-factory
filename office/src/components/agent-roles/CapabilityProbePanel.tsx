@@ -19,6 +19,8 @@ export interface ProbeErrorView {
 
 export function CapabilityProbePanel({
   role,
+  provider,
+  model,
   capability,
   busy,
   disabled,
@@ -27,6 +29,8 @@ export function CapabilityProbePanel({
   onProbe,
 }: {
   role: AgentRoleConfigView;
+  provider: string;
+  model: string;
   capability: AgentModelCapabilities | null;
   busy: boolean;
   disabled: boolean;
@@ -37,15 +41,13 @@ export function CapabilityProbePanel({
   const { t, formatNumber, locale } = useI18n();
   const headingId = useId();
   const noteId = useId();
-  const route = role.effectiveRoute;
-  const canProbe =
-    capability !== null && route.provider !== "" && route.model !== "";
-  const disabledReason =
-    route.provider === "" || route.model === ""
-      ? t("agentRoles.probe.configureRoute")
-      : capability === null
-        ? t("agentRoles.probe.noCapability")
-        : null;
+  const routeReady = provider !== "" && model !== "";
+  const canProbe = capability !== null && routeReady;
+  const disabledReason = !routeReady
+    ? t("agentRoles.probe.configureRoute")
+    : capability === null
+      ? t("agentRoles.probe.noCapability")
+      : null;
 
   return (
     <Panel
@@ -71,9 +73,9 @@ export function CapabilityProbePanel({
       </div>
 
       <p className="muted" id={noteId}>
-        {t("agentRoles.probe.savedRouteNote", {
-          provider: route.provider || "—",
-          model: route.model || "—",
+        {t("agentRoles.probe.draftRouteNote", {
+          provider: provider || "—",
+          model: model || "—",
         })}
         {disabledReason && <span> {disabledReason}</span>}
       </p>
