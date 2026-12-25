@@ -581,11 +581,27 @@ impl AgentRuntime {
         self.require_assigned_handoff(&handoff, context, "planner", HandoffTask::Plan)?;
         let allowed_paths = handoff.envelope.constraints.allowed_paths.clone();
         let forbidden_paths = handoff.envelope.constraints.forbidden_paths.clone();
+        // Expose the exact Core-owned deterministic review floor in the
+        // planner context. The Planner must cover it; without the concrete
+        // list and minimum mode the model has to guess the lane/policy floor.
+        let floor_input = review_floor_input_from_handoff(&handoff);
+        let review_floor = crate::planning::route::deterministic_review_floor(&floor_input);
+        let review_floor_json = serde_json::json!({
+            "requiredSpecializations": review_floor
+                .required_specializations
+                .iter()
+                .map(|specialization| specialization.as_str())
+                .collect::<Vec<_>>(),
+            "minimumMode": review_floor.minimum_mode.as_str(),
+        });
+        let allowed_paths_json =
+            serde_json::to_string(&allowed_paths).unwrap_or_else(|_| "[]".into());
         let context_json = serde_json::json!({
             "handoffId": handoff.envelope.handoff_id,
             "inputs": handoff.envelope.inputs,
             "constraints": handoff.envelope.constraints,
             "edges": handoff.envelope.evidence_refs,
+            "reviewFloor": review_floor_json,
         })
         .to_string();
         let (bundle, metadata) = self
@@ -601,6 +617,9 @@ impl AgentRuntime {
                 None,
             )
             .await?;
+        let contract_guard = format!(
+            "Return exactly one corrected JSON object with top-level units, assumptions, risks and reviewPlan. Every work unit id must be a lowercase slug (lowercase letters, digits and hyphens only). Every work unit must keep at least one safe path copied from allowedPaths even if the unit only reads or verifies; use the relevant allowed path. Keep dependsOn acyclic and limited to declared unit ids. Include reviewPlan.requestedMode and every specialization listed in reviewFloor.requiredSpecializations, each with a bounded rationale and non-empty evidenceRefs; requestedMode must be at least reviewFloor.minimumMode. Exact reviewFloor: {review_floor_json}. allowedPaths: {allowed_paths_json}."
+        );
         // Bounded validation repair: a schema/domain-invalid model response
         // receives an exact Core error instruction as a fresh prompt digest
         // (and therefore its own paid-call reservation); a valid response is
@@ -645,7 +664,7 @@ impl AgentRuntime {
                     let detail = error.to_string();
                     if retryable {
                         repair_instruction = Some(format!(
-                            "The previous response was not a valid factory.work_graph.v1 JSON object: {detail}. Return exactly one corrected JSON object matching the contract."
+                            "The previous response was not a valid factory.work_graph.v1 JSON object: {detail}. {contract_guard}"
                         ));
                         continue;
                     }
@@ -661,7 +680,6 @@ impl AgentRuntime {
                     });
                 }
             };
-            let floor_input = review_floor_input_from_handoff(&handoff);
             let review_plan = output.review_plan.clone();
             if let Err(error) =
                 crate::planning::route::validate_planner_review_plan(&review_plan, &floor_input)
@@ -679,7 +697,7 @@ impl AgentRuntime {
                 let detail = error.to_string();
                 if retryable {
                     repair_instruction = Some(format!(
-                        "The previous response failed reviewPlan validation ({code}): {detail}. Keep every required review plan field and return one corrected JSON object."
+                        "The previous response failed reviewPlan validation ({code}): {detail}. {contract_guard}"
                     ));
                     continue;
                 }
@@ -700,7 +718,7 @@ impl AgentRuntime {
                     .await?;
                     if retryable {
                         repair_instruction = Some(format!(
-                            "The previous response failed Core work-graph validation: {detail}. Every work unit id must be a lowercase slug such as \"wu-1\" (lowercase letters, digits and hyphens only); keep the same scope and return one corrected JSON object."
+                            "The previous response failed Core work-graph validation: {detail}. {contract_guard}"
                         ));
                         continue;
                     }
@@ -737,7 +755,7 @@ impl AgentRuntime {
                 .await?;
                 if retryable {
                     repair_instruction = Some(format!(
-                        "The previous response failed frozen path scope validation: {detail}. Use only allowed paths and return one corrected JSON object."
+                        "The previous response failed frozen path scope validation: {detail}. {contract_guard}"
                     ));
                     continue;
                 }
@@ -1596,9 +1614,18 @@ fn review_floor_input_from_handoff(
         .cloned()
         .and_then(|value| serde_json::from_value::<ReviewPolicy>(value).ok())
         .unwrap_or_default();
+    // The frozen envelope assurance is risk-derived. Core's merged Triage
+    // outcome may raise assurance (and therefore the review floor); carry that
+    // raised Core value in the handoff inputs, never let the model lower it.
+    let input_assurance = inputs
+        .get("assurance")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<crate::agentic::Assurance>(value).ok())
+        .unwrap_or(crate::agentic::Assurance::None);
+    let assurance = handoff.envelope.constraints.assurance.max(input_assurance);
     let mut input = crate::planning::route::ReviewFloorInput::new(
         lane,
-        handoff.envelope.constraints.assurance,
+        assurance,
         handoff.envelope.constraints.risk,
     );
     input.public_contract = flags("publicContract");
@@ -2462,6 +2489,82 @@ mod tests {
                 .contains("Core validation repair instruction")
         );
         assert!(calls[1].user_prompt.contains("lowercase slug"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn planner_repair_prompt_includes_exact_review_floor_and_required_unit_paths() {
+        let (path, db) = temp_db("factory-agent-runtime-planner-repair-floor").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let planner_view = role_view("planner", "fake-planner", "planner-model");
+        let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
+        let planner_handoff = admit_planner_handoff(&db, &planner_session).await;
+
+        let mut missing_mode: serde_json::Value =
+            serde_json::from_str(&work_graph_json(false)).unwrap();
+        missing_mode["reviewPlan"]
+            .as_object_mut()
+            .unwrap()
+            .remove("requestedMode");
+        let mut empty_paths: serde_json::Value =
+            serde_json::from_str(&work_graph_json(false)).unwrap();
+        empty_paths["units"][0]["paths"] = serde_json::json!([]);
+        let provider = SequenceAgentProvider::new(vec![
+            serde_json::to_string(&missing_mode).unwrap(),
+            serde_json::to_string(&empty_paths).unwrap(),
+            work_graph_json(false),
+        ]);
+        let route = ExecutableAgentRoute::from_view(&planner_view, "planner").unwrap();
+        let run = runtime
+            .run_planner(
+                &route,
+                &AgentCallContext::new(&planner_session, Some(planner_handoff), "project-1"),
+                &provider,
+            )
+            .await
+            .expect("both bounded validation repairs lead to a valid graph");
+        assert_eq!(run.graph.units[0].id, "unit-1");
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 3, "two repairs follow the first response");
+        assert!(
+            calls[1].user_prompt.contains("requestedMode")
+                && calls[1].user_prompt.contains("reviewFloor")
+                && calls[1].user_prompt.contains("architecture")
+                && calls[1].user_prompt.contains("COMBINED"),
+            "the first repair must state the missing field and exact Core review floor"
+        );
+        assert!(
+            calls[2].user_prompt.contains("at least one safe path")
+                && calls[2].user_prompt.contains("allowedPaths"),
+            "the second repair must preserve the non-empty path invariant"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn planner_review_floor_uses_raised_triage_assurance_from_handoff_inputs() {
+        let (path, db) = temp_db("factory-agent-runtime-planner-floor-assurance").await;
+        let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
+        let planner_handoff = admit_planner_handoff(&db, &planner_session).await;
+        let mut record = db.agent_handoff(&planner_handoff).await.unwrap();
+        record.envelope.constraints.assurance = Assurance::None;
+        record.envelope.inputs = serde_json::json!({
+            "objective": "bounded change",
+            "route": "DELEGATED",
+            "assurance": "ELEVATED",
+        });
+        let input = review_floor_input_from_handoff(&record);
+        assert_eq!(input.assurance, Assurance::Elevated);
+        let floor = crate::planning::route::deterministic_review_floor(&input);
+        assert_eq!(
+            floor.minimum_mode,
+            crate::execution_profile::ReviewMode::Independent
+        );
+        assert!(
+            floor
+                .required_specializations
+                .contains(&crate::agent_roles::ReviewerSpecialization::Operability)
+        );
         let _ = std::fs::remove_file(path);
     }
 
