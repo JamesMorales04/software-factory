@@ -5622,6 +5622,13 @@ async fn sync_project(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String
     );
     let mut local_base_commit = config.base_commit.clone();
     if state == factory_native::project_sync::ProjectSyncState::Behind {
+        if let Err(error) =
+            factory_native::project_import::sync_managed_working_tree(&repository, &remote).await
+        {
+            return api_error(Error::Validation(format!(
+                "project working tree sync failed: {error}"
+            )));
+        }
         match app
             .db
             .advance_project_base_for_remote_sync(&id, &remote, config.revision)
@@ -5631,8 +5638,26 @@ async fn sync_project(State(app): State<Arc<App>>, AxumPath(id): AxumPath<String
                 local_base_commit = updated.base_commit;
                 state = factory_native::project_sync::ProjectSyncState::UpToDate;
             }
-            Err(error) => return api_error(error),
+            Err(error) => {
+                let _ = factory_native::project_import::sync_managed_working_tree(
+                    &repository,
+                    &config.base_commit,
+                )
+                .await;
+                return api_error(error);
+            }
         }
+    }
+    if state == factory_native::project_sync::ProjectSyncState::UpToDate
+        && let Err(error) = factory_native::project_import::sync_managed_working_tree(
+            &repository,
+            &local_base_commit,
+        )
+        .await
+    {
+        return api_error(Error::Validation(format!(
+            "project working tree sync failed: {error}"
+        )));
     }
     let status = factory_native::project_sync::ProjectSyncStatus {
         project_id: id,
@@ -10587,6 +10612,17 @@ async fn prepare_repair_campaign_request(
     let next_config = if config.base_commit == candidate.commit_sha {
         config.clone()
     } else {
+        let repository = std::path::PathBuf::from(&config.repository);
+        if let Err(error) = factory_native::project_import::sync_managed_working_tree(
+            &repository,
+            &candidate.commit_sha,
+        )
+        .await
+        {
+            return Err(api_error(Error::Validation(format!(
+                "repair base working tree sync failed: {error}"
+            ))));
+        }
         match app
             .db
             .advance_project_base_for_repair(
@@ -10597,7 +10633,14 @@ async fn prepare_repair_campaign_request(
             .await
         {
             Ok(config) => config,
-            Err(error) => return Err(api_error(error)),
+            Err(error) => {
+                let _ = factory_native::project_import::sync_managed_working_tree(
+                    &repository,
+                    &config.base_commit,
+                )
+                .await;
+                return Err(api_error(error));
+            }
         }
     };
     let grant = match app
@@ -26306,14 +26349,32 @@ async fn promote_accepted_repairs(app: Arc<App>) {
                 if config.base_commit == candidate_commit {
                     continue;
                 }
-                let _ = app
+                let repository = std::path::PathBuf::from(&config.repository);
+                if factory_native::project_import::sync_managed_working_tree(
+                    &repository,
+                    &candidate_commit,
+                )
+                .await
+                .is_err()
+                {
+                    continue;
+                }
+                if app
                     .db
                     .advance_project_base_for_repair(
                         &project_id,
                         &candidate_commit,
                         config.revision,
                     )
+                    .await
+                    .is_err()
+                {
+                    let _ = factory_native::project_import::sync_managed_working_tree(
+                        &repository,
+                        &config.base_commit,
+                    )
                     .await;
+                }
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;

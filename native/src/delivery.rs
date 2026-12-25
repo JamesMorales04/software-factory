@@ -1574,6 +1574,14 @@ async fn advance_project_base_checked(
             }
             BaseAdvanceOrder::Advance => {}
         }
+        if let Err(error) =
+            crate::project_import::sync_managed_working_tree(repository, merge_sha).await
+        {
+            return Err(DeliveryError::blocked(
+                "PROJECT_BASE_UPDATE_FAILED",
+                format!("working tree sync failed: {error}"),
+            ));
+        }
         match db
             .advance_project_base_after_merged_delivery(
                 project_id,
@@ -1586,12 +1594,18 @@ async fn advance_project_base_checked(
         {
             Ok(_) => return Ok(()),
             Err(DbError::Conflict(detail)) => {
+                let _ = crate::project_import::sync_managed_working_tree(repository, &current_base)
+                    .await;
                 last_conflict = Some(DeliveryError::blocked(
                     "PROJECT_BASE_UPDATE_CONFLICT",
                     detail,
                 ));
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                let _ = crate::project_import::sync_managed_working_tree(repository, &current_base)
+                    .await;
+                return Err(error.into());
+            }
         }
     }
     Err(last_conflict.unwrap_or_else(|| {

@@ -622,6 +622,54 @@ pub async fn refresh_remote_reference(
     fetch_remote_ref_impl(repository, url, branch, allow_insecure_http, token, false).await
 }
 
+/// Advance the managed checkout to an exact fetched commit after Core has
+/// accepted a base-commit transition. The managed repository is Factory-owned
+/// storage; its working tree must match the recorded base commit so environment
+/// builds and project file projections never read a stale tree. Hooks, local
+/// protocols and user configuration are disabled.
+pub async fn sync_managed_working_tree(repository: &Path, commit: &str) -> Result<(), ImportError> {
+    if !is_commit_id(commit) {
+        return Err(ImportError::Invalid(
+            "working tree commit is not an exact commit id".into(),
+        ));
+    }
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repository)
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.file.allow=never",
+            "-c",
+            "protocol.ext.allow=never",
+            "reset",
+            "--quiet",
+            "--hard",
+        ])
+        .arg(commit)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/tmp")
+        .env("TERM", "dumb")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = time::timeout(SYNC_FETCH_TIMEOUT, command.output())
+        .await
+        .map_err(|_| ImportError::Git("working tree sync timed out".into()))?
+        .map_err(ImportError::Io)?;
+    if !output.status.success() {
+        return Err(ImportError::Git(redact_git_error(&output.stderr, None)));
+    }
+    Ok(())
+}
+
 async fn fetch_remote_ref_impl(
     repository: &Path,
     url: &str,
@@ -2247,6 +2295,18 @@ mod tests {
                 None,
             )
             .await,
+            Err(ImportError::Invalid(_))
+        ));
+
+        sync_managed_working_tree(&managed, &next).await.unwrap();
+        assert_eq!(git(&managed, &["rev-parse", "HEAD"]), next);
+        assert_eq!(
+            std::fs::read_to_string(managed.join("README.md")).unwrap(),
+            "updated\n"
+        );
+        assert_eq!(git(&managed, &["status", "--porcelain"]), "");
+        assert!(matches!(
+            sync_managed_working_tree(&managed, "HEAD").await,
             Err(ImportError::Invalid(_))
         ));
         let _ = std::fs::remove_dir_all(root);
