@@ -614,6 +614,16 @@ impl SkillValidationFacts {
         let mut frameworks = stack.frameworks.clone();
         frameworks.extend(stack.test_frameworks.iter().cloned());
         frameworks.extend(stack.browser.iter().cloned());
+        // Other detected stack technologies (data stores, package managers,
+        // build tools, infrastructure) are evidenced compatibility facts too:
+        // the compatibility schema has no separate bucket for them, so a
+        // domain skill for cargo, github-actions or postgres must be able to
+        // declare its detected technology in frameworks without inventing a
+        // fact that is not present in the frozen stack.
+        frameworks.extend(stack.data.iter().cloned());
+        frameworks.extend(stack.package_managers.iter().cloned());
+        frameworks.extend(stack.build_tools.iter().cloned());
+        frameworks.extend(stack.infra.iter().cloned());
         frameworks.extend(environment_frameworks.iter().cloned());
         let versions = stack
             .conventions
@@ -2196,6 +2206,31 @@ mod tests {
             resolution.gap.expect("gap").reason,
             SkillGapReason::Incompatible
         );
+    }
+
+    #[test]
+    fn from_stack_includes_detected_infra_and_build_tools_as_compatibility_facts() {
+        let stack = crate::agentic::StackProfile {
+            languages: vec!["rust".into()],
+            build_tools: vec!["cargo".into()],
+            package_managers: vec!["cargo".into()],
+            infra: vec!["github-actions".into()],
+            ..crate::agentic::StackProfile::default()
+        };
+        let inventory = RepositoryInventory::default();
+        let facts = SkillValidationFacts::from_stack(
+            Some("project-1"),
+            Some("request-1"),
+            &stack,
+            &inventory,
+            &[],
+            &[],
+            &["rust".into(), "cargo".into(), "github-actions".into()],
+        );
+        assert!(facts.has_language("rust"));
+        assert!(facts.has_framework("cargo"));
+        assert!(facts.has_framework("github-actions"));
+        assert!(facts.has_capability("github-actions"));
     }
 
     #[test]

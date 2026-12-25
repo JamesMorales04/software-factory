@@ -22444,6 +22444,12 @@ async fn author_agentic_skill(
         "requiredSkillId": technology,
         "requiredCapability": technology,
         "requiredCompatibilityLanguages": context.stack.languages,
+        "compatibilityFacts": {
+            "languages": facts.languages,
+            "frameworks": facts.frameworks,
+            "versions": facts.versions,
+        },
+        "compatibilityInstruction": "Use only values listed in compatibilityFacts.languages for compatibility.languages and compatibilityFacts.frameworks for compatibility.frameworks; leave versions empty when compatibilityFacts.versions is empty.",
         "stack": context.stack,
         "skillPolicy": policy,
         "projectLicensePolicy": {
