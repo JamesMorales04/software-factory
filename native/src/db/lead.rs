@@ -3633,7 +3633,16 @@ fn unit_action_spec(
         .iter()
         .any(|check| !crate::lead::is_negative_check(check));
     let has_negative = checks.iter().any(crate::lead::is_negative_check);
-    let checks_ready = (checks.is_empty() && checks_deferred) || (has_acceptance && has_negative);
+    // A deferred fresh-intake proposal has no model-authored checks; its unit
+    // checks are the Core-derived root ActionSpec checks, already validated
+    // against the project QualityPolicy (which may require only positive
+    // environment kinds such as `test`). Model-authored checks retain the
+    // acceptance+negative requirement.
+    let checks_ready = if checks_deferred {
+        !checks.is_empty()
+    } else {
+        has_acceptance && has_negative
+    };
     if !checks_ready {
         return Err(Error::Forbidden(
             "each WorkUnit requires acceptance and negative checks".into(),
@@ -4227,6 +4236,11 @@ async fn ensure_integration(
     } else {
         let mut checks = proposal.acceptance_criteria.clone();
         checks.extend(proposal.negative_cases.clone());
+        if checks.is_empty() {
+            // Deferred fresh-intake proposals derive their executable checks on
+            // the root ActionSpec from the frozen environment commands.
+            checks = root_spec.checks.clone();
+        }
         for unit in proposal.terminal_units() {
             allowed_paths.extend(unit.allowed_paths.iter().cloned());
         }
@@ -5657,6 +5671,98 @@ mod tests {
         config.allowed_paths.clear();
         let grant = grant();
         assert!(root_action_scope(&proposal, &config, &grant).is_err());
+    }
+
+    #[test]
+    fn deferred_root_checks_supply_unit_action_specs_without_inventing_negatives() {
+        let config = project_config();
+        let grant = grant();
+        let root_check = SpecCheck {
+            id: "env-ci-cargo-0".into(),
+            kind: "test".into(),
+            tags: Vec::new(),
+            description: "Run the project test suite using the discovered CI test command.".into(),
+            command: vec!["cargo".into(), "test".into(), "--all-targets".into()],
+            expect_exit: 0,
+            timeout_secs: 300,
+            environment_plan_id: None,
+            environment_spec_sha256: None,
+        };
+        let root_spec = ActionSpec {
+            schema_version: 1,
+            project_id: config.project_id.clone(),
+            repository: config.repository.clone(),
+            base_commit: config.base_commit.clone(),
+            objective: "Fix the discount calculation.".into(),
+            objective_sha256: sha256_hex(b"Fix the discount calculation."),
+            provider: grant.route.provider.clone(),
+            model: grant.route.model.clone(),
+            allowed_paths: config.allowed_paths.clone(),
+            excluded_paths: config.excluded_paths.clone(),
+            checks: vec![root_check.clone()],
+            dependency_plan: None,
+            dependencies_required: false,
+            environment_plan_id: Some("plan-1".into()),
+            environment_plan_sha256: Some("a".repeat(64)),
+            environment_spec_id: Some("spec-1".into()),
+            environment_spec_sha256: Some("b".repeat(64)),
+            environment_builder_image: Some(
+                "localhost/software-factory-environment-builder:dev".into(),
+            ),
+            environment_builder_image_digest: Some(format!("sha256:{}", "c".repeat(64))),
+            environment_required: true,
+        };
+        let mut proposal = assessment().proposal.expect("proposal");
+        proposal.acceptance_criteria.clear();
+        proposal.negative_cases.clear();
+        proposal.work_units.clear();
+        let unit = LeadWorkUnit {
+            id: "unit-1-discount".into(),
+            kind: WorkUnitKind::Implementation,
+            description: "Fix the 10% discount calculation.".into(),
+            depends_on: Vec::new(),
+            allowed_paths: vec!["src".into()],
+            capabilities: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            negative_cases: Vec::new(),
+        };
+        let spec = unit_action_spec(
+            &proposal,
+            &config,
+            &grant,
+            &unit,
+            &config.base_commit,
+            &root_spec,
+        )
+        .expect("deferred fresh-intake checks are Core-derived root checks");
+        assert_eq!(spec.checks.len(), 1);
+        assert_eq!(spec.checks[0].kind, "test");
+        assert_eq!(spec.checks[0].command, root_check.command);
+        assert_eq!(
+            spec.checks[0].environment_plan_id.as_deref(),
+            Some("plan-1")
+        );
+        assert_eq!(
+            spec.checks[0].environment_spec_sha256.as_deref(),
+            Some("b".repeat(64).as_str())
+        );
+
+        proposal.acceptance_criteria = vec![root_check];
+        let error = unit_action_spec(
+            &proposal,
+            &config,
+            &grant,
+            &unit,
+            &config.base_commit,
+            &root_spec,
+        )
+        .expect_err("model-authored checks still require a negative case");
+        assert!(
+            error
+                .to_string()
+                .contains("each WorkUnit requires acceptance and negative checks"),
+            "{error}"
+        );
     }
 
     #[test]
