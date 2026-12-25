@@ -1963,11 +1963,13 @@ capabilities:
     deterministic:
     - docs/evidence/knowledge-skills-2026-11-09/deterministic.json
     live_agent: []
-    uat: []
+    uat:
+    - docs/evidence/uat-2026-12-24/README.md
     deployment: []
     isolation: []
   limitations:
   - The skill registry is implemented; a full real Campaign using a skill and recording verified successful uses remains pending.
+  - Real-provider UAT on 2026-12-24 exercised skill policy save, Context7 research, Librarian authoring and CANDIDATE activation for rust, cargo and github-actions; skill use in a Campaign and promotion/revocation remain pending.
   blockers:
   - Live skill-use and promotion acceptance remains pending.
 
@@ -3162,12 +3164,14 @@ capabilities:
     deterministic:
     - docs/evidence/knowledge-skills-2026-11-09/deterministic.json
     live_agent: []
-    uat: []
+    uat:
+    - docs/evidence/uat-2026-12-24/README.md
     deployment: []
     isolation: []
   limitations:
   - A real browser Context7 research and adoption passed in this slice; use in a real implementer Campaign and promotion evidence remain pending.
   - Context7 content is external evidence and is not independently reviewed.
+  - Real-provider UAT on 2026-12-24 exercised stack-evidenced research and Librarian authoring for rust, cargo and github-actions; Campaign use and promotion remain pending.
   blockers:
   - Real participant use, project promotion and weekly review acceptance remain pending.
 

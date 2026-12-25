@@ -1054,12 +1054,19 @@
         "POST /agentic/skills/{id}/license",
         "POST /agentic/skills/{id}/promote",
         "POST /agentic/skills/{id}/review",
-        "POST /agentic/skills/{id}/revoke"
+        "POST /agentic/skills/{id}/revoke",
+        "GET /agentic/skills/policy",
+        "PUT /agentic/skills/policy",
+        "POST /agentic/skills/{id}/activate",
+        "POST /agentic/requests/{id}/skills/author"
       ],
       "user_actions": [
         "inspect skill scope status provenance license uses and review dates",
         "inspect technology-pack freshness, review deadlines and the last refresh outcome",
         "run an explicit deterministic technology-pack refresh pass",
+        "inspect and save the versioned skill policy allowed and denied licences",
+        "activate a reviewed CANDIDATE skill revision",
+        "author a canonical skill revision through the bounded Librarian skill-author flow",
         "record a license review",
         "record a weekly review",
         "promote a ready RUN skill to PROJECT",
@@ -1087,10 +1094,17 @@
         "pack-missing",
         "refresh-blocked",
         "responsive",
-        "pack-source-only-content-review-required"
+        "pack-source-only-content-review-required",
+        "policy-denied",
+        "policy-saved",
+        "candidate",
+        "active",
+        "authoring",
+        "authoring-failed"
       ],
       "acceptance": [
         "office/src/views/Skills.test.tsx",
+        "office/src/views/KnowledgePanel.test.tsx",
         "docs/implementation/wp3-skill-refresh-evidence.md",
         "docs/evidence/knowledge-skills-2026-11-09/manifest.json",
         "office/e2e-browser/wave12-acceptance.mjs",
@@ -1099,7 +1113,7 @@
         "docs/implementation/wp10-browser-acceptance-evidence.md",
         "docs/evidence/wave12-office-acceptance-2026-11-10/manifest.json"
       ],
-      "notes": "The registry enforces read-only tools, license review, two-use PROJECT promotion, an explicit owner decision for GLOBAL, weekly review and revocation. A skill never grants write or execution tools. The same Skills route shows Core-backed technology-pack freshness; the explicit refresh action only persists a newer curated revision and never approves a plan, hides a stale pack or grants authority. Project scanning is bounded to 64 projects per pass with a durable rotating cursor and explicit skipped-project counts. Source availability and content review are separate; only content-reviewed packs count as fresh and the remaining source-availability-only packs block until reviewed. WP10 implementer Chromium acceptance against an isolated real Core exercised the Skills route with seeded persisted technology packs: due/refreshable/blocked counts, REFRESHABLE and DUE badges, the explicit source-only/content-review-required reason, loading, Core-backed read error and retry, the empty registry, and the explicit refresh action (two persisted packs refreshed, the blocked pack retained). EN/ES and 1440/834/390/320 px layouts showed no document overflow. The state was seeded; no paid inference was used. Real Compose scheduler/restart evidence and independent acceptance remain pending."
+      "notes": "The registry enforces read-only tools, license review, two-use PROJECT promotion, an explicit owner decision for GLOBAL, weekly review and revocation. A skill never grants write or execution tools. The same Skills route shows Core-backed technology-pack freshness; the explicit refresh action only persists a newer curated revision and never approves a plan, hides a stale pack or grants authority. Project scanning is bounded to 64 projects per pass with a durable rotating cursor and explicit skipped-project counts. Source availability and content review are separate; only content-reviewed packs count as fresh and the remaining source-availability-only packs block until reviewed. WP10 implementer Chromium acceptance against an isolated real Core exercised the Skills route with seeded persisted technology packs: due/refreshable/blocked counts, REFRESHABLE and DUE badges, the explicit source-only/content-review-required reason, loading, Core-backed read error and retry, the empty registry, and the explicit refresh action (two persisted packs refreshed, the blocked pack retained). EN/ES and 1440/834/390/320 px layouts showed no document overflow. The state was seeded; no paid inference was used. Real Compose scheduler/restart evidence and independent acceptance remain pending. The Skills policy editor and CANDIDATE activation controls, plus KnowledgePanel stack-evidenced research and Librarian authoring, are component-tested; a real-provider UAT exercised policy revision 2, Context7 research, authoring and activation for rust, cargo and github-actions on 2026-12-24."
     },
     "CAP-062": {
       "name": "Explorer, Librarian and temporary skills",
@@ -1112,12 +1126,15 @@
       "core_api": [
         "GET /agentic/requests/{id}/knowledge",
         "POST /agentic/requests/{id}/knowledge",
-        "POST /agentic/requests/{id}/skills/{skill_id}/adopt"
+        "POST /agentic/requests/{id}/skills/{skill_id}/adopt",
+        "POST /agentic/requests/{id}/skills/author"
       ],
       "user_actions": [
         "inspect Explorer manifest and library evidence",
         "name an evidenced unpinned library and a bounded documentation query",
         "research with Context7 and inspect the recorded source",
+        "research stack-evidenced technology gaps for rust, cargo and github-actions",
+        "author the researched technology as a canonical skill revision through the Librarian",
         "adopt the temporary read-only skill for the operation",
         "retry after an explicit unavailable or gap error"
       ],
@@ -1131,13 +1148,16 @@
         "skill-active",
         "adopted",
         "expired",
+        "researching",
+        "authoring",
+        "authored",
         "responsive"
       ],
       "acceptance": [
         "office/src/views/KnowledgePanel.test.tsx",
         "docs/evidence/knowledge-skills-2026-11-09/manifest.json"
       ],
-      "notes": "The Explorer is deterministic and read-only. Context7 is reached over a fixed HTTPS MCP endpoint with no credentials and bounded responses. Core decides the gap and the trust gate; the fetched documentation cannot widen tools or authority."
+      "notes": "The Explorer is deterministic and read-only. Context7 is reached over a fixed HTTPS MCP endpoint with no credentials and bounded responses. Core decides the gap and the trust gate; the fetched documentation cannot widen tools or authority. Stack-evidenced gaps include detected languages, frameworks, package managers, build tools, data and infra facts; the Librarian skill-author action persists a CANDIDATE revision only after policy, project-licence and compatibility validation."
     },
     "CAP-063": {
       "name": "Dynamic participant composition and cheap operations",
