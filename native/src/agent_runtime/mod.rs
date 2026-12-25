@@ -1031,22 +1031,14 @@ impl AgentRuntime {
             }
             None => Vec::new(),
         };
+        // The system bundle stays stable for the whole Operation Manager
+        // session (frozen bundle metadata) while each supervision event's
+        // identities, counters and evidence refs travel in the per-call user
+        // instruction so a second event in the same session does not conflict
+        // with the frozen bundle and the model can copy exact identities.
         let context_json = serde_json::json!({
             "policy": policy_view.effective_policy,
             "policyRevision": policy_view.revision,
-            "event": {
-                "trigger": event.trigger.as_str(),
-                "failedAttempts": event.failed_attempts,
-                "repeatedRepairs": event.repeated_repairs,
-                "reviewerBlocked": event.reviewer_blocked,
-                "noProgressPercent": event.no_progress_percent,
-                "riskEscalated": event.risk_escalated,
-                "budgetWarningPercent": event.budget_warning_percent,
-                "specAmbiguous": event.spec_ambiguous,
-                "providerFailures": event.provider_failures,
-                "cancelled": event.cancelled,
-                "ownerMessage": event.owner_message,
-            }
         })
         .to_string();
         let (bundle, metadata) = self
@@ -1062,16 +1054,33 @@ impl AgentRuntime {
                 None,
             )
             .await?;
+        let event_instruction_context = serde_json::json!({
+            "handoffId": context.handoff_id,
+            "campaignId": context.campaign_id,
+            "operationId": context.operation_id,
+            "supervisorSessionId": context.session_id,
+            "dedupeKey": event.dedupe_key,
+            "handoffEvidenceRefs": handoff_evidence,
+            "event": {
+                "trigger": event.trigger.as_str(),
+                "failedAttempts": event.failed_attempts,
+                "repeatedRepairs": event.repeated_repairs,
+                "reviewerBlocked": event.reviewer_blocked,
+                "noProgressPercent": event.no_progress_percent,
+                "riskEscalated": event.risk_escalated,
+                "budgetWarningPercent": event.budget_warning_percent,
+                "specAmbiguous": event.spec_ambiguous,
+                "providerFailures": event.provider_failures,
+                "cancelled": event.cancelled,
+                "ownerMessage": event.owner_message,
+            }
+        })
+        .to_string();
         const MAX_SUPERVISOR_VALIDATION_REPAIR_ATTEMPTS: usize = 2;
         let max_attempts = 1 + MAX_SUPERVISOR_VALIDATION_REPAIR_ATTEMPTS;
-        let mut repair_instruction = if handoff_evidence.is_empty() {
-            None
-        } else {
-            Some(format!(
-                "Use these exact handoff evidence references when the finding requires evidence; copy each ref and sha256 exactly: {}",
-                serde_json::to_string(&handoff_evidence).unwrap_or_default()
-            ))
-        };
+        let mut repair_instruction = format!(
+            "Use this frozen Core supervision event context; copy the exact identities (campaignId, operationId, supervisorSessionId, trigger) and at least one exact evidence ref/sha256 from handoffEvidenceRefs into the finding: {event_instruction_context}"
+        );
         let mut attempt = 0usize;
         loop {
             attempt += 1;
@@ -1083,7 +1092,7 @@ impl AgentRuntime {
                     &bundle,
                     &metadata,
                     route.route.max_output_tokens,
-                    repair_instruction.as_deref(),
+                    Some(&repair_instruction),
                 )
                 .await?;
             let retryable = attempt < max_attempts;
@@ -1104,9 +1113,9 @@ impl AgentRuntime {
                     )
                     .await?;
                     if retryable {
-                        repair_instruction = Some(format!(
-                            "The previous response was not a valid factory.supervision_finding.v1 JSON object: {error}. Return exactly one corrected JSON object matching the contract."
-                        ));
+                        repair_instruction = format!(
+                            "The previous response was not a valid factory.supervision_finding.v1 JSON object: {error}. Return exactly one corrected JSON object matching the contract. Frozen Core supervision event context: {event_instruction_context}"
+                        );
                         continue;
                     }
                     return Err(error);
@@ -1124,9 +1133,9 @@ impl AgentRuntime {
                 )
                 .await?;
                 if retryable {
-                    repair_instruction = Some(format!(
-                        "The previous response failed Core supervision validation: {error}. The finding requires its exact schema, campaign, operation, supervisor session and trigger identities, 1 to 8 evidenceRefs copied from handoffEvidenceRefs (each with a non-empty ref and 64-hex sha256), confidence 0..100, and a bounded summary/hypothesis. Return one corrected JSON object."
-                    ));
+                    repair_instruction = format!(
+                        "The previous response failed Core supervision validation: {error}. The finding requires its exact schema, campaignId, operationId, supervisorSessionId and trigger identities, 1 to 8 evidenceRefs copied from handoffEvidenceRefs (each with a non-empty ref and 64-hex sha256), confidence 0..100, and a bounded summary/hypothesis. Return one corrected JSON object. Frozen Core supervision event context: {event_instruction_context}"
+                    );
                     continue;
                 }
                 return Err(error.into());

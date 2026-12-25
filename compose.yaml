@@ -419,6 +419,10 @@ services:
     volumes:
       - factory-provider-sessions:/provider-sessions
       - factory-config-worker:/config:ro
+      # Read-only source context for the model prompt (`git ls-tree/show` over
+      # the managed project checkout). Writes still go through the Supervisor
+      # workspace handles; the Worker never mutates this mount.
+      - factory-projects:/projects:ro
     environment:
       <<: *control-env
       FACTORY_WORKER_ID: compose-worker

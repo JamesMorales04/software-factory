@@ -97,6 +97,17 @@ class ContainerBuildContextTest(unittest.TestCase):
                 f"environment fetch allowlist is missing {required}",
             )
 
+    def test_worker_has_read_only_project_mount_for_source_context(self) -> None:
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        start = compose.index("\n  worker:\n")
+        end = compose.index("\n  verifier:\n", start)
+        worker = compose[start:end]
+        self.assertIn(
+            "- factory-projects:/projects:ro",
+            worker,
+            "the Worker needs the managed projects checkout mounted read-only for Git source context",
+        )
+
     def test_every_agent_asset_is_present_and_not_image_ignored(self) -> None:
         patterns = containerignore_patterns(ROOT / ".containerignore")
         self.assertFalse(
