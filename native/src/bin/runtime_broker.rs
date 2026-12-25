@@ -5777,6 +5777,65 @@ async fn bound_environment_caches(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnvironmentStoreProbe {
+    Seeded,
+    Unseeded,
+}
+
+/// Decide whether the persistent Nix store volume needs its one-time seed.
+/// Only a completed `test -f` probe that exits 1 proves the marker is absent;
+/// a timeout or engine/start failure must never trigger a destructive reseed
+/// of an already seeded volume (which would overwrite its Nix validity DB).
+async fn probe_environment_store(
+    app: &Arc<App>,
+    image_id: &str,
+    mount: &str,
+) -> Result<EnvironmentStoreProbe, EnvironmentBrokerFailure> {
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(180);
+    let args = [
+        "run",
+        "--rm",
+        "--network=none",
+        "--read-only",
+        "--pull=never",
+        "--user=0:0",
+        "--cap-drop=all",
+        "--security-opt=no-new-privileges",
+        "--entrypoint=/bin/sh",
+        mount,
+        image_id,
+        "-c",
+        "test -f /target/.factory-seeded",
+    ];
+    let output = tokio::time::timeout(PROBE_TIMEOUT, app.podman_command(args).output())
+        .await
+        .map_err(|_| {
+            EnvironmentBrokerFailure::new(
+                "ENVIRONMENT_BUILDER_UNAVAILABLE",
+                "environment store probe timed out; refusing to overwrite a possibly seeded Nix store",
+            )
+        })?
+        .map_err(|error| {
+            EnvironmentBrokerFailure::new(
+                "ENVIRONMENT_BUILDER_UNAVAILABLE",
+                format!("environment store probe failed: {error}"),
+            )
+        })?;
+    match output.status.code() {
+        Some(0) => Ok(EnvironmentStoreProbe::Seeded),
+        Some(1) => Ok(EnvironmentStoreProbe::Unseeded),
+        code => Err(EnvironmentBrokerFailure::new(
+            "ENVIRONMENT_BUILDER_UNAVAILABLE",
+            format!(
+                "environment store probe exited {:?}: {}",
+                code,
+                stderr(&output)
+            ),
+        )),
+    }
+}
+
 async fn ensure_environment_store(
     app: &Arc<App>,
     image_id: &str,
@@ -5809,29 +5868,9 @@ async fn ensure_environment_store(
         }
     }
     let mount = format!("--volume={volume}:/target:rw");
-    let probe = environment_store_command(
-        app,
-        &[
-            "run",
-            "--rm",
-            "--network=none",
-            "--read-only",
-            "--pull=never",
-            "--user=0:0",
-            "--cap-drop=all",
-            "--security-opt=no-new-privileges",
-            "--entrypoint=/bin/sh",
-            mount.as_str(),
-            image_id,
-            "-c",
-            "test -f /target/.factory-seeded",
-        ],
-        "environment store probe",
-        Duration::from_secs(60),
-    )
-    .await;
-    if probe.is_ok() {
-        return Ok(());
+    match probe_environment_store(app, image_id, &mount).await? {
+        EnvironmentStoreProbe::Seeded => return Ok(()),
+        EnvironmentStoreProbe::Unseeded => {}
     }
     environment_store_command(
         app,
@@ -8760,6 +8799,44 @@ exit 1
         }
         assert_eq!(environment_egress_port(1), ENVIRONMENT_EGRESS_PORT);
         assert_eq!(environment_egress_port(2), ENVIRONMENT_EGRESS_PORT + 1);
+    }
+
+    #[tokio::test]
+    async fn environment_store_probe_only_seeds_when_marker_is_confirmed_absent() {
+        {
+            let (podman, _serial) = fake_podman("#!/bin/sh\nexit 0\n").await;
+            let app = test_app(podman);
+            assert_eq!(
+                probe_environment_store(&app, "test/image:1", "vol:/target")
+                    .await
+                    .unwrap(),
+                EnvironmentStoreProbe::Seeded
+            );
+        }
+        {
+            let (podman, _serial) = fake_podman("#!/bin/sh\nexit 1\n").await;
+            let app = test_app(podman);
+            assert_eq!(
+                probe_environment_store(&app, "test/image:1", "vol:/target")
+                    .await
+                    .unwrap(),
+                EnvironmentStoreProbe::Unseeded
+            );
+        }
+        {
+            let (podman, _serial) =
+                fake_podman("#!/bin/sh\necho engine-failure >&2\nexit 125\n").await;
+            let app = test_app(podman);
+            let error = probe_environment_store(&app, "test/image:1", "vol:/target")
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "ENVIRONMENT_BUILDER_UNAVAILABLE");
+            assert!(
+                error.message.contains("exited Some(125)"),
+                "an engine failure must never classify the store as unseeded: {}",
+                error.message
+            );
+        }
     }
 
     #[test]

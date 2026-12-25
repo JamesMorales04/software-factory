@@ -27379,7 +27379,7 @@ async fn create_intake_subscription_admission(
         execution_profile_id: record.profile_id.clone(),
         provider: assessment_provider,
         model: assessment_model,
-        settings_revision: format!("model-gateway:{}:{}", gateway.provider(), gateway.model()),
+        settings_revision: assessment_settings.revision.to_string(),
         profile_revision_id: record.profile_revision_id.clone(),
         profile_hash: record.profile_hash.clone(),
         assumption,
@@ -43295,6 +43295,18 @@ mod tests {
                     .as_array()
                     .is_some_and(|ids| !ids.is_empty()),
                 "the admission must persist every Owner declaration it used: {admission}"
+            );
+            let (status, funding) = send(
+                &fixture.router,
+                "GET",
+                &format!("/intake/requests/{intake_id}/funding-readiness"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{funding}");
+            assert_eq!(
+                funding["verdict"], "ADMITTED_FOR_REQUEST",
+                "the recorded admission must bind the current provider settings revision: {funding}"
             );
 
             // An exact replay of the recorded admission is not cancelled by a
