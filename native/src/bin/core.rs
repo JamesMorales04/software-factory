@@ -910,6 +910,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .ok()
         .map(|config| config.environment_builder);
+    // A reservation without dispatch intent has provably not reached the
+    // upstream provider. Release it before serving so a crash or pre-dispatch
+    // refusal cannot permanently block the exact request identity.
+    match db
+        .release_undispatched_model_calls(
+            "startup reconciliation released a model-call reservation with no dispatch intent",
+        )
+        .await
+    {
+        Ok(0) => {}
+        Ok(released) => tracing::info!(released, "released undispatched model-call reservations"),
+        Err(error) => {
+            return Err(format!("model call startup reconciliation failed: {error}").into());
+        }
+    }
     // Reconcile the per-role runtime before serving: expire ambiguous dispatches
     // and leases, fail unconfirmed STARTING sessions and release idle ones. A
     // paid dispatch is never retried blindly after a restart.

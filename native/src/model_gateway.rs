@@ -396,9 +396,26 @@ impl ModelGateway {
         // A replayed intent must never authorize a second send, and every send
         // attempt owns its own reservation.
         let provider_request_id = format!("factory-model-{}", grant.reservation_id);
-        let dispatch = database
+        let dispatch = match database
             .acquire_model_call_dispatch(&grant.reservation_id, &provider_request_id)
-            .await?;
+            .await
+        {
+            Ok(dispatch) => dispatch,
+            Err(error) => {
+                // Dispatch intent was refused before any upstream send; release
+                // the undispached hold so a fixed funding/policy state can
+                // retry the exact bounded call instead of a permanent RESERVED
+                // poison row.
+                let _ = database
+                    .release_model_call(
+                        &grant.reservation_id,
+                        &format!("model call dispatch refused before any upstream send: {error}"),
+                        false,
+                    )
+                    .await;
+                return Err(error.into());
+            }
+        };
         if !dispatch.acquired {
             return Err(ModelGatewayError::Ambiguous(
                 "model call already has a dispatch intent; refusing a second send".into(),

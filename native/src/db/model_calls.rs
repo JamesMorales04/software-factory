@@ -1290,6 +1290,35 @@ impl Database {
         })
     }
 
+    /// Startup reconciliation releases reservations that never acquired a
+    /// durable dispatch intent (`dispatched_at_ms IS NULL`). No upstream send
+    /// can have happened for these rows, so leaving them RESERVED with an
+    /// uncapped deadline would permanently poison the exact request identity.
+    /// Dispatched reservations are never touched here.
+    pub async fn release_undispatched_model_calls(&self, reason: &str) -> Result<u64, Error> {
+        if reason.trim().is_empty() || reason.len() > 500 {
+            return Err(Error::Invalid("model call release reason"));
+        }
+        let ids: Vec<(String,)> = sqlx::query_as::query_as(
+            "SELECT reservation_id FROM model_call_reservations
+             WHERE state='RESERVED' AND dispatched_at_ms IS NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut released = 0_u64;
+        for (reservation_id,) in ids {
+            match self
+                .release_model_call(&reservation_id, reason, false)
+                .await
+            {
+                Ok(()) => released = released.saturating_add(1),
+                Err(Error::Conflict(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(released)
+    }
+
     pub async fn release_model_call(
         &self,
         reservation_id: &str,
@@ -2448,6 +2477,56 @@ mod tests {
         assert!(
             dispatched.0.is_none(),
             "refusal must precede dispatch intent"
+        );
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn startup_release_only_touches_undispatched_reserved_model_calls() {
+        let (path, db) = project_db("factory-model-call-undispatched").await;
+        let now = Utc::now().to_rfc3339();
+        let expires = chrono::Utc::now().timestamp_millis() + 60_000;
+        for (id, dispatched) in [
+            ("reservation-undispatched", None),
+            ("reservation-dispatched", Some(now.clone())),
+        ] {
+            sqlx::query::query(
+                "INSERT INTO model_call_reservations
+                 (reservation_id,role,principal_id,project_id,objective_id,scope_id,provider,model,
+                  purpose,request_sha256,max_input_tokens,max_output_tokens,max_total_tokens,
+                  max_cost_micros,state,expires_at_ms,created_at,updated_at,dispatched_at_ms)
+                 VALUES (?1,'LEAD','owner','project',?1,?1,'opencode-go','deepseek-v4.1-flash',
+                         'test',?2,100,100,200,1000,'RESERVED',?3,?4,?4,?5)",
+            )
+            .bind(id)
+            .bind("d".repeat(64))
+            .bind(expires)
+            .bind(&now)
+            .bind(dispatched)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        let released = db
+            .release_undispatched_model_calls("startup reconciliation release")
+            .await
+            .unwrap();
+        assert_eq!(released, 1);
+        let states: Vec<(String, String)> = sqlx::query_as::query_as(
+            "SELECT reservation_id,state FROM model_call_reservations
+             WHERE reservation_id IN ('reservation-undispatched','reservation-dispatched')
+             ORDER BY reservation_id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            states,
+            vec![
+                ("reservation-dispatched".into(), "RESERVED".into()),
+                ("reservation-undispatched".into(), "RELEASED".into()),
+            ]
         );
         db.close().await;
         let _ = std::fs::remove_file(path);
