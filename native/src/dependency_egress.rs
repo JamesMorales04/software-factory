@@ -13,15 +13,18 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ipnet::Ipv4Net;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{
+        TcpListener, TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
     sync::Semaphore,
     time,
 };
@@ -32,6 +35,9 @@ pub const MAX_CONNECT_AUTHORITY_BYTES: usize = 512;
 pub const MAX_PROXY_CONNECTIONS: usize = 16;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const TUNNEL_COPY_CHUNK_BYTES: usize = 16 * 1024;
+const TUNNEL_IDLE_POLL_MAX: Duration = Duration::from_secs(1);
+const TUNNEL_IDLE_POLL_MIN: Duration = Duration::from_millis(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum EgressProxyError {
@@ -243,6 +249,15 @@ pub async fn spawn_scoped(
     allowlist: EgressAllowlist,
     peers: Option<PeerSubnet>,
 ) -> Result<RunningProxy, EgressProxyError> {
+    spawn_scoped_with_idle_timeout(address, allowlist, peers, TUNNEL_IDLE_TIMEOUT).await
+}
+
+async fn spawn_scoped_with_idle_timeout(
+    address: SocketAddr,
+    allowlist: EgressAllowlist,
+    peers: Option<PeerSubnet>,
+    idle_timeout: Duration,
+) -> Result<RunningProxy, EgressProxyError> {
     let listener = TcpListener::bind(address).await?;
     let address = listener.local_addr()?;
     let ready = Arc::new(AtomicBool::new(true));
@@ -267,7 +282,7 @@ pub async fn spawn_scoped(
             let allowlist = allowlist.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                let _ = handle_connection(socket, allowlist).await;
+                let _ = handle_connection_with_idle_timeout(socket, allowlist, idle_timeout).await;
             });
         }
         ready_task.store(false, Ordering::SeqCst);
@@ -279,9 +294,10 @@ pub async fn spawn_scoped(
     })
 }
 
-async fn handle_connection(
+async fn handle_connection_with_idle_timeout(
     mut socket: TcpStream,
     allowlist: Arc<EgressAllowlist>,
+    idle_timeout: Duration,
 ) -> Result<(), std::io::Error> {
     let request = match time::timeout(CONNECT_TIMEOUT, read_request(&mut socket)).await {
         Ok(Ok(request)) => request,
@@ -334,13 +350,86 @@ async fn handle_connection(
         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         .await?;
     socket.flush().await?;
-    let mut upstream = upstream;
-    let _ = time::timeout(
-        TUNNEL_IDLE_TIMEOUT,
-        tokio::io::copy_bidirectional(&mut socket, &mut upstream),
-    )
-    .await;
+    tunnel_until_idle(socket, upstream, idle_timeout).await;
     Ok(())
+}
+
+/// Relay bytes in both directions until both peers finish or the tunnel has
+/// carried no bytes for `idle_timeout`. This is a true idle bound: a slow but
+/// progressing download (for example a large dependency archive) must not be
+/// cut off by a total-lifetime limit.
+async fn tunnel_until_idle(client: TcpStream, upstream: TcpStream, idle_timeout: Duration) {
+    let (client_read, client_write) = client.into_split();
+    let (upstream_read, upstream_write) = upstream.into_split();
+    let started = Instant::now();
+    let last_activity = Arc::new(AtomicU64::new(0));
+    let client_to_upstream = copy_tunnel_direction(
+        client_read,
+        upstream_write,
+        Arc::clone(&last_activity),
+        started,
+    );
+    let upstream_to_client = copy_tunnel_direction(
+        upstream_read,
+        client_write,
+        Arc::clone(&last_activity),
+        started,
+    );
+    tokio::pin!(client_to_upstream);
+    tokio::pin!(upstream_to_client);
+    let mut client_done = false;
+    let mut upstream_done = false;
+    let poll_interval = (idle_timeout / 4)
+        .min(TUNNEL_IDLE_POLL_MAX)
+        .max(TUNNEL_IDLE_POLL_MIN);
+    let mut ticker = time::interval(poll_interval);
+    ticker.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+    ticker.tick().await;
+    while !(client_done && upstream_done) {
+        tokio::select! {
+            result = client_to_upstream.as_mut(), if !client_done => {
+                client_done = true;
+                if result.is_err() {
+                    return;
+                }
+            }
+            result = upstream_to_client.as_mut(), if !upstream_done => {
+                upstream_done = true;
+                if result.is_err() {
+                    return;
+                }
+            }
+            _ = ticker.tick() => {
+                let idle_for = elapsed_millis(started)
+                    .saturating_sub(last_activity.load(Ordering::Relaxed));
+                if Duration::from_millis(idle_for) >= idle_timeout {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn copy_tunnel_direction(
+    mut reader: OwnedReadHalf,
+    mut writer: OwnedWriteHalf,
+    last_activity: Arc<AtomicU64>,
+    started: Instant,
+) -> std::io::Result<()> {
+    let mut buffer = [0u8; TUNNEL_COPY_CHUNK_BYTES];
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            let _ = writer.shutdown().await;
+            return Ok(());
+        }
+        writer.write_all(&buffer[..read]).await?;
+        last_activity.store(elapsed_millis(started), Ordering::Relaxed);
+    }
+}
+
+fn elapsed_millis(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 async fn respond(socket: &mut TcpStream, status: &str) -> std::io::Result<()> {
@@ -746,5 +835,97 @@ mod tests {
         assert!(EgressAllowlist::new(["http://index.crates.io".into()]).is_err());
         assert!(EgressAllowlist::new(["index.crates.io:0".into()]).is_err());
         assert!(EgressAllowlist::new(["index crates.io:443".into()]).is_err());
+    }
+
+    #[tokio::test]
+    async fn active_tunnel_survives_past_the_idle_timeout() {
+        let (echo, echo_task) = echo_server().await;
+        let allowlist = EgressAllowlist::new([format!("127.0.0.1:{}", echo.port())]).unwrap();
+        let proxy = spawn_scoped_with_idle_timeout(
+            "127.0.0.1:0".parse().unwrap(),
+            allowlist,
+            None,
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap();
+        let (mut socket, status) = connect(proxy.address(), &format!("127.0.0.1:{}", echo.port()))
+            .await
+            .unwrap();
+        assert_eq!(status, "HTTP/1.1 200 Connection Established");
+        for _ in 0..16 {
+            socket.write_all(b"ping").await.unwrap();
+            let mut buffer = [0u8; 4];
+            socket.read_exact(&mut buffer).await.unwrap();
+            assert_eq!(&buffer, b"ping");
+            time::sleep(Duration::from_millis(50)).await;
+        }
+        proxy.abort();
+        echo_task.abort();
+    }
+
+    #[tokio::test]
+    async fn one_way_streaming_tunnel_stays_open_beyond_idle_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_address = listener.local_addr().unwrap();
+        let upstream_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            for _ in 0..16 {
+                if socket.write_all(b"chunk").await.is_err() {
+                    return;
+                }
+                time::sleep(Duration::from_millis(50)).await;
+            }
+            let _ = socket.shutdown().await;
+        });
+        let allowlist =
+            EgressAllowlist::new([format!("127.0.0.1:{}", upstream_address.port())]).unwrap();
+        let proxy = spawn_scoped_with_idle_timeout(
+            "127.0.0.1:0".parse().unwrap(),
+            allowlist,
+            None,
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap();
+        let (mut socket, status) = connect(
+            proxy.address(),
+            &format!("127.0.0.1:{}", upstream_address.port()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, "HTTP/1.1 200 Connection Established");
+        let mut received = Vec::new();
+        socket.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received.len(), 16 * 5);
+        proxy.abort();
+        upstream_task.abort();
+    }
+
+    #[tokio::test]
+    async fn idle_tunnel_closes_after_the_idle_timeout() {
+        let (echo, echo_task) = echo_server().await;
+        let allowlist = EgressAllowlist::new([format!("127.0.0.1:{}", echo.port())]).unwrap();
+        let proxy = spawn_scoped_with_idle_timeout(
+            "127.0.0.1:0".parse().unwrap(),
+            allowlist,
+            None,
+            Duration::from_millis(150),
+        )
+        .await
+        .unwrap();
+        let (mut socket, status) = connect(proxy.address(), &format!("127.0.0.1:{}", echo.port()))
+            .await
+            .unwrap();
+        assert_eq!(status, "HTTP/1.1 200 Connection Established");
+        time::sleep(Duration::from_millis(450)).await;
+        let mut buffer = [0u8; 4];
+        let read = time::timeout(Duration::from_secs(1), socket.read(&mut buffer))
+            .await
+            .expect("idle tunnel remained open")
+            .expect("idle tunnel read failed");
+        assert_eq!(read, 0, "idle tunnel returned data");
+        proxy.abort();
+        echo_task.abort();
     }
 }
