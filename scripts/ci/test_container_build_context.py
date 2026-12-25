@@ -68,6 +68,30 @@ class ContainerBuildContextTest(unittest.TestCase):
             "environment-builder Containerfile must copy agents/ for factory-native",
         )
 
+    def test_environment_fetch_allowlist_includes_project_registries(self) -> None:
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        match = re.search(
+            r"FACTORY_ENVIRONMENT_FETCH_ALLOWLIST:\s*([^\n]+)", compose
+        )
+        self.assertIsNotNone(match, "compose.yaml must set the environment fetch allowlist")
+        entries = {entry.strip() for entry in match.group(1).split(",")}
+        for required in (
+            "https://cache.nixos.org",
+            "https://github.com",
+            "https://codeload.github.com",
+            "https://index.crates.io",
+            "https://static.crates.io",
+            "https://static.rust-lang.org",
+            "https://registry.npmjs.org",
+            "https://pypi.org",
+            "https://proxy.golang.org",
+        ):
+            self.assertIn(
+                required,
+                entries,
+                f"environment fetch allowlist is missing {required}",
+            )
+
     def test_every_agent_asset_is_present_and_not_image_ignored(self) -> None:
         patterns = containerignore_patterns(ROOT / ".containerignore")
         self.assertFalse(
