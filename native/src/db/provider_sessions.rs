@@ -1295,8 +1295,10 @@ impl Database {
         let _write = self.write_lock.lock().await;
         let mut transaction = self.pool.begin().await?;
         let context: Option<IntentContext> = sqlx::query_as::query_as(
-            "SELECT l.worker_id,l.generation,l.expires_at_ms,ca.execution_mode,
-                        ca.provider,ca.model,ca.provider_mode,r.campaign_id,ca.schema_version
+            "SELECT l.worker_id,l.generation,l.expires_at_ms,
+                        COALESCE(ca.execution_mode,''),COALESCE(ca.provider,''),
+                        COALESCE(ca.model,''),COALESCE(ca.provider_mode,''),r.campaign_id,
+                        COALESCE(ca.schema_version,0)
                  FROM attempts a
                  JOIN runs r ON r.id=a.run_id
                  JOIN campaigns c ON c.id=r.campaign_id
@@ -1320,13 +1322,35 @@ impl Database {
         ) = context.ok_or(Error::Forbidden(
             "provider intent requires a live Worker lease and authorization".into(),
         ))?;
+        // A V3 subscription Campaign may either carry the proposed route mode
+        // (`build`) on a Campaign authorization row or have no V2 row at all.
+        // Its Worker assignment projects `SUBSCRIPTION`; accept that mode only
+        // when the exact enabled Campaign subscription policy validates the
+        // requested route.
+        let subscription_mode_accepted = if input.provider_mode == "SUBSCRIPTION" {
+            super::inference_ledger::require_enabled_subscription_funding_for_route_in_tx(
+                &mut transaction,
+                &campaign_id,
+                &input.provider,
+                &input.model,
+            )
+            .await?;
+            true
+        } else {
+            false
+        };
+        let route_matches = if authorization_version == 0 {
+            subscription_mode_accepted
+        } else {
+            mode == "TRUSTED_LOCAL_PROVIDER"
+                && provider == input.provider
+                && model == input.model
+                && (provider_mode == input.provider_mode || subscription_mode_accepted)
+        };
         if worker_id != input.worker_id
             || generation != input.generation
             || expires_at_ms <= Utc::now().timestamp_millis()
-            || mode != "TRUSTED_LOCAL_PROVIDER"
-            || provider != input.provider
-            || model != input.model
-            || provider_mode != input.provider_mode
+            || !route_matches
         {
             return Err(Error::Forbidden(
                 "provider intent does not match the live lease or authorization".into(),
@@ -1363,13 +1387,22 @@ impl Database {
         .bind(&campaign_id)
         .fetch_one(&mut *transaction)
         .await?;
-        let (stored_max_sessions,): (Option<i64>,) = sqlx::query_as::query_as(
+        let stored_max_sessions: Option<i64> = sqlx::query_as::query_as::<_, (Option<i64>,)>(
             "SELECT max_sessions FROM campaign_authorizations WHERE campaign_id=?1",
         )
         .bind(&campaign_id)
-        .fetch_one(&mut *transaction)
-        .await?;
+        .fetch_optional(&mut *transaction)
+        .await?
+        .and_then(|(max_sessions,)| max_sessions);
         match authorization_version {
+            0 => {
+                // A V3 subscription Campaign has no V2 authorization row; the
+                // validated subscription policy is its funding/route authority
+                // and it has no lifetime provider-session cap.
+                if !subscription_mode_accepted {
+                    return Err(Error::Invalid("provider authorization schema version"));
+                }
+            }
             1 => {
                 let max_sessions = stored_max_sessions.ok_or(Error::Invalid(
                     "legacy provider authorization is missing its session cap",

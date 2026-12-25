@@ -1796,6 +1796,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subscription_provider_intent_accepts_v3_subscription_mode() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-subscription-intent-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup_v3(&db).await;
+        let assignment = db
+            .claim_assignment("worker-v3", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("V3 subscription assignment");
+        assert_eq!(assignment.provider_mode, "SUBSCRIPTION");
+        let intent = crate::db::NewProviderIntent {
+            attempt_id: assignment.lease.attempt_id.clone(),
+            worker_id: "worker-v3".into(),
+            generation: assignment.lease.generation,
+            provider: assignment.provider.clone(),
+            model: assignment.model.clone(),
+            provider_mode: "SUBSCRIPTION".into(),
+            provider_directory: "/tmp/factory-provider-session".into(),
+        };
+        let record = db
+            .record_provider_intent(&intent)
+            .await
+            .expect("the enabled Campaign subscription policy validates SUBSCRIPTION mode");
+        assert_eq!(record.provider_mode, "SUBSCRIPTION");
+        assert_eq!(record.state, "INTENT");
+        let replay = db.record_provider_intent(&intent).await.unwrap();
+        assert_eq!(replay.session_record_id, record.session_record_id);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn claim_assignment_rejects_subscription_without_an_active_policy() {
         let path = std::env::temp_dir().join(format!(
             "factory-agent-workgraph-v3-missing-{}.sqlite",

@@ -1021,6 +1021,16 @@ impl AgentRuntime {
                 message: "the operation_manager event belongs to another campaign/session".into(),
             });
         }
+        let handoff_evidence = match context.handoff_id.as_deref() {
+            Some(handoff_id) => {
+                self.database
+                    .agent_handoff(handoff_id)
+                    .await?
+                    .envelope
+                    .evidence_refs
+            }
+            None => Vec::new(),
+        };
         let context_json = serde_json::json!({
             "policy": policy_view.effective_policy,
             "policyRevision": policy_view.revision,
@@ -1052,19 +1062,36 @@ impl AgentRuntime {
                 None,
             )
             .await?;
-        let response = self
-            .call_provider(
-                route,
-                context,
-                provider,
-                &bundle,
-                &metadata,
-                route.route.max_output_tokens,
-                None,
-            )
-            .await?;
-        let output: SupervisorModelOutput =
-            match self.decode_role_output("operation_manager", "supervise", &response) {
+        const MAX_SUPERVISOR_VALIDATION_REPAIR_ATTEMPTS: usize = 2;
+        let max_attempts = 1 + MAX_SUPERVISOR_VALIDATION_REPAIR_ATTEMPTS;
+        let mut repair_instruction = if handoff_evidence.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "Use these exact handoff evidence references when the finding requires evidence; copy each ref and sha256 exactly: {}",
+                serde_json::to_string(&handoff_evidence).unwrap_or_default()
+            ))
+        };
+        let mut attempt = 0usize;
+        loop {
+            attempt += 1;
+            let response = self
+                .call_provider(
+                    route,
+                    context,
+                    provider,
+                    &bundle,
+                    &metadata,
+                    route.route.max_output_tokens,
+                    repair_instruction.as_deref(),
+                )
+                .await?;
+            let retryable = attempt < max_attempts;
+            let output: SupervisorModelOutput = match self.decode_role_output(
+                "operation_manager",
+                "supervise",
+                &response,
+            ) {
                 Ok(output) => output,
                 Err(error) => {
                     self.record_usage(
@@ -1076,40 +1103,54 @@ impl AgentRuntime {
                         &metadata,
                     )
                     .await?;
+                    if retryable {
+                        repair_instruction = Some(format!(
+                            "The previous response was not a valid factory.supervision_finding.v1 JSON object: {error}. Return exactly one corrected JSON object matching the contract."
+                        ));
+                        continue;
+                    }
                     return Err(error);
                 }
             };
-        if let Err(error) = admit_supervisor_output(policy, event, ledger, &output, Utc::now()) {
+            if let Err(error) = admit_supervisor_output(policy, event, ledger, &output, Utc::now())
+            {
+                self.record_usage(
+                    route,
+                    context,
+                    "supervise",
+                    "OUTPUT_REJECTED",
+                    &response,
+                    &metadata,
+                )
+                .await?;
+                if retryable {
+                    repair_instruction = Some(format!(
+                        "The previous response failed Core supervision validation: {error}. The finding requires its exact schema, campaign, operation, supervisor session and trigger identities, 1 to 8 evidenceRefs copied from handoffEvidenceRefs (each with a non-empty ref and 64-hex sha256), confidence 0..100, and a bounded summary/hypothesis. Return one corrected JSON object."
+                    ));
+                    continue;
+                }
+                return Err(error.into());
+            }
+            ledger.findings = ledger.findings.saturating_add(1);
+            ledger.dedupe.insert(event.dedupe_key.clone(), Utc::now());
+            if output.proposal.is_some() {
+                ledger.interventions = ledger.interventions.saturating_add(1);
+                ledger.last_intervention_at = Some(Utc::now());
+            }
             self.record_usage(
                 route,
                 context,
                 "supervise",
-                "OUTPUT_REJECTED",
+                "COMPLETED",
                 &response,
                 &metadata,
             )
             .await?;
-            return Err(error.into());
+            return Ok(SupervisorRun {
+                output,
+                route: route.evidence(),
+            });
         }
-        ledger.findings = ledger.findings.saturating_add(1);
-        ledger.dedupe.insert(event.dedupe_key.clone(), Utc::now());
-        if output.proposal.is_some() {
-            ledger.interventions = ledger.interventions.saturating_add(1);
-            ledger.last_intervention_at = Some(Utc::now());
-        }
-        self.record_usage(
-            route,
-            context,
-            "supervise",
-            "COMPLETED",
-            &response,
-            &metadata,
-        )
-        .await?;
-        Ok(SupervisorRun {
-            output,
-            route: route.evidence(),
-        })
     }
 
     /// Admit a handoff through the durable ledger. Facts must be loaded from
