@@ -28,7 +28,9 @@ principal and evidence refs. The selected specialization skill(s) are appended.
 3. Validate acceptance criteria, negative cases, tests/evidence and authority
    boundaries for the specialization.
 4. Produce canonical `findings` with `severity`, `status`, `message` and
-   `evidenceRefs`; emit one receipt echoing `schema`, `receiptId`, `campaignId`,
+   `evidenceRefs`. `PASS` requires zero `OPEN` findings (omit observations or
+   mark them `RESOLVED`/`REFUTED`); `CHANGES_REQUESTED` requires at least one
+   `OPEN` finding. Emit one receipt echoing `schema`, `receiptId`, `campaignId`,
    `operationId`, `reviewerMode`, `reviewerRole`, `reviewerSessionId`,
    `reviewerPrincipalId`, `candidateSha`, `specRevision`,
    `workGraphRevision`, `route`, `bundleSha256`, `schemaSha256`, `result`,

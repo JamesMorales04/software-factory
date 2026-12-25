@@ -39,6 +39,10 @@ const LEGACY_REVIEWER_CANONICAL_EXCLUSION: &str = "AND NOT EXISTS (
                        'factory.review_receipt.v1',
                        'factory.combined_review_receipt.v1'
                      ))
+        OR EXISTS (SELECT 1 FROM campaign_review_requirements rr
+                   WHERE rr.campaign_id=r2.campaign_id
+                     AND rr.required_roles_json IS NOT NULL
+                     AND trim(rr.required_roles_json) NOT IN ('', '[]'))
       )
   )";
 
@@ -945,6 +949,64 @@ impl Database {
         )
     }
 
+    /// Frozen reviewer roles and their assigned principals for one candidate.
+    pub async fn candidate_reviewer_requirement(
+        &self,
+        candidate_id: &str,
+    ) -> Result<
+        (
+            Vec<crate::planning::ReviewerRole>,
+            BTreeMap<crate::planning::ReviewerRole, String>,
+        ),
+        Error,
+    > {
+        let mut connection = self.pool.acquire().await?;
+        let requirement = reviewer_requirement_for_candidate(&mut connection, candidate_id).await?;
+        Ok((requirement.roles, requirement.assignments))
+    }
+
+    pub async fn candidate_campaign_id(&self, candidate_id: &str) -> Result<String, Error> {
+        let row: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT r.campaign_id FROM candidates cd
+             JOIN attempts a ON a.id=cd.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             WHERE cd.id=?1",
+        )
+        .bind(candidate_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|(campaign_id,)| campaign_id).ok_or(Error::NotFound)
+    }
+
+    /// Candidates that have an executed verifier PASS, have not received a
+    /// Gate decision, and belong to a Campaign with a frozen canonical reviewer
+    /// plan. The Core review driver drives these through the canonical reviewer
+    /// role sessions; legacy roleless reviewer candidates stay on the old path.
+    pub async fn candidates_awaiting_canonical_review(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<String>, Error> {
+        let limit = i64::from(limit.clamp(1, 32));
+        let rows: Vec<(String,)> = sqlx::query_as::query_as(
+            "SELECT DISTINCT c.id
+             FROM candidates c
+             JOIN attempts a ON a.id=c.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             JOIN quality_receipts vr ON vr.candidate_id=c.id
+                  AND vr.role='verifier' AND vr.result='PASS'
+             JOIN campaign_review_requirements rr ON rr.campaign_id=r.campaign_id
+             WHERE NOT EXISTS (SELECT 1 FROM gate_decisions g WHERE g.candidate_id=c.id)
+               AND rr.required_roles_json IS NOT NULL
+               AND trim(rr.required_roles_json) NOT IN ('', '[]')
+             ORDER BY c.created_at ASC, c.id ASC
+             LIMIT ?1",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
     pub async fn quality_receipts(
         &self,
         candidate_id: &str,
@@ -961,6 +1023,29 @@ impl Database {
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(receipt_from_row).collect()
+    }
+
+    /// Evaluate and persist the Gate once all canonical reviewer verdicts are
+    /// available. This consumes only durable evidence already stored for the
+    /// candidate; it never mints a verdict or receipt.
+    pub async fn decide_gate_for_candidate(
+        &self,
+        candidate_id: &str,
+    ) -> Result<Option<GateRecord>, Error> {
+        if candidate_id.trim().is_empty() {
+            return Err(Error::Invalid("candidate id"));
+        }
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let existing = load_gate(&mut transaction, candidate_id).await?;
+        let gate = if existing.is_some() {
+            reevaluate_gate_for_candidate_in_tx(&mut transaction, candidate_id).await?
+        } else {
+            let candidate = load_candidate(&mut transaction, candidate_id).await?;
+            decide_gate(&mut transaction, candidate_id, &candidate).await?
+        };
+        transaction.commit().await?;
+        Ok(gate)
     }
 
     /// Re-evaluate the Gate from the existing immutable receipts and the

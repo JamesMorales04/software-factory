@@ -29,7 +29,9 @@ evidence refs. Base + all required specialization skills are appended.
    specialization skill.
 3. Aggregate findings across specializations in `findings` with canonical
    `severity`, `status`, `message`, `id` and `evidenceRefs`, and ensure each
-   required specialization is covered explicitly.
+   required specialization is covered explicitly. `PASS` requires zero `OPEN`
+   findings (omit observations or mark them `RESOLVED`/`REFUTED`);
+   `CHANGES_REQUESTED` requires at least one `OPEN` finding.
 4. Emit one combined receipt echoing `schema`, `receiptId`, `campaignId`,
    `operationId`, `reviewerMode` (`COMBINED`), `specializations`,
    `reviewerSessionId`, `reviewerPrincipalId`, `candidateSha`, `specRevision`,

@@ -1585,6 +1585,8 @@ impl AgentRuntime {
             }
         })?;
         let context_json = serde_json::json!({
+            "campaignId": fleet.campaign_id,
+            "operationId": fleet.operation_id,
             "reviewTarget": fleet.target,
             "reviewMode": fleet.mode.as_str(),
             "specializations": member.specializations,
@@ -1616,66 +1618,87 @@ impl AgentRuntime {
             )
             .await?;
         let max_output_tokens = review_max_output_tokens(member, &handoff)?;
-        let response = self
-            .call_provider(
-                &member.route,
-                context,
-                provider,
-                &prompt_bundle,
-                &metadata,
-                max_output_tokens,
-                None,
-            )
-            .await?;
-        let receipt: ReviewReceipt = match output_contracts::decode_typed::<ReviewReceipt>(
-            "reviewer",
-            "review",
-            response.content.as_bytes(),
-        ) {
-            Ok(receipt) => receipt,
-            Err(error) => {
+        let mut repair_instruction: Option<String> = None;
+        let mut attempt = 0usize;
+        const MAX_REPAIRS: usize = 2;
+        loop {
+            let response = self
+                .call_provider(
+                    &member.route,
+                    context,
+                    provider,
+                    &prompt_bundle,
+                    &metadata,
+                    max_output_tokens,
+                    repair_instruction.as_deref(),
+                )
+                .await?;
+            let receipt = match output_contracts::decode_typed::<ReviewReceipt>(
+                "reviewer",
+                "review",
+                response.content.as_bytes(),
+            ) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    self.record_usage(
+                        &member.route,
+                        context,
+                        "review",
+                        "OUTPUT_INVALID",
+                        &response,
+                        &metadata,
+                    )
+                    .await?;
+                    if attempt >= MAX_REPAIRS {
+                        return Err(ReviewFleetError::Runtime(
+                            AgentRuntimeError::OutputInvalid {
+                                schema: REVIEW_RECEIPT_SCHEMA.into(),
+                                detail: error.to_string(),
+                            },
+                        ));
+                    }
+                    repair_instruction = Some(review_repair_instruction(
+                        &error.to_string(),
+                        REVIEW_RECEIPT_SCHEMA,
+                    ));
+                    attempt += 1;
+                    continue;
+                }
+            };
+            if let Err(error) = validate_receipt_against_fleet(&receipt, fleet, member, &handoff) {
                 self.record_usage(
                     &member.route,
                     context,
                     "review",
-                    "OUTPUT_INVALID",
+                    "OUTPUT_REJECTED",
                     &response,
                     &metadata,
                 )
                 .await?;
-                return Err(ReviewFleetError::Runtime(
-                    AgentRuntimeError::OutputInvalid {
-                        schema: REVIEW_RECEIPT_SCHEMA.into(),
-                        detail: error.to_string(),
-                    },
+                if attempt >= MAX_REPAIRS {
+                    return Err(error);
+                }
+                repair_instruction = Some(review_repair_instruction(
+                    &error.to_string(),
+                    REVIEW_RECEIPT_SCHEMA,
                 ));
+                attempt += 1;
+                continue;
             }
-        };
-        if let Err(error) = validate_receipt_against_fleet(&receipt, fleet, member, &handoff) {
             self.record_usage(
                 &member.route,
                 context,
                 "review",
-                "OUTPUT_REJECTED",
+                "COMPLETED",
                 &response,
                 &metadata,
             )
             .await?;
-            return Err(error);
+            return Ok(ReviewerRun {
+                receipt,
+                route: member.route.evidence(),
+            });
         }
-        self.record_usage(
-            &member.route,
-            context,
-            "review",
-            "COMPLETED",
-            &response,
-            &metadata,
-        )
-        .await?;
-        Ok(ReviewerRun {
-            receipt,
-            route: member.route.evidence(),
-        })
     }
 
     pub async fn run_combined_reviewer<
@@ -1731,6 +1754,8 @@ impl AgentRuntime {
                 }
             })?;
         let context_json = serde_json::json!({
+            "campaignId": fleet.campaign_id,
+            "operationId": fleet.operation_id,
             "reviewTarget": fleet.target,
             "reviewMode": fleet.mode.as_str(),
             "specializations": member.specializations,
@@ -1761,19 +1786,22 @@ impl AgentRuntime {
             )
             .await?;
         let max_output_tokens = review_max_output_tokens(member, &handoff)?;
-        let response = self
-            .call_provider(
-                &member.route,
-                context,
-                provider,
-                &prompt_bundle,
-                &metadata,
-                max_output_tokens,
-                None,
-            )
-            .await?;
-        let receipt: CombinedReviewReceipt =
-            match output_contracts::decode_typed::<CombinedReviewReceipt>(
+        let mut repair_instruction: Option<String> = None;
+        let mut attempt = 0usize;
+        const MAX_REPAIRS: usize = 2;
+        loop {
+            let response = self
+                .call_provider(
+                    &member.route,
+                    context,
+                    provider,
+                    &prompt_bundle,
+                    &metadata,
+                    max_output_tokens,
+                    repair_instruction.as_deref(),
+                )
+                .await?;
+            let receipt = match output_contracts::decode_typed::<CombinedReviewReceipt>(
                 "reviewer",
                 "combined-review",
                 response.content.as_bytes(),
@@ -1789,41 +1817,58 @@ impl AgentRuntime {
                         &metadata,
                     )
                     .await?;
-                    return Err(ReviewFleetError::Runtime(
-                        AgentRuntimeError::OutputInvalid {
-                            schema: REVIEW_COMBINED_RECEIPT_SCHEMA.into(),
-                            detail: error.to_string(),
-                        },
+                    if attempt >= MAX_REPAIRS {
+                        return Err(ReviewFleetError::Runtime(
+                            AgentRuntimeError::OutputInvalid {
+                                schema: REVIEW_COMBINED_RECEIPT_SCHEMA.into(),
+                                detail: error.to_string(),
+                            },
+                        ));
+                    }
+                    repair_instruction = Some(review_repair_instruction(
+                        &error.to_string(),
+                        REVIEW_COMBINED_RECEIPT_SCHEMA,
                     ));
+                    attempt += 1;
+                    continue;
                 }
             };
-        if let Err(error) =
-            validate_combined_receipt_against_fleet(&receipt, fleet, member, &handoff)
-        {
+            if let Err(error) =
+                validate_combined_receipt_against_fleet(&receipt, fleet, member, &handoff)
+            {
+                self.record_usage(
+                    &member.route,
+                    context,
+                    "combined-review",
+                    "OUTPUT_REJECTED",
+                    &response,
+                    &metadata,
+                )
+                .await?;
+                if attempt >= MAX_REPAIRS {
+                    return Err(error);
+                }
+                repair_instruction = Some(review_repair_instruction(
+                    &error.to_string(),
+                    REVIEW_COMBINED_RECEIPT_SCHEMA,
+                ));
+                attempt += 1;
+                continue;
+            }
             self.record_usage(
                 &member.route,
                 context,
                 "combined-review",
-                "OUTPUT_REJECTED",
+                "COMPLETED",
                 &response,
                 &metadata,
             )
             .await?;
-            return Err(error);
+            return Ok(CombinedReviewerRun {
+                receipt,
+                route: member.route.evidence(),
+            });
         }
-        self.record_usage(
-            &member.route,
-            context,
-            "combined-review",
-            "COMPLETED",
-            &response,
-            &metadata,
-        )
-        .await?;
-        Ok(CombinedReviewerRun {
-            receipt,
-            route: member.route.evidence(),
-        })
     }
 
     pub async fn record_review_receipt(
@@ -2121,6 +2166,12 @@ fn validate_review_handoff_scope(
         });
     }
     Ok(())
+}
+
+fn review_repair_instruction(error: &str, schema: &str) -> String {
+    format!(
+        "Core rejected the previous output for {schema}: {error}. Return exactly one JSON object matching {schema} with no prose wrapper or Markdown fence. A PASS receipt must contain zero OPEN findings (omit observations or mark them RESOLVED/REFUTED); use CHANGES_REQUESTED with at least one OPEN finding when changes are required. Echo the exact frozen schema, campaignId, operationId, reviewerSessionId, reviewerPrincipalId, candidateSha, specRevision, workGraphRevision, route, reviewBundleSha256 as bundleSha256, schemaSha256, evidence and evidenceRefs fields from the request context. Cite only evidence references present in the frozen handoff evidence list."
+    )
 }
 
 fn review_max_output_tokens(
@@ -3314,6 +3365,105 @@ mod tests {
         }
     }
 
+    struct SequenceReviewProvider {
+        responses: std::sync::Mutex<std::collections::VecDeque<String>>,
+        calls: std::sync::Mutex<Vec<crate::agent_runtime::provider::AgentProviderRequest>>,
+    }
+
+    impl SequenceReviewProvider {
+        fn new(responses: Vec<String>) -> Self {
+            Self {
+                responses: std::sync::Mutex::new(responses.into()),
+                calls: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<crate::agent_runtime::provider::AgentProviderRequest> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl crate::agent_runtime::provider::AgentProvider for SequenceReviewProvider {
+        async fn complete(
+            &self,
+            request: crate::agent_runtime::provider::AgentProviderRequest,
+        ) -> Result<
+            crate::agent_runtime::provider::AgentProviderResponse,
+            crate::agent_runtime::provider::AgentProviderError,
+        > {
+            self.calls.lock().unwrap().push(request.clone());
+            let content = self.responses.lock().unwrap().pop_front().ok_or_else(|| {
+                crate::agent_runtime::provider::AgentProviderError::Transport(
+                    "no sequence response".into(),
+                )
+            })?;
+            Ok(crate::agent_runtime::provider::AgentProviderResponse {
+                content,
+                provider: request.provider,
+                model: request.model,
+                input_tokens: 1,
+                output_tokens: 1,
+                cost_micros: 0,
+                latency_ms: 0,
+                usage_known: true,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn reviewer_repairs_a_pass_with_open_finding_using_one_bounded_retry() {
+        let (path, db) = temp_db("factory-review-fleet-open-finding-repair").await;
+        let (fleet, handoff, member) = fleet(&db).await;
+        let runtime = AgentRuntime::new(db.clone());
+        let context = AgentCallContext::new(
+            &db.agent_session(&member.session_id).await.unwrap(),
+            Some(handoff.envelope.handoff_id.clone()),
+            "project-1",
+        );
+        let invalid = receipt(
+            &fleet,
+            &member,
+            ReviewResult::Pass,
+            ReviewEvidence::Executed,
+            vec![ReviewFinding {
+                id: "warning-1".into(),
+                severity: ReviewSeverity::Warning,
+                status: FindingStatus::Open,
+                message: "minor observation left open".into(),
+                evidence_refs: vec![evidence_ref()],
+            }],
+        );
+        let valid = receipt(
+            &fleet,
+            &member,
+            ReviewResult::Pass,
+            ReviewEvidence::Executed,
+            Vec::new(),
+        );
+        let provider = SequenceReviewProvider::new(vec![
+            serde_json::to_string(&invalid).unwrap(),
+            serde_json::to_string(&valid).unwrap(),
+        ]);
+        let run = runtime
+            .run_reviewer(&fleet, &member, &context, &provider, &bundle_source(&fleet))
+            .await
+            .expect("bounded validation repair must accept the corrected receipt");
+        assert_eq!(run.receipt.result, ReviewResult::Pass);
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 2, "one invalid receipt plus one repair call");
+        assert!(
+            calls[1]
+                .user_prompt
+                .contains("Core validation repair instruction")
+        );
+        assert!(
+            calls[1]
+                .user_prompt
+                .contains("PASS receipt must contain zero OPEN findings")
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn six_frozen_wire_values_round_trip_and_map_one_to_one() {
         for (role, wire) in [
@@ -3759,6 +3909,10 @@ mod tests {
             "The module exposes the review-fleet operation.",
             "unit-1",
             "verifier: PASS",
+            "campaignId",
+            "campaign-1",
+            "operationId",
+            "operation-1",
         ] {
             assert!(prompt.contains(expected), "missing bundle item {expected}");
         }

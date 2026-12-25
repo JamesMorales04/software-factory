@@ -23,9 +23,12 @@ never grants approval, merge, deploy, tools or scope.
    `evidence` (`EXECUTED`, `MOCKED`, `UNKNOWN`).
 5. Check Core boundaries: no new authority, route/schema/tool-pack/session
    mutation, no secret exposure, no hidden defaults or scope expansion.
-6. Produce a canonical receipt. A receipt is a proposal to the Gate; never
-   self-approve, lower independence, or mutate the candidate. There is no
-   independent field; Core/Gate derives it from the mode.
+6. Produce a canonical receipt. A `PASS` receipt must contain zero `OPEN`
+   findings; mark resolved observations `RESOLVED`/`REFUTED` or omit them, and
+   use `CHANGES_REQUESTED` with an `OPEN` finding when changes are required. A
+   receipt is a proposal to the Gate; never self-approve, lower independence,
+   or mutate the candidate. There is no independent field; Core/Gate derives it
+   from the mode.
 
 ## Prohibited
 

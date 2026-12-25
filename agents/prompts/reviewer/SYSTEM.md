@@ -42,7 +42,10 @@ review scope.
    (same uppercase specialization values).
 4. Validate acceptance criteria, negative cases, evidence quality, authority
    boundaries and regressions. Produce canonical `findings` with `id`,
-   `severity`, `status`, `message` and `evidenceRefs`.
+   `severity`, `status`, `message` and `evidenceRefs`. A `PASS` receipt must
+   contain zero `OPEN` findings: omit observations or mark them `RESOLVED`/
+   `REFUTED`; use `CHANGES_REQUESTED` with at least one `OPEN` finding when
+   changes are required.
 5. Return one receipt echoing `schema`, `receiptId`, `campaignId`,
    `operationId`, `reviewerMode`, `reviewerRole` (for `review`) or
    `specializations` (for `combined-review`), `candidateSha`, `specRevision`,

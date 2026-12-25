@@ -5001,6 +5001,20 @@ async fn insert_receipt_tx(
     Ok(())
 }
 
+fn extend_allowed_paths_with_dependency_output(
+    spec: &crate::db::ActionSpec,
+    allowed_paths: &mut Vec<String>,
+) {
+    let Some(plan) = spec.dependency_plan.as_ref() else {
+        return;
+    };
+    for path in plan.generated_candidate_paths() {
+        if !crate::workspace::path_covered(&path, allowed_paths) {
+            allowed_paths.push(path);
+        }
+    }
+}
+
 fn session_transition_allowed(current: &str, next: &str) -> bool {
     match current {
         "PENDING" => matches!(next, "STARTING" | "FAILED" | "CANCELLED" | "EXPIRED"),
@@ -5391,14 +5405,14 @@ impl Database {
         }
         self.ensure_agent_campaign_freezable(input.campaign_id)
             .await?;
-        let campaign: Option<(String, String)> = sqlx::query_as::query_as(
-            "SELECT ac.project_id,ac.risk FROM campaigns c
+        let campaign: Option<(String, String, String)> = sqlx::query_as::query_as(
+            "SELECT ac.project_id,ac.risk,c.action_id FROM campaigns c
              JOIN actions ac ON ac.id=c.action_id WHERE c.id=?1",
         )
         .bind(input.campaign_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (project_id, risk) = campaign.ok_or(Error::NotFound)?;
+        let (project_id, risk, action_id) = campaign.ok_or(Error::NotFound)?;
         let risk = match risk.as_str() {
             "R0" => RiskClass::R0,
             "R1" => RiskClass::R1,
@@ -5468,7 +5482,7 @@ impl Database {
         .bind(&project_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (allowed_paths, configured_forbidden): (Vec<String>, Vec<String>) =
+        let (mut allowed_paths, configured_forbidden): (Vec<String>, Vec<String>) =
             match configured_paths {
                 Some((allowed, forbidden)) => (
                     serde_json::from_str(&allowed).map_err(|_| {
@@ -5480,6 +5494,21 @@ impl Database {
                 ),
                 None => (Vec::new(), Vec::new()),
             };
+        // Brokered dependency acquisition deterministically writes the vendor
+        // tree and supply-chain evidence into the candidate workspace. Include
+        // that generated candidate path in the frozen Campaign facts so review
+        // handoffs see the same candidate scope as Core and the verifier; model
+        // tool write scope remains the ActionSpec allowed paths.
+        let spec_row: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT spec_json FROM action_specs WHERE action_id=?1")
+                .bind(&action_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if let Some((spec_json,)) = spec_row
+            && let Ok(spec) = serde_json::from_str::<crate::db::ActionSpec>(&spec_json)
+        {
+            extend_allowed_paths_with_dependency_output(&spec, &mut allowed_paths);
+        }
         let mut forbidden_paths = configured_forbidden;
         for protected in crate::agent_runtime::CORE_FORBIDDEN_PATHS {
             if !forbidden_paths.iter().any(|path| path == protected) {
@@ -9157,5 +9186,57 @@ mod tests {
             );
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[test]
+    fn campaign_facts_include_brokered_dependency_candidate_paths() {
+        let zero = "0".repeat(64);
+        let plan = crate::dependencies::DependencyPlan {
+            schema_version: 1,
+            planning: crate::planning::DependencyPlan::default(),
+            adapter: "cargo".into(),
+            ecosystem: "rust".into(),
+            acquisition: crate::dependencies::DependencyAcquisition::BrokeredFetch,
+            evidence: crate::dependencies::DependencyEvidence {
+                lockfile_sha256: zero.clone(),
+                vendor_sha256: zero.clone(),
+                sbom_ref: "artifacts/sbom.json".into(),
+                sbom_sha256: zero.clone(),
+                license_report_ref: "artifacts/licenses.json".into(),
+                license_report_sha256: zero.clone(),
+                advisory_report_ref: "artifacts/advisories.json".into(),
+                advisory_report_sha256: zero,
+            },
+            contract: None,
+            lockfile_path: "Cargo.lock".into(),
+            vendor_path: "vendor".into(),
+        };
+        let spec = crate::db::ActionSpec {
+            schema_version: 1,
+            project_id: "project-1".into(),
+            repository: "/repo".into(),
+            base_commit: "a".repeat(40),
+            objective: "objective".into(),
+            objective_sha256: "b".repeat(64),
+            provider: "opencode-go".into(),
+            model: "deepseek-v4.1-flash".into(),
+            allowed_paths: vec!["src".into()],
+            excluded_paths: Vec::new(),
+            checks: Vec::new(),
+            dependency_plan: Some(plan),
+            dependencies_required: true,
+            environment_plan_id: None,
+            environment_plan_sha256: None,
+            environment_spec_sha256: None,
+            environment_builder_image: None,
+            environment_builder_image_digest: None,
+            environment_required: false,
+            environment_spec_id: None,
+        };
+        let mut allowed = vec!["src".into(), "tests".into()];
+        extend_allowed_paths_with_dependency_output(&spec, &mut allowed);
+        assert_eq!(allowed, vec!["src", "tests", "vendor"]);
+        extend_allowed_paths_with_dependency_output(&spec, &mut allowed);
+        assert_eq!(allowed, vec!["src", "tests", "vendor"]);
     }
 }

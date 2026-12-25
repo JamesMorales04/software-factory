@@ -3361,6 +3361,7 @@ mod tests {
     }
 }
 
+pub mod canonical_review;
 pub mod discovery;
 pub mod implementation;
 pub mod review_fleet;

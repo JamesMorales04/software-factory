@@ -1034,6 +1034,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             run_authorized_repair_consumer(app_for_auto_repairs).await;
         });
     }
+    {
+        let app_for_reviews = Arc::clone(&app);
+        tokio::spawn(async move {
+            drive_canonical_reviews(app_for_reviews).await;
+        });
+    }
     let router = build_router(Arc::clone(&app));
     let mut listeners = Vec::new();
     for addr in &control_addrs {
@@ -26381,6 +26387,45 @@ async fn resume_autopilot_requests(app: &Arc<App>) {
     };
     for record in records {
         enqueue_autopilot(app, &record.id).await;
+    }
+}
+
+/// Drive the canonical reviewer role sessions for candidates that already have
+/// an executed verifier PASS and a frozen reviewer plan. The durable handoffs
+/// and role verdicts make every pass restart-safe and idempotent.
+async fn drive_canonical_reviews(app: Arc<App>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let candidates = match app.db.candidates_awaiting_canonical_review(8).await {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                tracing::warn!(%error, "canonical review driver could not query pending candidates");
+                continue;
+            }
+        };
+        if candidates.is_empty() {
+            continue;
+        }
+        let Some(provider) = configured_agent_provider(&app) else {
+            tracing::warn!("canonical review driver has no usable provider configuration");
+            continue;
+        };
+        for candidate_id in candidates {
+            if let Err(error) = factory_native::agent_runtime::canonical_review::review_candidate(
+                &app.db,
+                &provider,
+                &candidate_id,
+                "core",
+            )
+            .await
+            {
+                tracing::warn!(
+                    candidate_id = %candidate_id,
+                    %error,
+                    "canonical review driver failed for candidate"
+                );
+            }
+        }
     }
 }
 
