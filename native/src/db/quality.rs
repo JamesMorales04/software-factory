@@ -90,7 +90,7 @@ impl Database {
         if !spec.allowed_paths.is_empty()
             && let Some(path) = changed
                 .iter()
-                .find(|path| !crate::workspace::path_covered(path, &spec.allowed_paths))
+                .find(|path| !crate::workspace::path_covered(path, &spec.candidate_scope_paths()))
         {
             return Err(Error::Forbidden(format!(
                 "candidate path {path:?} is outside the frozen allowed paths"
@@ -603,9 +603,10 @@ impl Database {
             .await
             .map_err(|error| Error::Forbidden(format!("integration path task failed: {error}")))?
             .map_err(|error| Error::Forbidden(format!("integration path check failed: {error}")))?;
+            let scope = spec.candidate_scope_paths();
             if let Some(path) = changed
                 .iter()
-                .find(|path| !crate::workspace::path_covered(path, &spec.allowed_paths))
+                .find(|path| !crate::workspace::path_covered(path, &scope))
             {
                 return Err(Error::Forbidden(format!(
                     "integrated path {path:?} is outside the frozen allowed paths"

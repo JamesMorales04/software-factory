@@ -353,6 +353,22 @@ impl DependencyPlan {
         self.contract.as_ref()
     }
 
+    /// Workspace paths that brokered dependency acquisition may generate
+    /// alongside the model-authored candidate. The vendor tree carries the
+    /// vendored sources and supply-chain evidence needed by offline checks in
+    /// the verifier's clean worktree. These paths are candidate-scope inputs
+    /// only; they never widen model tool write authorization.
+    pub fn generated_candidate_paths(&self) -> Vec<String> {
+        if !self.acquisition.uses_broker() {
+            return Vec::new();
+        }
+        let path = self.vendor_path.trim();
+        if path.is_empty() || path == "." || !is_safe_relative_path(path) {
+            return Vec::new();
+        }
+        vec![path.to_owned()]
+    }
+
     pub fn validate(&self) -> Result<(), DependencyError> {
         if self.schema_version != DEPENDENCY_SCHEMA_VERSION {
             return Err(DependencyError::Invalid(
@@ -797,6 +813,31 @@ mod tests {
         from_frozen_planning(&planning, "artifacts/sbom.json")
             .unwrap()
             .expect("acquisition plan")
+    }
+
+    #[test]
+    fn generated_candidate_paths_are_limited_to_brokered_vendor_output() {
+        let manifest = "[dependencies]\nserde = \"1.0.210\"\n";
+        let lockfile = "version = 4\n[[package]]\nname=\"serde\"\nversion=\"1.0.210\"\n";
+        let brokered = plan_for(
+            &[("Cargo.toml", manifest), ("Cargo.lock", lockfile)],
+            &DependencyPolicy::default(),
+        );
+        assert_eq!(brokered.acquisition, DependencyAcquisition::BrokeredFetch);
+        assert_eq!(
+            brokered.generated_candidate_paths(),
+            vec!["vendor".to_string()]
+        );
+        let vendored = plan_for(
+            &[
+                ("Cargo.toml", manifest),
+                ("Cargo.lock", lockfile),
+                ("vendor/serde/lib.rs", "pub fn x() {}\n"),
+            ],
+            &DependencyPolicy::default(),
+        );
+        assert_eq!(vendored.acquisition, DependencyAcquisition::VendorCache);
+        assert!(vendored.generated_candidate_paths().is_empty());
     }
 
     #[test]

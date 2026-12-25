@@ -4187,6 +4187,157 @@ async fn candidate_outside_scope_and_symlink_are_rejected() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn brokered_dependency_vendor_output_is_in_candidate_scope() {
+    let root = std::env::temp_dir().join(format!("factory-dep-scope-{}", Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git_fixture(&repo, &["init", "-q"]);
+    git_fixture(&repo, &["config", "user.name", "Scope Test"]);
+    git_fixture(&repo, &["config", "user.email", "scope@example.invalid"]);
+    std::fs::create_dir(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/keep.txt"), "keep\n").unwrap();
+    git_fixture(&repo, &["add", "."]);
+    git_fixture(&repo, &["commit", "-qm", "base"]);
+    let db = Database::open(&root.join("factory.sqlite")).await.unwrap();
+    let project = db.register_project(&repo, "project-key").await.unwrap();
+
+    let mut planning = crate::planning::DependencyPlan::default();
+    planning.strategy = crate::planning::DependencyStrategy::BrokeredFetch;
+    planning.adapter = "cargo".into();
+    planning.adapters = vec!["cargo".into()];
+    planning.adapter_inputs = vec![crate::planning::DependencyAdapterInput {
+        adapter: "cargo".into(),
+        manifests: vec!["Cargo.toml".into()],
+        lockfile_path: "Cargo.lock".into(),
+        lockfile_sha256: "b".repeat(64),
+        vendor_path: "vendor".into(),
+        registry: "registry+https://github.com/rust-lang/crates.io-index".into(),
+        allowed_registries: vec!["registry+https://github.com/rust-lang/crates.io-index".into()],
+    }];
+    planning.manifests = vec![
+        crate::planning::DependencyManifestRecord {
+            path: "Cargo.toml".into(),
+            adapter: "cargo".into(),
+            ecosystem: "rust".into(),
+            kind: "manifest".into(),
+            sha256: "a".repeat(64),
+        },
+        crate::planning::DependencyManifestRecord {
+            path: "Cargo.lock".into(),
+            adapter: "cargo".into(),
+            ecosystem: "rust".into(),
+            kind: "lockfile".into(),
+            sha256: "b".repeat(64),
+        },
+    ];
+    planning.cache_ref = "vendor".into();
+    planning.lockfile_path = "Cargo.lock".into();
+    planning.lockfile_sha256 = "b".repeat(64);
+    planning.vendor_path = "vendor".into();
+    planning.registry = "registry+https://github.com/rust-lang/crates.io-index".into();
+    planning.allowed_registries =
+        vec!["registry+https://github.com/rust-lang/crates.io-index".into()];
+    planning.sbom_ref = "artifacts/sbom.json".into();
+    planning.evidence_refs = vec!["Cargo.lock".into()];
+    let plan = crate::dependencies::from_frozen_planning(&planning, "artifacts/sbom.json")
+        .unwrap()
+        .expect("brokered dependency plan");
+
+    let action = db
+        .create_action_with_spec(
+            &project.id,
+            "brokered dependency scope",
+            "opencode",
+            "test/model",
+            "dep-action-key",
+            ActionSpecInput {
+                allowed_paths: &["src".to_string()],
+                checks: &[],
+                dependency_plan: Some(&plan),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(action.spec.allowed_paths, vec!["src".to_string()]);
+    assert_eq!(action.spec.candidate_scope_paths(), vec!["src", "vendor"]);
+    let campaign = db
+        .create_campaign(&action.id, "dep-campaign-key")
+        .await
+        .unwrap();
+    // FIXTURE authorization intentionally refuses a brokered dependency plan;
+    // this regression test only needs a live leased attempt to exercise the
+    // candidate-scope boundary in record_candidate.
+    sqlx::query::query("UPDATE campaigns SET status='AUTHORIZED' WHERE id=?1")
+        .bind(&campaign.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query::query(
+        "INSERT INTO campaign_authorizations
+         (campaign_id,authorization_id,risk_class,execution_mode,actor,rationale,
+          authorized_paths_json,max_attempts,created_at,max_sessions,max_turns,
+          max_input_tokens,max_output_tokens,max_cost_micros,deadline_secs)
+         VALUES (?1,'auth-dep-scope','R0','FIXTURE','test','scope test','[\"src\"]',
+                 1,?2,0,0,0,0,0,0)",
+    )
+    .bind(&campaign.id)
+    .bind(Utc::now().to_rfc3339())
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let run = db.create_run(&campaign.id, "dep-run-key").await.unwrap();
+    let attempt = db.create_attempt(&run.id, "dep-attempt-key").await.unwrap();
+    let now = Utc::now().timestamp_millis();
+    let lease = db
+        .claim_attempt("worker-dep-scope", now, 60_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let allocator =
+        crate::workspace::WorkspaceAllocator::new(&repo, root.join("attempts")).unwrap();
+    let mut workspace = allocator
+        .allocate(&attempt.id, &project.base_commit)
+        .unwrap();
+    std::fs::write(workspace.path().join("src/keep.txt"), "changed\n").unwrap();
+    std::fs::create_dir_all(workspace.path().join("vendor/.factory-supply-chain")).unwrap();
+    std::fs::write(
+        workspace
+            .path()
+            .join("vendor/.factory-supply-chain/advisories.json"),
+        "{}\n",
+    )
+    .unwrap();
+    git_fixture(workspace.path(), &["add", "."]);
+    git_fixture(
+        workspace.path(),
+        &["commit", "-qm", "candidate with vendor"],
+    );
+    let revision = workspace.candidate_revision().unwrap();
+    let candidate = db
+        .record_candidate(
+            &NewCandidate {
+                attempt_id: attempt.id.clone(),
+                worker_id: "worker-dep-scope".into(),
+                generation: lease.generation,
+                action_spec_sha256: action.spec_sha256.clone(),
+                commit_sha: revision.commit_sha.clone(),
+                tree_sha: revision.tree_sha,
+                final_source: crate::quality::CandidateFinalSource::ModelFinal,
+                salvage: None,
+            },
+            now,
+        )
+        .await
+        .expect("brokered vendor output must be accepted in candidate scope");
+    assert_eq!(candidate.commit_sha, revision.commit_sha);
+    workspace.cleanup().unwrap();
+    db.close().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn event_kind_vocabulary_is_closed() {
     let (path, db) = temp_db("factory-event-kind").await;

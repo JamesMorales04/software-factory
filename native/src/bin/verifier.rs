@@ -1519,9 +1519,10 @@ fn enforce_candidate_scope(inspection: &CandidateInspection) -> Result<(), Verif
         &inspection.base_commit,
         &inspection.candidate.commit_sha,
     )?;
+    let candidate_scope = inspection.action_spec.candidate_scope_paths();
     if let Some(violation) = scope_violation(
         &changed,
-        &inspection.action_spec.allowed_paths,
+        &candidate_scope,
         &inspection.action_spec.excluded_paths,
         &modes,
     ) {
@@ -2475,6 +2476,140 @@ mod tests {
         let tree = git(&root, &["show", "-s", "--format=%T", &commit]).unwrap();
         verify_git_identity(&root, &base, &commit, &tree).unwrap();
         assert!(verify_git_identity(&root, &commit, &commit, &tree).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn brokered_dependency_plan() -> factory_native::dependencies::DependencyPlan {
+        let mut planning = factory_native::planning::DependencyPlan::default();
+        planning.strategy = factory_native::planning::DependencyStrategy::BrokeredFetch;
+        planning.adapter = "cargo".into();
+        planning.adapters = vec!["cargo".into()];
+        planning.adapter_inputs = vec![factory_native::planning::DependencyAdapterInput {
+            adapter: "cargo".into(),
+            manifests: vec!["Cargo.toml".into()],
+            lockfile_path: "Cargo.lock".into(),
+            lockfile_sha256: "b".repeat(64),
+            vendor_path: "vendor".into(),
+            registry: "registry+https://github.com/rust-lang/crates.io-index".into(),
+            allowed_registries: vec![
+                "registry+https://github.com/rust-lang/crates.io-index".into(),
+            ],
+        }];
+        planning.manifests = vec![
+            factory_native::planning::DependencyManifestRecord {
+                path: "Cargo.toml".into(),
+                adapter: "cargo".into(),
+                ecosystem: "rust".into(),
+                kind: "manifest".into(),
+                sha256: "a".repeat(64),
+            },
+            factory_native::planning::DependencyManifestRecord {
+                path: "Cargo.lock".into(),
+                adapter: "cargo".into(),
+                ecosystem: "rust".into(),
+                kind: "lockfile".into(),
+                sha256: "b".repeat(64),
+            },
+        ];
+        planning.cache_ref = "vendor".into();
+        planning.lockfile_path = "Cargo.lock".into();
+        planning.lockfile_sha256 = "b".repeat(64);
+        planning.vendor_path = "vendor".into();
+        planning.registry = "registry+https://github.com/rust-lang/crates.io-index".into();
+        planning.allowed_registries =
+            vec!["registry+https://github.com/rust-lang/crates.io-index".into()];
+        planning.sbom_ref = "artifacts/sbom.json".into();
+        planning.evidence_refs = vec!["Cargo.lock".into()];
+        factory_native::dependencies::from_frozen_planning(&planning, "artifacts/sbom.json")
+            .unwrap()
+            .expect("brokered dependency plan")
+    }
+
+    #[test]
+    fn candidate_scope_admits_brokered_dependency_vendor_output() {
+        let root = std::env::temp_dir().join(format!("factory-verifier-dep-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        for arguments in [
+            vec!["init", "-q"],
+            vec!["config", "user.name", "Verifier Test"],
+            vec!["config", "user.email", "verifier@example.invalid"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(arguments)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/keep.txt"), "base\n").unwrap();
+        for arguments in [vec!["add", "."], vec!["commit", "-qm", "base"]] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(arguments)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let base = git(&root, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(root.join("src/keep.txt"), "changed\n").unwrap();
+        std::fs::create_dir_all(root.join("vendor/.factory-supply-chain")).unwrap();
+        std::fs::write(
+            root.join("vendor/.factory-supply-chain/advisories.json"),
+            "{}\n",
+        )
+        .unwrap();
+        for arguments in [vec!["add", "."], vec!["commit", "-qm", "candidate"]] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(arguments)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let commit = git(&root, &["rev-parse", "HEAD"]).unwrap();
+        let tree = git(&root, &["show", "-s", "--format=%T", &commit]).unwrap();
+        let mut inspection = oracle_test_inspection(None);
+        inspection.repository = root.to_string_lossy().into_owned();
+        inspection.base_commit = base.clone();
+        inspection.candidate.commit_sha = commit;
+        inspection.candidate.tree_sha = tree;
+        inspection.action_spec.dependency_plan = Some(brokered_dependency_plan());
+        assert!(enforce_candidate_scope(&inspection).is_ok());
+
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/out.md"), "outside\n").unwrap();
+        for arguments in [vec!["add", "."], vec!["commit", "-qm", "outside scope"]] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(arguments)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let commit = git(&root, &["rev-parse", "HEAD"]).unwrap();
+        let tree = git(&root, &["show", "-s", "--format=%T", &commit]).unwrap();
+        inspection.candidate.commit_sha = commit;
+        inspection.candidate.tree_sha = tree;
+        let error = enforce_candidate_scope(&inspection).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("outside the frozen allowed paths"),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

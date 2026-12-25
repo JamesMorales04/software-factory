@@ -235,7 +235,7 @@ async fn deterministic_evidence(
     let base_commit = inspection.base_commit.clone();
     let commit_sha = inspection.candidate.commit_sha.clone();
     let tree_sha = inspection.candidate.tree_sha.clone();
-    let allowed_paths = inspection.action_spec.allowed_paths.clone();
+    let allowed_paths = inspection.action_spec.candidate_scope_paths();
     let lineage = inspection.integration.then_some(inspection.lineage.clone());
     tokio::task::spawn_blocking(move || {
         factory_native::review::review_candidate(&ReviewRequest {
