@@ -209,10 +209,9 @@ impl Database {
         let rows = sqlx::query::query(
             "SELECT w.unit_id,w.sequence,w.status,w.unit_spec_json,w.depends_on_json,
                     w.run_id,w.attempt_id,w.candidate_id,w.updated_at,
-                    c.commit_sha,c.tree_sha,a.status AS attempt_status
+                    c.commit_sha,c.tree_sha
              FROM agent_campaign_work_units w
              LEFT JOIN candidates c ON c.id=w.candidate_id
-             LEFT JOIN attempts a ON a.id=w.attempt_id
              WHERE w.campaign_id=?1
              ORDER BY w.sequence,w.unit_id",
         )
@@ -233,11 +232,7 @@ impl Database {
                         .map(str::to_owned)
                 })
                 .unwrap_or_default();
-            let mut status: String = row.try_get("status")?;
-            let attempt_status: Option<String> = row.try_get("attempt_status")?;
-            if status == "RUNNING" && attempt_status.as_deref() == Some("BLOCKED") {
-                status = "BLOCKED".into();
-            }
+            let status: String = row.try_get("status")?;
             tasks.push(super::LeadTaskRecord {
                 task_id: format!("work-unit:{unit_id}"),
                 campaign_id: campaign_id.into(),
@@ -1469,14 +1464,8 @@ mod tests {
         assert_eq!(tasks[1].unit_id, "unit-b");
         assert_eq!(tasks[1].status, "PENDING");
         assert_eq!(tasks[1].depends_on, vec!["unit-a".to_string()]);
-        let attempt_id = tasks[0].attempt_id.clone().expect("scheduled attempt");
-        sqlx::query::query("UPDATE attempts SET status='BLOCKED' WHERE id=?1")
-            .bind(&attempt_id)
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        let tasks = db.campaign_work_unit_tasks("campaign-1").await.unwrap();
-        assert_eq!(tasks[0].status, "BLOCKED");
+        assert!(tasks[0].attempt_id.is_some());
+        assert_eq!(tasks[0].base_commit, "base");
         let _ = std::fs::remove_file(path);
     }
 
