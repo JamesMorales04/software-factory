@@ -3023,7 +3023,7 @@ async fn run_fixture_matrix_evaluation(State(app): State<Arc<App>>) -> Response 
 }
 
 async fn export_config(State(app): State<Arc<App>>) -> Response {
-    match app.db.export_portable_config().await {
+    match app.db.export_portable_config(app.allow_insecure_git).await {
         Ok(config) => {
             let digest = factory_native::db::Database::portable_config_digest(&config);
             if let Err(error) = app
@@ -3050,17 +3050,25 @@ async fn export_config(State(app): State<Arc<App>>) -> Response {
 }
 
 async fn validate_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
-    let config = match factory_native::portable_config::PortableConfig::parse_and_validate(&body) {
-        Ok(config) => config,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"valid": false, "code": error.code(), "error": error.to_string()})),
-            )
-                .into_response();
-        }
-    };
-    match app.db.validate_portable_config(&config).await {
+    let config =
+        match factory_native::portable_config::PortableConfig::parse_and_validate_with_insecure_git(
+            &body,
+            app.allow_insecure_git,
+        ) {
+            Ok(config) => config,
+            Err(error) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"valid": false, "code": error.code(), "error": error.to_string()})),
+                )
+                    .into_response();
+            }
+        };
+    match app
+        .db
+        .validate_portable_config(&config, app.allow_insecure_git)
+        .await
+    {
         Ok(summary) => Json(json!({
             "valid": true,
             "schemaVersion": config.schema_version,
@@ -3072,16 +3080,20 @@ async fn validate_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
 }
 
 async fn import_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
-    let config = match factory_native::portable_config::PortableConfig::parse_and_validate(&body) {
-        Ok(config) => config,
-        Err(error) => {
-            return (
+    let config =
+        match factory_native::portable_config::PortableConfig::parse_and_validate_with_insecure_git(
+            &body,
+            app.allow_insecure_git,
+        ) {
+            Ok(config) => config,
+            Err(error) => {
+                return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({"imported": false, "code": error.code(), "error": error.to_string()})),
             )
                 .into_response();
-        }
-    };
+            }
+        };
     let digest = sha256_hex_bytes(&body);
     match app
         .db
@@ -26772,11 +26784,7 @@ async fn create_intake_subscription_admission(
                 .ok()
                 .flatten()
                 .is_some();
-            let in_flight = app
-                .autopilot_in_flight
-                .lock()
-                .await
-                .contains(&intake_id);
+            let in_flight = app.autopilot_in_flight.lock().await.contains(&intake_id);
             if !in_flight
                 && !withdrawn
                 && app.lead_autonomous_start

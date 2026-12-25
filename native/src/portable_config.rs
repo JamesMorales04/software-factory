@@ -337,6 +337,13 @@ pub struct ProjectSource {
 
 impl ProjectSource {
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_with_insecure_git(false)
+    }
+
+    /// Validate the source URL. `allow_insecure_git` mirrors the explicit
+    /// `FACTORY_ALLOW_INSECURE_GIT=1` deployment override used for trusted
+    /// local test fixtures and never defaults to true.
+    pub fn validate_with_insecure_git(&self, allow_insecure_git: bool) -> Result<(), ConfigError> {
         if !matches!(self.kind.as_str(), "local" | "git" | "github") {
             return Err(ConfigError::invalid(
                 "project source.kind must be local, git or github",
@@ -364,6 +371,7 @@ impl ProjectSource {
                 return Err(ConfigError::invalid("project source.url is unsafe"));
             }
             if url.scheme() == "http"
+                && !allow_insecure_git
                 && !url
                     .host_str()
                     .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "::1"))
@@ -518,6 +526,10 @@ pub struct PortableProject {
 
 impl PortableProject {
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_with_insecure_git(false)
+    }
+
+    pub fn validate_with_insecure_git(&self, allow_insecure_git: bool) -> Result<(), ConfigError> {
         if !self.id.is_empty() && !is_bounded_id(&self.id, 200) {
             return Err(ConfigError::invalid(
                 "project id must be a bounded identifier",
@@ -529,7 +541,7 @@ impl PortableProject {
         {
             return Err(ConfigError::invalid("project name is invalid"));
         }
-        self.source.validate()?;
+        self.source.validate_with_insecure_git(allow_insecure_git)?;
         if self.source.kind == "local" && self.repository.trim().is_empty() {
             return Err(ConfigError::invalid(
                 "local project requires a repository path",
@@ -1207,6 +1219,13 @@ pub struct ConfigSummary {
 
 impl PortableConfig {
     pub fn parse_and_validate(bytes: &[u8]) -> Result<Self, ConfigError> {
+        Self::parse_and_validate_with_insecure_git(bytes, false)
+    }
+
+    pub fn parse_and_validate_with_insecure_git(
+        bytes: &[u8],
+        allow_insecure_git: bool,
+    ) -> Result<Self, ConfigError> {
         if bytes.len() > 8 * 1024 * 1024 {
             return Err(ConfigError::invalid("configuration file is too large"));
         }
@@ -1235,11 +1254,15 @@ impl PortableConfig {
                 ConfigError::invalid(text)
             }
         })?;
-        config.validate()?;
+        config.validate_with_insecure_git(allow_insecure_git)?;
         Ok(config)
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_with_insecure_git(false)
+    }
+
+    pub fn validate_with_insecure_git(&self, allow_insecure_git: bool) -> Result<(), ConfigError> {
         if self.schema_version != PORTABLE_CONFIG_SCHEMA_VERSION {
             return Err(ConfigError::unsupported(format!(
                 "unsupported schemaVersion {}; expected {PORTABLE_CONFIG_SCHEMA_VERSION}",
@@ -1346,7 +1369,7 @@ impl PortableConfig {
         let mut project_ids = BTreeSet::new();
         let mut project_names = BTreeSet::new();
         for project in &self.projects {
-            project.validate()?;
+            project.validate_with_insecure_git(allow_insecure_git)?;
             if !project.id.is_empty() && !project_ids.insert(project.id.as_str()) {
                 return Err(ConfigError::invalid(format!(
                     "duplicate project id: {}",
@@ -1873,6 +1896,27 @@ mod tests {
         let error =
             PortableConfig::parse_and_validate(&serde_json::to_vec(&value).unwrap()).unwrap_err();
         assert_eq!(error.code(), "CONFIG_INVALID");
+    }
+
+    #[test]
+    fn insecure_git_source_requires_explicit_override() {
+        let mut config = PortableConfig::parse_and_validate(&example_bytes()).unwrap();
+        config.projects[0].source = ProjectSource {
+            kind: "git".into(),
+            url: "http://git-fixture:8080/pricing-rs.git".into(),
+            default_branch: "main".into(),
+            base_commit: String::new(),
+        };
+        let error = config.validate().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("project source.url must use HTTPS outside loopback")
+        );
+        let bytes = serde_json::to_vec(&config).unwrap();
+        assert!(PortableConfig::parse_and_validate(&bytes).is_err());
+        assert!(PortableConfig::parse_and_validate_with_insecure_git(&bytes, true).is_ok());
+        config.validate_with_insecure_git(true).unwrap();
     }
 
     #[test]

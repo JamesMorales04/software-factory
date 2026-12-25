@@ -50,7 +50,10 @@ pub struct PortableConfigImport {
 impl super::Database {
     /// Export durable configuration only. Work state and audit tables are not
     /// read or included.
-    pub async fn export_portable_config(&self) -> Result<PortableConfig, Error> {
+    pub async fn export_portable_config(
+        &self,
+        allow_insecure_git: bool,
+    ) -> Result<PortableConfig, Error> {
         let runtime = self.runtime_config().await?;
         let access = self.access_config().await?;
 
@@ -297,7 +300,7 @@ impl super::Database {
             },
         };
         config
-            .validate()
+            .validate_with_insecure_git(allow_insecure_git)
             .map_err(|error| Error::Validation(error.to_string()))?;
         Ok(config)
     }
@@ -307,9 +310,10 @@ impl super::Database {
     pub async fn validate_portable_config(
         &self,
         config: &PortableConfig,
+        allow_insecure_git: bool,
     ) -> Result<ConfigSummary, Error> {
         config
-            .validate()
+            .validate_with_insecure_git(allow_insecure_git)
             .map_err(|error| Error::Validation(error.to_string()))?;
         Ok(config.summary(false))
     }
@@ -327,7 +331,7 @@ impl super::Database {
         content_sha256: &str,
     ) -> Result<PortableConfigImport, Error> {
         config
-            .validate()
+            .validate_with_insecure_git(allow_insecure_git)
             .map_err(|error| Error::Validation(error.to_string()))?;
         validate_actor(actor)?;
         if source.trim().is_empty() || source.len() > 512 {
@@ -1787,7 +1791,7 @@ mod tests {
             .await
             .unwrap();
 
-        let exported = source.export_portable_config().await.unwrap();
+        let exported = source.export_portable_config(false).await.unwrap();
         let encoded = serde_json::to_string(&exported).unwrap();
         assert!(encoded.contains("provider-secret-1234567890"));
         assert!(encoded.contains("ghp_configtoken1234567890"));
@@ -1809,7 +1813,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(imported_target.summary.providers, 2);
-        let exported_again = target.export_portable_config().await.unwrap();
+        let exported_again = target.export_portable_config(false).await.unwrap();
         assert_eq!(exported_again, exported);
 
         // Re-importing the same complete file over the now-configured database
@@ -1825,7 +1829,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(target.export_portable_config().await.unwrap(), exported);
+        assert_eq!(
+            target.export_portable_config(false).await.unwrap(),
+            exported
+        );
 
         // Work-state tables are neither restored nor modified. The target has
         // no source work rows and only its own config.imported audit event.
@@ -1868,12 +1875,12 @@ mod tests {
         db.import_portable_config(&config, None, false, "owner", "test", &digest)
             .await
             .unwrap();
-        let before = db.export_portable_config().await.unwrap();
+        let before = db.export_portable_config(false).await.unwrap();
 
         // Parse/validation failure cannot change the database.
         value["unexpected"] = json!(true);
         assert!(PortableConfig::parse_and_validate(&serde_json::to_vec(&value).unwrap()).is_err());
-        assert_eq!(db.export_portable_config().await.unwrap(), before);
+        assert_eq!(db.export_portable_config(false).await.unwrap(), before);
         value.as_object_mut().unwrap().remove("unexpected");
 
         // Repository base-commit mismatch fails atomically after domain
@@ -1893,7 +1900,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, Error::Conflict(_)));
-        assert_eq!(db.export_portable_config().await.unwrap(), before);
+        assert_eq!(db.export_portable_config(false).await.unwrap(), before);
 
         // Active work refuses import with a typed conflict and no mutation.
         sqlx::query::query(
@@ -1920,7 +1927,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(conflict, Error::Conflict(_)));
-        assert_eq!(db.export_portable_config().await.unwrap(), before);
+        assert_eq!(db.export_portable_config(false).await.unwrap(), before);
 
         db.close().await;
         let _ = std::fs::remove_file(path);
