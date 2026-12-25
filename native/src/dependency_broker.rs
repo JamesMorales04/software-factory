@@ -105,7 +105,38 @@ pub struct ProcessCommandRunner {
     program_token: String,
     program: PathBuf,
     rustup_home: Option<PathBuf>,
+    rustup_toolchain: Option<String>,
     adapter: String,
+}
+
+/// The dependency image ships one immutable Rust toolchain under
+/// `rustup_home`. A project `rust-toolchain.toml` must not make rustup try to
+/// download another toolchain into that read-only image (or pick an
+/// untrusted toolchain); force the installed/default toolchain explicitly.
+fn installed_rustup_toolchain(rustup_home: &Path) -> Option<String> {
+    if let Ok(settings) = std::fs::read_to_string(rustup_home.join("settings.toml")) {
+        for line in settings.lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("default_toolchain") else {
+                continue;
+            };
+            let Some(value) = rest.trim().strip_prefix('=') else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            if !value.is_empty() && rustup_home.join("toolchains").join(value).is_dir() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    let mut names: Vec<String> = std::fs::read_dir(rustup_home.join("toolchains"))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names.into_iter().next()
 }
 
 impl ProcessCommandRunner {
@@ -141,10 +172,12 @@ impl ProcessCommandRunner {
                 "rustup home must be an absolute existing directory".into(),
             ));
         }
+        let rustup_toolchain = rustup_home.as_deref().and_then(installed_rustup_toolchain);
         Ok(Self {
             program_token: adapter.program.clone(),
             program,
             rustup_home,
+            rustup_toolchain,
             adapter: adapter.id.clone(),
         })
     }
@@ -201,6 +234,9 @@ impl CommandRunner for ProcessCommandRunner {
                 .env("CARGO_HOME", tool_home)
                 .env("CARGO_NET_OFFLINE", "false")
                 .env("CARGO_TERM_COLOR", "never");
+            if let Some(toolchain) = &self.rustup_toolchain {
+                command.env("RUSTUP_TOOLCHAIN", toolchain);
+            }
         }
         if self.adapter.starts_with("python") {
             command
@@ -1097,6 +1133,37 @@ mod tests {
 
     fn temp_root() -> PathBuf {
         std::env::temp_dir().join(format!("factory-deps-broker-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn cargo_runner_forces_the_installed_toolchain_over_a_project_pin() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root();
+        let rustup = root.join("rustup");
+        let toolchain = rustup.join("toolchains/1.90.0-x86_64-unknown-linux-gnu");
+        std::fs::create_dir_all(&toolchain).unwrap();
+        std::fs::write(
+            rustup.join("settings.toml"),
+            "default_toolchain = \"1.90.0-x86_64-unknown-linux-gnu\"\n",
+        )
+        .unwrap();
+        let cargo = root.join("cargo");
+        std::fs::write(
+            &cargo,
+            "#!/bin/sh\n[ \"$RUSTUP_TOOLCHAIN\" = \"1.90.0-x86_64-unknown-linux-gnu\" ] || { echo \"wrong toolchain: $RUSTUP_TOOLCHAIN\" >&2; exit 3; }\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runner =
+            ProcessCommandRunner::for_adapter("cargo", cargo, Some(rustup.clone())).unwrap();
+        runner
+            .run(&["cargo".into(), "--version".into()], &root)
+            .expect("cargo runs with the dependency image's installed toolchain");
+        assert_eq!(
+            installed_rustup_toolchain(&rustup).as_deref(),
+            Some("1.90.0-x86_64-unknown-linux-gnu")
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
