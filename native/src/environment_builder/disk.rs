@@ -144,6 +144,7 @@ pub struct DiskBudget {
     limit_mib: u32,
     limit_bytes: u64,
     paths: Vec<PathBuf>,
+    baseline_bytes: u64,
     timeout: Duration,
     interval: Duration,
     retry_backoff: Duration,
@@ -155,10 +156,18 @@ impl DiskBudget {
             limit_mib,
             limit_bytes: u64::from(limit_mib) * 1024 * 1024,
             paths,
+            baseline_bytes: 0,
             timeout: Duration::from_secs(DU_TIMEOUT_SECONDS),
             interval: Duration::from_secs(DEFAULT_SAMPLE_INTERVAL_SECONDS),
             retry_backoff: Duration::from_secs(DEFAULT_CHECK_RETRY_BACKOFF_SECONDS),
         }
+    }
+
+    /// Exclude pre-existing shared-cache bytes (for example the builder image's
+    /// warm Nix store) from the per-operation growth bound.
+    pub fn with_baseline(mut self, baseline_bytes: u64) -> Self {
+        self.baseline_bytes = baseline_bytes;
+        self
     }
 
     pub fn with_timing(
@@ -186,7 +195,8 @@ impl DiskBudget {
     }
 
     pub fn usage(&self) -> (u64, bool) {
-        directory_usage_bytes(self.paths.clone(), self.timeout)
+        let (used, complete) = directory_usage_bytes(self.paths.clone(), self.timeout);
+        (used.saturating_sub(self.baseline_bytes), complete)
     }
 
     pub fn check(&self) -> Result<(), EnvironmentError> {
@@ -243,10 +253,21 @@ pub fn builder_disk_budget(
     let nix_store =
         std::env::var("FACTORY_ENVIRONMENT_NIX_STORE").unwrap_or_else(|_| "/nix".to_owned());
     let mut paths = vec![run_dir.to_path_buf(), workspace.to_path_buf()];
+    let mut baseline_bytes = 0u64;
     if !nix_store.is_empty() {
-        paths.push(PathBuf::from(nix_store));
+        let nix_store_path = PathBuf::from(nix_store);
+        if nix_store_path.exists() {
+            let (used, complete) = directory_usage_bytes(
+                vec![nix_store_path.clone()],
+                Duration::from_secs(DU_TIMEOUT_SECONDS),
+            );
+            if complete {
+                baseline_bytes = used;
+            }
+        }
+        paths.push(nix_store_path);
     }
-    DiskBudget::new(resources.disk_mib, paths)
+    DiskBudget::new(resources.disk_mib, paths).with_baseline(baseline_bytes)
 }
 
 /// Remove every stale success artifact from the run and output directories.
@@ -326,6 +347,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn pre_existing_store_usage_is_subtracted_from_budget() {
+        let directory = TestDir::new();
+        fs::write(
+            directory.path().join("warm-store"),
+            vec![0u8; 2 * 1024 * 1024],
+        )
+        .unwrap();
+        let (baseline, complete) = directory_usage_bytes(
+            vec![directory.path().to_path_buf()],
+            Duration::from_secs(30),
+        );
+        assert!(complete);
+        let budget =
+            DiskBudget::new(1, vec![directory.path().to_path_buf()]).with_baseline(baseline);
+        assert!(budget.check().is_ok());
+        fs::write(
+            directory.path().join("new-output"),
+            vec![0u8; 2 * 1024 * 1024],
+        )
+        .unwrap();
+        let error = budget.check().unwrap_err();
+        assert_eq!(error.code, EnvironmentBlockerCode::EnvironmentResourceLimit);
     }
 
     #[test]
