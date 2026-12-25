@@ -868,7 +868,11 @@ struct QualityReceiptRequest {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
-        .with_env_filter("factory_native=info")
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("factory_native=info,factory_core=info")
+            }),
+        )
         .with_writer(factory_native::telemetry::RedactingMakeWriter)
         .init();
     let database = env::var("FACTORY_DATABASE").unwrap_or_else(|_| "factory-native.sqlite".into());

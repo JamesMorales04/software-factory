@@ -392,7 +392,11 @@ struct App<B: factory_native::execution::VolumeBackend> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
-        .with_env_filter("factory_native=info")
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("factory_native=info,factory_supervisor=info")
+            }),
+        )
         .with_writer(factory_native::telemetry::RedactingMakeWriter)
         .init();
     let admin_token = factory_native::secrets::required("FACTORY_SUPERVISOR_TOKEN")?;
