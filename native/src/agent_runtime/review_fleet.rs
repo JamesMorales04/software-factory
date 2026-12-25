@@ -1624,6 +1624,7 @@ impl AgentRuntime {
                 &prompt_bundle,
                 &metadata,
                 max_output_tokens,
+                None,
             )
             .await?;
         let receipt: ReviewReceipt = match output_contracts::decode_typed::<ReviewReceipt>(
@@ -1768,6 +1769,7 @@ impl AgentRuntime {
                 &prompt_bundle,
                 &metadata,
                 max_output_tokens,
+                None,
             )
             .await?;
         let receipt: CombinedReviewReceipt =

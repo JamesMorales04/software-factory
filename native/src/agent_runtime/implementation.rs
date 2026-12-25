@@ -338,6 +338,7 @@ impl AgentRuntime {
                 &prompt_bundle,
                 &metadata,
                 route.route.max_output_tokens,
+                None,
             )
             .await?;
         if response.provider != route.route.provider || response.model != route.route.model {

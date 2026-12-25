@@ -519,6 +519,7 @@ impl AgentRuntime {
                 &bundle,
                 &metadata,
                 route.route.max_output_tokens,
+                None,
             )
             .await?;
         let model: AgenticTriageModel = match self.decode_role_output("triage", "assess", &response)
@@ -600,18 +601,32 @@ impl AgentRuntime {
                 None,
             )
             .await?;
-        let response = self
-            .call_provider(
-                route,
-                context,
-                provider,
-                &bundle,
-                &metadata,
-                route.route.max_output_tokens,
-            )
-            .await?;
-        let output: crate::agentic::PlannerWorkGraphModel =
-            match output_contracts::decode_typed::<crate::agentic::PlannerWorkGraphModel>(
+        // Bounded validation repair: a schema/domain-invalid model response
+        // receives an exact Core error instruction as a fresh prompt digest
+        // (and therefore its own paid-call reservation); a valid response is
+        // never re-run. At most two bounded validation-repair attempts follow
+        // the first response.
+        const MAX_PLANNER_VALIDATION_REPAIR_ATTEMPTS: usize = 2;
+        let max_attempts = 1 + MAX_PLANNER_VALIDATION_REPAIR_ATTEMPTS;
+        let mut repair_instruction: Option<String> = None;
+        let mut attempt = 0usize;
+        loop {
+            attempt += 1;
+            let response = self
+                .call_provider(
+                    route,
+                    context,
+                    provider,
+                    &bundle,
+                    &metadata,
+                    route.route.max_output_tokens,
+                    repair_instruction.as_deref(),
+                )
+                .await?;
+            let retryable = attempt < max_attempts;
+            let output: crate::agentic::PlannerWorkGraphModel = match output_contracts::decode_typed::<
+                crate::agentic::PlannerWorkGraphModel,
+            >(
                 "planner",
                 "work-graph",
                 response.content.as_bytes(),
@@ -628,6 +643,12 @@ impl AgentRuntime {
                     )
                     .await?;
                     let detail = error.to_string();
+                    if retryable {
+                        repair_instruction = Some(format!(
+                            "The previous response was not a valid factory.work_graph.v1 JSON object: {detail}. Return exactly one corrected JSON object matching the contract."
+                        ));
+                        continue;
+                    }
                     if detail.contains("reviewPlan") {
                         return Err(AgentRuntimeError::ReviewPlan {
                             code: "REVIEW_PLAN_INCOMPLETE",
@@ -640,21 +661,11 @@ impl AgentRuntime {
                     });
                 }
             };
-        let floor_input = review_floor_input_from_handoff(&handoff);
-        let review_plan = output.review_plan.clone();
-        crate::planning::route::validate_planner_review_plan(&review_plan, &floor_input).map_err(
-            |error| {
-                let code = error.code();
-                AgentRuntimeError::ReviewPlan {
-                    code,
-                    detail: error.to_string(),
-                }
-            },
-        )?;
-        let model = output.graph();
-        let graph = match validate_work_graph(&model, &allowed_paths) {
-            Ok(graph) => graph,
-            Err(detail) => {
+            let floor_input = review_floor_input_from_handoff(&handoff);
+            let review_plan = output.review_plan.clone();
+            if let Err(error) =
+                crate::planning::route::validate_planner_review_plan(&review_plan, &floor_input)
+            {
                 self.record_usage(
                     route,
                     context,
@@ -664,19 +675,20 @@ impl AgentRuntime {
                     &metadata,
                 )
                 .await?;
-                return Err(AgentRuntimeError::OutputInvalid {
-                    schema: "factory.work_graph.v1".into(),
-                    detail,
-                });
+                let code = error.code();
+                let detail = error.to_string();
+                if retryable {
+                    repair_instruction = Some(format!(
+                        "The previous response failed reviewPlan validation ({code}): {detail}. Keep every required review plan field and return one corrected JSON object."
+                    ));
+                    continue;
+                }
+                return Err(AgentRuntimeError::ReviewPlan { code, detail });
             }
-        };
-        for unit in &graph.units {
-            for path in &unit.paths {
-                if forbidden_paths.iter().any(|forbidden| {
-                    path == forbidden
-                        || path.starts_with(&format!("{forbidden}/"))
-                        || forbidden.starts_with(&format!("{path}/"))
-                }) {
+            let model = output.graph();
+            let graph = match validate_work_graph(&model, &allowed_paths) {
+                Ok(graph) => graph,
+                Err(detail) => {
                     self.record_usage(
                         route,
                         context,
@@ -686,24 +698,63 @@ impl AgentRuntime {
                         &metadata,
                     )
                     .await?;
+                    if retryable {
+                        repair_instruction = Some(format!(
+                            "The previous response failed Core work-graph validation: {detail}. Every work unit id must be a lowercase slug such as \"wu-1\" (lowercase letters, digits and hyphens only); keep the same scope and return one corrected JSON object."
+                        ));
+                        continue;
+                    }
                     return Err(AgentRuntimeError::OutputInvalid {
                         schema: "factory.work_graph.v1".into(),
-                        detail: format!(
-                            "work unit {} path is forbidden by the frozen scope",
-                            unit.id
-                        ),
+                        detail,
                     });
                 }
+            };
+            let mut forbidden_detail = None;
+            for unit in &graph.units {
+                for path in &unit.paths {
+                    if forbidden_paths.iter().any(|forbidden| {
+                        path == forbidden
+                            || path.starts_with(&format!("{forbidden}/"))
+                            || forbidden.starts_with(&format!("{path}/"))
+                    }) {
+                        forbidden_detail = Some(format!(
+                            "work unit {} path is forbidden by the frozen scope",
+                            unit.id
+                        ));
+                    }
+                }
             }
+            if let Some(detail) = forbidden_detail {
+                self.record_usage(
+                    route,
+                    context,
+                    "plan",
+                    "OUTPUT_INVALID",
+                    &response,
+                    &metadata,
+                )
+                .await?;
+                if retryable {
+                    repair_instruction = Some(format!(
+                        "The previous response failed frozen path scope validation: {detail}. Use only allowed paths and return one corrected JSON object."
+                    ));
+                    continue;
+                }
+                return Err(AgentRuntimeError::OutputInvalid {
+                    schema: "factory.work_graph.v1".into(),
+                    detail,
+                });
+            }
+            self.record_usage(route, context, "plan", "COMPLETED", &response, &metadata)
+                .await?;
+            return Ok(PlannerRun {
+                model: output,
+                graph,
+                review_plan,
+                route: route.evidence(),
+            });
         }
-        self.record_usage(route, context, "plan", "COMPLETED", &response, &metadata)
-            .await?;
-        Ok(PlannerRun {
-            model: output,
-            graph,
-            review_plan,
-            route: route.evidence(),
-        })
     }
 
     pub async fn run_spec<P: AgentProvider>(
@@ -768,6 +819,7 @@ impl AgentRuntime {
                 &bundle,
                 &metadata,
                 route.route.max_output_tokens,
+                None,
             )
             .await?;
         let model: SpecDraftModel =
@@ -891,6 +943,7 @@ impl AgentRuntime {
                         &bundle,
                         &metadata,
                         route.route.max_output_tokens,
+                        None,
                     )
                     .await?;
                 let output: LeadRouteOutput =
@@ -1007,6 +1060,7 @@ impl AgentRuntime {
                 &bundle,
                 &metadata,
                 route.route.max_output_tokens,
+                None,
             )
             .await?;
         let output: SupervisorModelOutput =
@@ -1163,6 +1217,7 @@ impl AgentRuntime {
         bundle: &PromptBundle,
         metadata: &RoleExecutionMetadata,
         max_output_tokens: u32,
+        repair_instruction: Option<&str>,
     ) -> Result<AgentProviderResponse, AgentRuntimeError> {
         if bundle.system_prompt.len() > MAX_PROVIDER_PROMPT_BYTES {
             return Err(AgentRuntimeError::RouteUnavailable {
@@ -1174,6 +1229,21 @@ impl AgentRuntime {
             return Err(AgentRuntimeError::RouteUnavailable {
                 role: route.role.clone(),
                 message: "the requested output bound exceeds the effective route".into(),
+            });
+        }
+        let mut user_prompt = format!(
+            "Execute the frozen `{}` action for role `{}` using only the Core bundle. Return exactly one JSON object for `{}`.",
+            bundle.action, bundle.role, bundle.schema_id
+        );
+        if let Some(repair) = repair_instruction.filter(|value| !value.trim().is_empty()) {
+            user_prompt.push_str("\n\nCore validation repair instruction: ");
+            user_prompt.push_str(repair);
+        }
+        if bundle.system_prompt.len().saturating_add(user_prompt.len()) > MAX_PROVIDER_PROMPT_BYTES
+        {
+            return Err(AgentRuntimeError::RouteUnavailable {
+                role: route.role.clone(),
+                message: "the assembled prompt bundle exceeds the context bound".into(),
             });
         }
         let request = AgentProviderRequest {
@@ -1190,10 +1260,7 @@ impl AgentRuntime {
             thinking: route.route.thinking,
             action: bundle.action.clone(),
             system_prompt: bundle.system_prompt.clone(),
-            user_prompt: format!(
-                "Execute the frozen `{}` action for role `{}` using only the Core bundle. Return exactly one JSON object for `{}`.",
-                bundle.action, bundle.role, bundle.schema_id
-            ),
+            user_prompt,
             expected_schema: bundle.schema_id.clone(),
             max_output_tokens,
             role_definition_revision: metadata.role_definition_revision,
@@ -2271,6 +2338,81 @@ mod tests {
             }),
         })
         .unwrap()
+    }
+
+    struct SequenceAgentProvider {
+        responses: std::sync::Mutex<std::collections::VecDeque<String>>,
+        calls: std::sync::Mutex<Vec<provider::AgentProviderRequest>>,
+    }
+
+    impl SequenceAgentProvider {
+        fn new(responses: Vec<String>) -> Self {
+            Self {
+                responses: std::sync::Mutex::new(responses.into()),
+                calls: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<provider::AgentProviderRequest> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl provider::AgentProvider for SequenceAgentProvider {
+        async fn complete(
+            &self,
+            request: provider::AgentProviderRequest,
+        ) -> Result<provider::AgentProviderResponse, provider::AgentProviderError> {
+            self.calls.lock().unwrap().push(request.clone());
+            let content = self.responses.lock().unwrap().pop_front().ok_or_else(|| {
+                provider::AgentProviderError::Refused("sequence exhausted".into())
+            })?;
+            Ok(provider::AgentProviderResponse {
+                content,
+                provider: request.provider,
+                model: request.model,
+                input_tokens: 1,
+                output_tokens: 1,
+                cost_micros: 0,
+                latency_ms: 0,
+                usage_known: true,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn planner_repairs_an_invalid_work_graph_slug_with_a_bounded_second_call() {
+        let (path, db) = temp_db("factory-agent-runtime-planner-repair").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let planner_view = role_view("planner", "fake-planner", "planner-model");
+        let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
+        let planner_handoff = admit_planner_handoff(&db, &planner_session).await;
+        let invalid = work_graph_json(false).replace("unit-1", "WU-1");
+        let provider = SequenceAgentProvider::new(vec![invalid, work_graph_json(false)]);
+        let route = ExecutableAgentRoute::from_view(&planner_view, "planner").unwrap();
+        let run = runtime
+            .run_planner(
+                &route,
+                &AgentCallContext::new(&planner_session, Some(planner_handoff), "project-1"),
+                &provider,
+            )
+            .await
+            .expect("the bounded repair attempt returns a valid graph");
+        assert_eq!(run.graph.units[0].id, "unit-1");
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 2, "one invalid response plus one repair call");
+        assert!(
+            !calls[0]
+                .user_prompt
+                .contains("Core validation repair instruction")
+        );
+        assert!(
+            calls[1]
+                .user_prompt
+                .contains("Core validation repair instruction")
+        );
+        assert!(calls[1].user_prompt.contains("lowercase slug"));
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

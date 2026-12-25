@@ -532,6 +532,7 @@ impl AgentRuntime {
                 &prompt_bundle,
                 &metadata,
                 route.route.max_output_tokens,
+                None,
             )
             .await?;
         if let Err(error) = ensure_output_bound(&handoff, response.content.len()) {
@@ -708,6 +709,7 @@ impl AgentRuntime {
                 &prompt_bundle,
                 &metadata,
                 route.route.max_output_tokens,
+                None,
             )
             .await?;
         if let Err(error) = ensure_output_bound(&handoff, response.content.len()) {
