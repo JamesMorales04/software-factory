@@ -192,6 +192,73 @@ impl Database {
     /// Materialize the latest frozen per-role WorkGraph once. A replay returns
     /// the existing bridge rows. Legacy queued attempts from the retained intake
     /// plan are cancelled only when none has been claimed or started.
+    /// Project the materialized canonical WorkGraph units into the Campaign
+    /// task shape consumed by the existing Campaign UI. Legacy lead_tasks are
+    /// retained only for Campaigns that never materialized an agent WorkGraph.
+    pub async fn campaign_work_unit_tasks(
+        &self,
+        campaign_id: &str,
+    ) -> Result<Vec<super::LeadTaskRecord>, Error> {
+        use sqlx::row::Row;
+        let request_id: Option<(String,)> =
+            sqlx::query_as::query_as("SELECT id FROM intake_requests WHERE campaign_id=?1 LIMIT 1")
+                .bind(campaign_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let request_id = request_id.map(|(id,)| id).unwrap_or_default();
+        let rows = sqlx::query::query(
+            "SELECT w.unit_id,w.sequence,w.status,w.unit_spec_json,w.depends_on_json,
+                    w.run_id,w.attempt_id,w.candidate_id,w.updated_at,
+                    c.commit_sha,c.tree_sha,a.status AS attempt_status
+             FROM agent_campaign_work_units w
+             LEFT JOIN candidates c ON c.id=w.candidate_id
+             LEFT JOIN attempts a ON a.id=w.attempt_id
+             WHERE w.campaign_id=?1
+             ORDER BY w.sequence,w.unit_id",
+        )
+        .bind(campaign_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut tasks = Vec::with_capacity(rows.len());
+        for row in rows {
+            let unit_id: String = row.try_get("unit_id")?;
+            let depends_json: String = row.try_get("depends_on_json")?;
+            let unit_spec_json: String = row.try_get("unit_spec_json")?;
+            let base_commit = serde_json::from_str::<serde_json::Value>(&unit_spec_json)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("base_commit")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            let mut status: String = row.try_get("status")?;
+            let attempt_status: Option<String> = row.try_get("attempt_status")?;
+            if status == "RUNNING" && attempt_status.as_deref() == Some("BLOCKED") {
+                status = "BLOCKED".into();
+            }
+            tasks.push(super::LeadTaskRecord {
+                task_id: format!("work-unit:{unit_id}"),
+                campaign_id: campaign_id.into(),
+                request_id: request_id.clone(),
+                unit_id,
+                sequence: i64::from(row.try_get::<i64, _>("sequence")?),
+                status,
+                base_commit,
+                depends_on: serde_json::from_str(&depends_json)
+                    .map_err(|_| Error::Invalid("agent work unit dependencies"))?,
+                run_id: row.try_get("run_id")?,
+                attempt_id: row.try_get("attempt_id")?,
+                candidate_id: row.try_get("candidate_id")?,
+                candidate_commit: row.try_get("commit_sha")?,
+                candidate_tree: row.try_get("tree_sha")?,
+                updated_at: row.try_get("updated_at")?,
+            });
+        }
+        Ok(tasks)
+    }
+
     pub async fn materialize_agent_work_graph(
         &self,
         campaign_id: &str,
@@ -1385,6 +1452,32 @@ mod tests {
             validate_unit_scope("escape", &["../secret".into()], &root, &[], &root, &root,)
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn campaign_tasks_project_materialized_agent_work_units() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-tasks-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup(&db).await;
+        let tasks = db.campaign_work_unit_tasks("campaign-1").await.unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].unit_id, "unit-a");
+        assert_eq!(tasks[0].status, "RUNNING");
+        assert_eq!(tasks[1].unit_id, "unit-b");
+        assert_eq!(tasks[1].status, "PENDING");
+        assert_eq!(tasks[1].depends_on, vec!["unit-a".to_string()]);
+        let attempt_id = tasks[0].attempt_id.clone().expect("scheduled attempt");
+        sqlx::query::query("UPDATE attempts SET status='BLOCKED' WHERE id=?1")
+            .bind(&attempt_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let tasks = db.campaign_work_unit_tasks("campaign-1").await.unwrap();
+        assert_eq!(tasks[0].status, "BLOCKED");
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

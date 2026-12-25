@@ -321,10 +321,10 @@ pub async fn review_candidate<P: AgentProvider>(
             None => {
                 let attempt = role_handoffs.len() + 1;
                 if attempt > 4 {
-                    return Err(CanonicalReviewError::Invalid(format!(
-                        "canonical reviewer {} exhausted its bounded retry budget",
-                        role.as_str()
-                    )));
+                    // Leave the candidate unresolved without dispatching more
+                    // paid reviewer calls; an operator can open a new request
+                    // after inspecting the recorded failed handoffs.
+                    return Ok(None);
                 }
                 let identity_id = format!("reviewer-specialization:{}", specialization.as_str());
                 database

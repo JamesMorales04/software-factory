@@ -10008,7 +10008,13 @@ async fn campaign_telemetry(
 async fn campaign_detail_projection(app: &App, id: &str) -> Result<serde_json::Value, Error> {
     let campaign = app.db.campaign(id).await?;
     let authorization = app.db.campaign_authorization(id).await.ok();
-    let tasks = app.db.campaign_tasks(id).await?;
+    let legacy_tasks = app.db.campaign_tasks(id).await?;
+    let agent_tasks = app.db.campaign_work_unit_tasks(id).await?;
+    let tasks = if agent_tasks.is_empty() {
+        legacy_tasks
+    } else {
+        agent_tasks
+    };
     let runs = app
         .db
         .runs()
