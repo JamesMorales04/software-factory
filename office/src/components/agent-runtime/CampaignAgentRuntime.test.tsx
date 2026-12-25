@@ -242,10 +242,10 @@ describe("CampaignAgentRuntime", () => {
     ).toBeDefined();
   });
 
-  it("disables preparation after the runtime stage advanced", async () => {
+  it("disables preparation after the runtime stage advanced to implementation", async () => {
     mocks.getCampaignAgentRuntime.mockResolvedValue(
       statusWith({
-        state: { ...runtimeStateFixture, stage: "PLANNING" },
+        state: { ...runtimeStateFixture, stage: "IMPLEMENTATION" },
       }),
     );
     renderRuntime();
@@ -253,7 +253,9 @@ describe("CampaignAgentRuntime", () => {
       name: "Prepare role runtime",
     });
     expect((prepare as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/already reached stage PLANNING/i)).toBeDefined();
+    expect(
+      screen.getByText(/already reached stage IMPLEMENTATION/i),
+    ).toBeDefined();
   });
 
   it("allows retrying a TRIAGE preparation that recorded no handoff", async () => {
@@ -272,11 +274,11 @@ describe("CampaignAgentRuntime", () => {
     expect(screen.queryByText(/already reached stage TRIAGE/i)).toBeNull();
   });
 
-  it("allows retrying TRIAGE preparation with its idempotent handoff", async () => {
+  it("allows retrying PLANNING preparation after a partial triage attempt", async () => {
     mocks.getCampaignAgentRuntime.mockResolvedValue(
       statusWith({
-        state: { ...runtimeStateFixture, stage: "TRIAGE" },
-        openHandoffCount: 1,
+        state: { ...runtimeStateFixture, stage: "PLANNING" },
+        openHandoffCount: 0,
       }),
     );
     renderRuntime();
@@ -284,8 +286,7 @@ describe("CampaignAgentRuntime", () => {
       name: "Prepare role runtime",
     });
     expect((prepare as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByText(/already reached stage TRIAGE/i)).toBeNull();
-    expect(screen.queryByText(/Handoffs already exist/i)).toBeNull();
+    expect(screen.queryByText(/already reached stage PLANNING/i)).toBeNull();
   });
 
   it("shows a typed prepare failure and refreshes the projection", async () => {
