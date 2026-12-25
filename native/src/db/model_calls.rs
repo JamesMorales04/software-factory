@@ -1675,6 +1675,7 @@ impl Database {
                         | "lead_stack_selection"
                         | "license_evidence_review"
                         | "agentic_plan_consistency_review"
+                        | "agentic_skill_author"
                 );
                 if state != "ASSESSING" && !bounded_agentic_purpose {
                     return Err(Error::Forbidden(
