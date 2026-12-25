@@ -234,8 +234,20 @@ pub fn merge_model_decision(
 ) -> TriageDecision {
     let mut merged = decision;
     merged.assurance = merged.assurance.max(model.assurance);
-    if route_rank(model.route) > route_rank(merged.route) {
-        merged.route = model.route;
+    if merged.route != ChangeRoute::NoAgent {
+        // A semantic recommendation may raise an executable route floor but
+        // can never lower it. It also cannot self-assign REPAIR, which only
+        // Core's exact rejected-candidate RepairPacket may create, and it
+        // cannot turn a NoAgent (informational/audit) decision into execution.
+        let proposed = if model.route == ChangeRoute::Repair && merged.route != ChangeRoute::Repair
+        {
+            merged.route
+        } else {
+            model.route
+        };
+        if route_rank(proposed) > route_rank(merged.route) {
+            merged.route = proposed;
+        }
     }
     merged.mechanism = "HYBRID".into();
     if !model.unknowns.is_empty() {
@@ -1691,6 +1703,40 @@ mod tests {
         assert_eq!(merged.route, ChangeRoute::FormalSpec);
         assert_eq!(merged.assurance, Assurance::Critical);
         assert!(merged.unknowns.contains(&"version".into()));
+    }
+
+    #[test]
+    fn model_cannot_self_assign_repair_or_escape_no_agent() {
+        let decision = triage(&signals());
+        let mut model = AgenticTriageModel {
+            request_kind: RequestKind::Change,
+            route: ChangeRoute::Repair,
+            assurance: Assurance::Standard,
+            stack: StackProfile::default(),
+            files: vec!["src/lib.rs".into()],
+            domains: vec![],
+            risk: "low".into(),
+            expected_work_units: Some(1),
+            ambiguous: false,
+            architecture_uncertainty: false,
+            cross_module: false,
+            public_contract: false,
+            data_or_schema: false,
+            security_boundary: false,
+            skill_needs: vec![],
+            unknowns: vec![],
+        };
+        let merged = merge_model_decision(decision.clone(), &model);
+        assert_eq!(merged.route, ChangeRoute::Direct);
+        assert_eq!(merged.request_kind, RequestKind::Change);
+
+        let mut informational_signals = signals();
+        informational_signals.explicit_informational = true;
+        let informational = triage(&informational_signals);
+        assert_eq!(informational.route, ChangeRoute::NoAgent);
+        model.route = ChangeRoute::FormalSpec;
+        let merged = merge_model_decision(informational, &model);
+        assert_eq!(merged.route, ChangeRoute::NoAgent);
     }
 
     #[test]

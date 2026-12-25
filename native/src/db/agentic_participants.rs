@@ -24,13 +24,13 @@ pub struct AgenticParticipantPlanRecord {
 }
 
 /// The persisted `work_units` column is `CHECK (work_units >= 1)`. A plan
-/// without validated Implementer units is never persisted, and a zero count is
-/// a typed error instead of `unwrap_or(1)`.
+/// without validated write-owning units (Implementer or Repairer) is never
+/// persisted, and a zero count is a typed error instead of `unwrap_or(1)`.
 fn participant_work_units(plan: &crate::agentic::ParticipantPlan) -> Result<u32, Error> {
     let work_units = plan
         .assignments
         .iter()
-        .filter(|assignment| assignment.role == "Implementer")
+        .filter(|assignment| matches!(assignment.role.as_str(), "Implementer" | "Repairer"))
         .map(|assignment| assignment.count)
         .max()
         .ok_or(Error::Invalid(
@@ -220,5 +220,17 @@ mod tests {
         )
         .expect("validated units");
         assert_eq!(participant_work_units(&plan).unwrap(), 3);
+    }
+
+    #[test]
+    fn repair_plans_count_the_repairer_as_the_validated_unit() {
+        let plan = participant_plan(
+            ChangeRoute::Repair,
+            Assurance::Standard,
+            1,
+            &StackProfile::default(),
+        )
+        .expect("repair plan");
+        assert_eq!(participant_work_units(&plan).unwrap(), 1);
     }
 }
