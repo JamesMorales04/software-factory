@@ -272,7 +272,7 @@ describe("CampaignAgentRuntime", () => {
     expect(screen.queryByText(/already reached stage TRIAGE/i)).toBeNull();
   });
 
-  it("keeps TRIAGE preparation disabled when a handoff was already recorded", async () => {
+  it("allows retrying TRIAGE preparation with its idempotent handoff", async () => {
     mocks.getCampaignAgentRuntime.mockResolvedValue(
       statusWith({
         state: { ...runtimeStateFixture, stage: "TRIAGE" },
@@ -283,8 +283,9 @@ describe("CampaignAgentRuntime", () => {
     const prepare = await screen.findByRole("button", {
       name: "Prepare role runtime",
     });
-    expect((prepare as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/already reached stage TRIAGE/i)).toBeDefined();
+    expect((prepare as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(/already reached stage TRIAGE/i)).toBeNull();
+    expect(screen.queryByText(/Handoffs already exist/i)).toBeNull();
   });
 
   it("shows a typed prepare failure and refreshes the projection", async () => {

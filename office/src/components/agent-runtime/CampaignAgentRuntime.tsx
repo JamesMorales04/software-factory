@@ -418,6 +418,10 @@ export function CampaignAgentRuntime({
   const state = data.status.state;
   const handoffs = data.handoffs;
   let prepareBlockedReason: string | null = null;
+  // INTAKE and TRIAGE preparation are retryable: Core's prepare replays the
+  // stable triage handoff idempotency key and the model-call reservation
+  // reuses a completed result, while an Owner decision is still required for
+  // any later stage that may already have a frozen WorkGraph.
   if (campaignStatus !== "AUTHORIZED") {
     prepareBlockedReason = t("agentRuntime.prepare.disabled.status", {
       status: campaignStatus,
@@ -433,19 +437,15 @@ export function CampaignAgentRuntime({
   } else if (
     state !== null &&
     state.stage !== "INTAKE" &&
-    // A preparation that failed before admitting its first handoff leaves the
-    // runtime at TRIAGE with an empty ledger. Core's prepare is idempotent for
-    // that state, so the Owner may retry instead of being permanently stuck.
-    !(
-      state.stage === "TRIAGE" &&
-      handoffs.length === 0 &&
-      data.status.openHandoffCount === 0
-    )
+    state.stage !== "TRIAGE"
   ) {
     prepareBlockedReason = t("agentRuntime.prepare.disabled.stage", {
       stage: state.stage,
     });
-  } else if (handoffs.length > 0 || data.status.openHandoffCount > 0) {
+  } else if (
+    state?.stage !== "TRIAGE" &&
+    (handoffs.length > 0 || data.status.openHandoffCount > 0)
+  ) {
     prepareBlockedReason = t("agentRuntime.prepare.disabled.handoffs");
   }
 
