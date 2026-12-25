@@ -11043,6 +11043,40 @@ async fn prepare_campaign_agent_roles(
         Ok(topology) => topology,
         Err(error) => return api_error(error),
     };
+    // The DIRECT route skips a Planner model call, but Worker materialization
+    // still requires a frozen WorkGraph. Planning already validated and stored
+    // that graph for this request; reuse it instead of routing a DIRECT
+    // Campaign into the Planner (which the routing state machine forbids).
+    if matches!(
+        context.triage.route,
+        factory_native::agentic::ChangeRoute::Direct
+    ) && match app.db.agent_latest_work_graph_revision(&id).await {
+        Ok(revision) => revision.is_none(),
+        Err(error) => return api_error(error),
+    } {
+        match stored_planning_graph(&app, &record).await {
+            Ok(Some(graph)) => {
+                if let Err(error) = app
+                    .db
+                    .freeze_agent_work_graph(&id, 1, &graph, &principal_id)
+                    .await
+                {
+                    return api_error(error);
+                }
+            }
+            Ok(None) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "the Direct route requires a validated planning WorkGraph before Campaign preparation",
+                        "code": "WORK_GRAPH_REQUIRED",
+                    })),
+                )
+                    .into_response();
+            }
+            Err(error) => return api_error(error),
+        }
+    }
     let policy = match policy_from_env("FACTORY_AGENT_MODEL", 128_000, 32_768, 1_000_000) {
         Ok(policy) => policy,
         Err(error) => return api_error(Error::Validation(error.to_string())),

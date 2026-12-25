@@ -1825,6 +1825,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_route_preparation_reuses_a_prefrozen_planning_work_graph() {
+        let (path, db) = fixture("factory-agent-campaign-direct-prefrozen").await;
+        let topology = ready_campaign(&db).await;
+        let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
+        let planner_model =
+            serde_json::from_str::<crate::agentic::PlannerWorkGraphModel>(&graph_json()).unwrap();
+        let graph =
+            crate::agentic::validate_work_graph(&planner_model.graph(), &facts.allowed_paths)
+                .unwrap();
+        db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
+            .await
+            .unwrap();
+        let mut triage_model: AgenticTriageModel = serde_json::from_str(&triage_json()).unwrap();
+        triage_model.route = ChangeRoute::Direct;
+        triage_model.assurance = Assurance::Standard;
+        triage_model.public_contract = false;
+        let mut signals = triage_signals();
+        signals.public_contract = false;
+        signals.risk = "low".into();
+        let provider = FakeAgentProvider::new().respond(
+            "fake-triage",
+            "triage-model",
+            serde_json::to_string(&triage_model).unwrap(),
+        );
+        let preparation = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: signals,
+                spec_required: false,
+                route_floor: Some(ChangeRoute::Direct),
+                actor: "owner",
+            },
+        )
+        .await
+        .expect("a Direct route reuses the validated planning WorkGraph without a Planner call");
+        assert_eq!(preparation.stage, "IMPLEMENTATION");
+        assert_eq!(preparation.work_graph_revision, 1);
+        assert_eq!(preparation.handoff_ids.len(), 1);
+        assert_eq!(
+            provider.models_used(),
+            vec!["triage-model"],
+            "the pre-frozen Direct WorkGraph must not call Planner or Spec Manager"
+        );
+        let handoffs = db.agent_campaign_handoffs("campaign-1").await.unwrap();
+        assert!(handoffs.iter().any(|handoff| {
+            handoff.envelope.to_role == "triage" && handoff.state == HandoffState::Completed
+        }));
+        assert!(
+            !handoffs
+                .iter()
+                .any(|handoff| handoff.envelope.to_role == "planner")
+        );
+        assert!(
+            topology
+                .sessions
+                .iter()
+                .any(|session| session.role == "planner" && session.state == "ACTIVE")
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn preparation_retry_rotates_an_unfinished_role_handoff_and_session() {
         let (path, db) = fixture("factory-agent-campaign-retry-rotate").await;
         ready_campaign(&db).await;
