@@ -5643,17 +5643,40 @@ impl Database {
             if !view.executable || !view.blockers.is_empty() {
                 continue;
             }
-            if self
-                .latest_agent_session(campaign_id, role)
-                .await?
-                .is_some_and(|session| {
-                    matches!(session.state.as_str(), "STARTING" | "ACTIVE" | "IDLE")
-                })
-            {
-                if let Some(session) = self.latest_agent_session(campaign_id, role).await? {
-                    sessions.push(session);
+            if let Some(session) = self.latest_agent_session(campaign_id, role).await? {
+                match session.state.as_str() {
+                    "STARTING" | "ACTIVE" => {
+                        sessions.push(session);
+                        continue;
+                    }
+                    "IDLE" => {
+                        // Reconciliation idles a session after its idle timeout
+                        // when no handoff is assigned. An idempotent topology
+                        // re-freeze (for example an Owner retrying a preparation
+                        // that failed before its first handoff) must reactivate
+                        // that same session instead of leaving the role
+                        // unavailable to preparation.
+                        let session = self
+                            .transition_agent_session(&session.session_id, "ACTIVE")
+                            .await?;
+                        self.record_agent_runtime_event(
+                            campaign_id,
+                            operation_id,
+                            "SESSION_ACTIVATED",
+                            serde_json::json!({
+                                "role": role,
+                                "sessionId": session.session_id,
+                                "routeRevision": view.revision,
+                                "reactivated": true,
+                            }),
+                            actor,
+                        )
+                        .await?;
+                        sessions.push(session);
+                        continue;
+                    }
+                    _ => {}
                 }
-                continue;
             }
             let identity_id = format!("{role}:{project_id}");
             let principal_id = format!("identity:{role}:{project_id}");

@@ -1504,6 +1504,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn idempotent_topology_freeze_reactivates_idle_role_sessions() {
+        let (path, db) = fixture("factory-agent-campaign-reactivate").await;
+        let topology = ready_campaign(&db).await;
+        for session in &topology.sessions {
+            db.transition_agent_session(&session.session_id, "IDLE")
+                .await
+                .unwrap();
+        }
+        let refrozen = db
+            .freeze_agent_campaign_topology(FreezeAgentCampaign {
+                campaign_id: "campaign-1",
+                operation_id: "campaign-1",
+                required_roles: &PREPARATION_ROLES,
+                strict: true,
+                actor: "owner",
+                max_output_bytes: 65_536,
+            })
+            .await
+            .unwrap();
+        assert_eq!(refrozen.sessions.len(), topology.sessions.len());
+        assert!(
+            refrozen
+                .sessions
+                .iter()
+                .all(|session| session.state == "ACTIVE"),
+            "an idempotent re-freeze reactivates reconciled idle sessions"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn campaign_preparation_uses_triage_lead_planner_and_spec_with_distinct_models() {
         let (path, db) = fixture("factory-agent-campaign-prepare").await;
         ready_campaign(&db).await;
