@@ -1770,30 +1770,40 @@ async fn observe_identity_facts_at(
         }
     }
     let mut outputs_by_deriver = std::collections::BTreeMap::new();
+    let mut missing_derivers = std::collections::BTreeSet::new();
     for chunk in derivers
         .iter()
         .collect::<Vec<_>>()
         .chunks(IDENTITY_DERIVERS_PER_QUERY)
     {
-        let observed =
+        let (observed, missing) =
             nix_derivation_outputs_with(runner, image_id, cache_volume, store_volume, chunk)
                 .await?;
         outputs_by_deriver.extend(observed);
+        missing_derivers.extend(missing);
     }
     let mut facts = Vec::with_capacity(path_info.len());
     for info in path_info {
         let outputs = match &info.deriver {
             Some(deriver) => {
-                let Some(outputs) = outputs_by_deriver.get(deriver) else {
+                if let Some(outputs) = outputs_by_deriver.get(deriver) {
+                    if outputs.is_empty() {
+                        return Err(format!("the derivation {deriver} declared no output paths"));
+                    }
+                    outputs.clone()
+                } else if missing_derivers.contains(deriver) {
+                    // Nix keeps path-info's deriver back-reference after garbage
+                    // collection removes the .drv itself. The derivation can no
+                    // longer declare sibling outputs, so the exact observed path
+                    // is the only output identity we can attest; the deriver
+                    // pointer, store path and NAR hash remain exact.
+                    vec![info.store_path.clone()]
+                } else {
                     return Err(format!(
                         "the derivation {deriver} declared no observable outputs for {}",
                         info.store_path
                     ));
-                };
-                if outputs.is_empty() {
-                    return Err(format!("the derivation {deriver} declared no output paths"));
                 }
-                outputs.clone()
             }
             // A deriver-less path is an explicit realisation without a
             // derivation. Its own path is the only output; nothing is invented.
@@ -1931,15 +1941,42 @@ pub fn parse_nix_path_info(bytes: &[u8]) -> Result<Vec<PathInfoFact>, String> {
     Ok(facts)
 }
 
+const MISSING_DERIVER_MARKER: &str = "FACTORY_MISSING_DERIVER ";
+
+/// Nix keeps a path's `deriver` back-reference even after garbage collection
+/// removes the `.drv` itself. `nix derivation show` fails for the whole operand
+/// list when one derivation is gone, so the fixed query first checks validity
+/// inside the same container invocation, reports missing derivations on
+/// stdout, and shows only the derivations that remain observable.
+const DERIVATION_SHOW_SCRIPT: &str = r#"valid_args=""
+for d in "$@"; do
+  if nix-store --check-validity "$d" >/dev/null 2>&1; then
+    valid_args="$valid_args $d"
+  else
+    printf 'FACTORY_MISSING_DERIVER %s\n' "$d"
+  fi
+done
+if [ -z "$valid_args" ]; then
+  printf '{}\n'
+  exit 0
+fi
+exec nix derivation show --offline $valid_args"#;
+
 async fn nix_derivation_outputs_with(
     runner: &dyn IdentityFactsCommandRunner,
     image_id: &str,
     cache_volume: &str,
     store_volume: &str,
     derivers: &[&String],
-) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+) -> Result<
+    (
+        std::collections::BTreeMap<String, Vec<String>>,
+        std::collections::BTreeSet<String>,
+    ),
+    String,
+> {
     let mut args = identity_run_args(image_id, cache_volume, store_volume);
-    args.push("exec nix derivation show --offline \"$@\"".to_owned());
+    args.push(DERIVATION_SHOW_SCRIPT.to_owned());
     args.push("_".to_owned());
     args.extend(derivers.iter().map(|deriver| (*deriver).clone()));
     let output = runner
@@ -1949,7 +1986,45 @@ async fn nix_derivation_outputs_with(
             IDENTITY_FACTS_MAX_OUTPUT_BYTES,
         )
         .await?;
-    parse_nix_derivation_outputs(&output)
+    let requested: std::collections::BTreeSet<String> =
+        derivers.iter().map(|deriver| (*deriver).clone()).collect();
+    parse_nix_derivation_query_output(&output, &requested)
+}
+
+fn parse_nix_derivation_query_output(
+    bytes: &[u8],
+    requested: &std::collections::BTreeSet<String>,
+) -> Result<
+    (
+        std::collections::BTreeMap<String, Vec<String>>,
+        std::collections::BTreeSet<String>,
+    ),
+    String,
+> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "nix derivation show returned non-UTF-8 output".to_owned())?;
+    let Some(json_start) = text.find('{') else {
+        return Err("nix derivation show did not return valid JSON".into());
+    };
+    let mut missing = std::collections::BTreeSet::new();
+    for line in text[..json_start].lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(path) = line.strip_prefix(MISSING_DERIVER_MARKER) else {
+            return Err("nix derivation show returned unexpected output".into());
+        };
+        if !is_store_output_path(path) || !path.ends_with(".drv") {
+            return Err("nix derivation show reported an invalid derivation path".into());
+        }
+        if !requested.contains(path) {
+            return Err("nix derivation show reported an unrequested derivation".into());
+        }
+        missing.insert(path.to_owned());
+    }
+    let outputs = parse_nix_derivation_outputs(text[json_start..].as_bytes())?;
+    Ok((outputs, missing))
 }
 
 pub fn parse_nix_derivation_outputs(
@@ -2397,5 +2472,119 @@ mod tests {
             .is_err(),
             "an identity that does not match the issued expectation is refused"
         );
+    }
+
+    struct GarbageCollectedDerivationRunner {
+        root: String,
+        helper: String,
+        missing_drv: String,
+        present_drv: String,
+    }
+
+    impl IdentityFactsCommandRunner for GarbageCollectedDerivationRunner {
+        fn run_identity_command<'a>(
+            &'a self,
+            args: Vec<String>,
+            operation: &'a str,
+            _limit: usize,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                match operation {
+                    "environment identity root probe" => Ok(self.root.clone().into_bytes()),
+                    "environment identity path-info" => {
+                        let paths = serde_json::json!({
+                            self.root.clone(): {
+                                "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                                "deriver": self.missing_drv,
+                            },
+                            self.helper.clone(): {
+                                "narHash": "sha256-AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                                "deriver": self.present_drv,
+                            },
+                        });
+                        serde_json::to_vec(&paths).map_err(|error| error.to_string())
+                    }
+                    "environment identity derivation show" => {
+                        let separator = args
+                            .iter()
+                            .position(|arg| arg == "_")
+                            .ok_or_else(|| "missing operand separator".to_owned())?;
+                        let requested = &args[separator + 1..];
+                        let mut output = String::new();
+                        let mut derivations = serde_json::Map::new();
+                        for deriver in requested {
+                            if deriver == &self.missing_drv {
+                                output.push_str(&format!(
+                                    "{MISSING_DERIVER_MARKER}{}\n",
+                                    self.missing_drv
+                                ));
+                            } else if deriver == &self.present_drv {
+                                derivations.insert(
+                                    deriver.clone(),
+                                    serde_json::json!({
+                                        "outputs": {"out": {"path": self.helper}}
+                                    }),
+                                );
+                            } else {
+                                return Err(format!("unexpected derivation {deriver}"));
+                            }
+                        }
+                        output.push_str(
+                            &serde_json::to_string(&serde_json::Value::Object(derivations))
+                                .map_err(|error| error.to_string())?,
+                        );
+                        Ok(output.into_bytes())
+                    }
+                    other => Err(format!("unexpected identity operation {other}")),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn garbage_collected_derivations_keep_the_observed_identity_fact() {
+        let root = format!("/nix/store/{}-root", "c".repeat(32));
+        let helper = format!("/nix/store/{}-helper.sh", "e".repeat(32));
+        let missing_drv = format!("/nix/store/{}-gcc.drv", "d".repeat(32));
+        let present_drv = format!("/nix/store/{}-helper.drv", "f".repeat(32));
+        let runner = GarbageCollectedDerivationRunner {
+            root: root.clone(),
+            helper: helper.clone(),
+            missing_drv: missing_drv.clone(),
+            present_drv: present_drv.clone(),
+        };
+        let challenge = crate::planning::identity_facts::IdentityFactsChallenge {
+            operation_id: "identity-operation".into(),
+            runtime_id: "sha256:runtime".into(),
+            nonce: "identity-nonce".into(),
+            pin: "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d".into(),
+            plan_sha256: "b".repeat(64),
+            spec_sha256: "c".repeat(64),
+            mode: crate::planning::identity_facts::IdentityFactsMode::Enumerate,
+            root: crate::planning::identity_facts::OperationRoot::Operation,
+            questions: Vec::new(),
+            stage: crate::planning::identity_facts::IdentityFactsStage::Spec,
+            resolution_key: String::new(),
+        };
+        let manifest = observe_identity_facts_with(&runner, "image", "cache", "store", &challenge)
+            .await
+            .expect("a garbage-collected derivation does not poison the closure");
+        crate::planning::identity_facts::validate_manifest(&challenge, &manifest)
+            .expect("the fallback fact remains a valid signed identity fact");
+        let root_fact = manifest
+            .facts
+            .iter()
+            .find(|fact| fact.store_path == root)
+            .expect("root fact");
+        assert_eq!(root_fact.deriver.as_deref(), Some(missing_drv.as_str()));
+        assert_eq!(root_fact.outputs, vec![root.clone()]);
+        let helper_fact = manifest
+            .facts
+            .iter()
+            .find(|fact| fact.store_path == helper)
+            .expect("helper fact");
+        assert_eq!(helper_fact.deriver.as_deref(), Some(present_drv.as_str()));
+        assert_eq!(helper_fact.outputs, vec![helper.clone()]);
     }
 }
