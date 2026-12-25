@@ -4093,8 +4093,6 @@ export const es: Catalog = {
     "La preparación está deshabilitada mientras el runtime está en pausa o detenido ({reason}).",
   "agentRuntime.prepare.disabled.stage":
     "La preparación ya alcanzó la etapa {stage}. Inspecciona el ledger de handoffs en vez de volver a despachar llamadas al modelo.",
-  "agentRuntime.prepare.disabled.handoffs":
-    "Ya existen handoffs para esta Campaña. Inspecciona el ledger en vez de preparar de nuevo.",
   "agentRuntime.facts.title": "Hechos congelados",
   "agentRuntime.facts.readOnly":
     "Hechos congelados por Core; Office no puede editarlos.",

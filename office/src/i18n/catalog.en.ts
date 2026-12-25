@@ -3956,8 +3956,6 @@ export const en = {
     "Preparation is disabled while the runtime is paused or stopped ({reason}).",
   "agentRuntime.prepare.disabled.stage":
     "Preparation has already reached stage {stage}. Inspect the handoff ledger instead of re-dispatching model calls.",
-  "agentRuntime.prepare.disabled.handoffs":
-    "Handoffs already exist for this Campaign. Inspect the ledger instead of preparing again.",
   "agentRuntime.facts.title": "Frozen facts",
   "agentRuntime.facts.readOnly": "Core-frozen facts; Office cannot edit them.",
   "agentRuntime.facts.emptyTitle": "No frozen facts",
