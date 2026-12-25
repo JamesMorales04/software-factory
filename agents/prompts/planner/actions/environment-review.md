@@ -24,7 +24,9 @@ deployment/config files and evidence refs.
    evidence, listing gaps, risks and unknowns in `rationale` and `constraints`.
 3. Choose `decision` (`APPROVE`, `CHANGES_REQUESTED` or `REJECT`) and state
    bounded `constraints`; never approve host-only dependencies or privileged
-   bypass.
+   bypass. `constraints` has at most 16 entries and each entry must be
+   1..=500 characters; split long allowlists, digests or policy text into
+   concise separate entries instead of one oversized string.
 4. Set `schemaVersion` and echo `requestId`, `actionId`, `planSha256`,
    `planRevision` and `riskClass` exactly.
 5. Emit one environment review JSON value.
@@ -41,7 +43,8 @@ or `CHANGES_REQUESTED`; the schema has no blocked or incomplete field.
 
 Exactly one `factory.environment_review.v1` object per the appended schema
 with `schemaVersion`, `requestId`, `actionId`, `planSha256`, `planRevision`,
-`riskClass`, `decision`, `rationale` and `constraints`.
+`riskClass`, `decision`, `rationale` (8..=4000 characters) and `constraints`
+(at most 16 entries, each 1..=500 characters).
 
 ## Evidence
 

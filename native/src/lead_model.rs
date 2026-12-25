@@ -539,33 +539,97 @@ pub async fn review_environment(
     ),
     LeadError,
 > {
+    review_environment_with(gateway, database, request).await
+}
+
+/// Narrow dispatch seam so tests can prove the bounded validation repair path
+/// without making real provider calls.
+trait EnvironmentReviewDispatch {
+    async fn dispatch(
+        &self,
+        database: &Database,
+        request: ModelCallRequest<'_>,
+    ) -> Result<crate::db::ModelCallResult, ModelGatewayError>;
+}
+
+impl EnvironmentReviewDispatch for ModelGateway {
+    async fn dispatch(
+        &self,
+        database: &Database,
+        request: ModelCallRequest<'_>,
+    ) -> Result<crate::db::ModelCallResult, ModelGatewayError> {
+        self.call(database, request).await
+    }
+}
+
+async fn review_environment_with<G: EnvironmentReviewDispatch>(
+    gateway: &G,
+    database: &Database,
+    request: EnvironmentReviewRequest<'_>,
+) -> Result<
+    (
+        crate::planning::environment::EnvironmentLeadReviewModel,
+        crate::db::ModelCallResult,
+    ),
+    LeadError,
+> {
     let context = environment_review_context(&request)?;
     let bundle = compose_action_bundle("planner", "environment-review", context)?;
     let metadata = model_call_execution_metadata(&bundle);
-    let result = gateway
-        .call(
-            database,
-            ModelCallRequest {
-                role: ModelCallRole::Lead,
-                principal_id: &request.grant.principal_id,
-                project_id: &request.project.project_id,
-                objective_id: request.objective_id,
-                scope_id: &request.grant.id,
-                purpose: "lead_environment_review",
-                system_prompt: &bundle.system_prompt,
-                user_prompt: ACTION_USER_PROMPT,
-                max_output_tokens: 0,
-                execution_metadata: metadata,
-            },
-        )
-        .await
-        .map_err(map_gateway_error)?;
-    let review: crate::planning::environment::EnvironmentLeadReviewModel =
-        decode_canonical_output("planner", "environment-review", result.content.as_bytes())?;
-    review
-        .validate_for(request.plan, request.now)
-        .map_err(|error| LeadError::Assessment(error.message))?;
-    Ok((review, result))
+    // Bounded validation repair: a schema/domain-invalid review (for example a
+    // constraint longer than the 500-character bound) gets one fresh prompt
+    // digest with the exact Core error; transport errors are never blindly
+    // retried. At most two repair attempts follow the first response.
+    const MAX_ENVIRONMENT_REVIEW_REPAIR_ATTEMPTS: usize = 2;
+    let max_attempts = 1 + MAX_ENVIRONMENT_REVIEW_REPAIR_ATTEMPTS;
+    let mut repair: Option<String> = None;
+    for attempt in 1..=max_attempts {
+        let user_prompt = match &repair {
+            Some(instruction) => {
+                format!("{ACTION_USER_PROMPT}\n\nCore validation repair instruction: {instruction}")
+            }
+            None => ACTION_USER_PROMPT.to_owned(),
+        };
+        let result = gateway
+            .dispatch(
+                database,
+                ModelCallRequest {
+                    role: ModelCallRole::Lead,
+                    principal_id: &request.grant.principal_id,
+                    project_id: &request.project.project_id,
+                    objective_id: request.objective_id,
+                    scope_id: &request.grant.id,
+                    purpose: "lead_environment_review",
+                    system_prompt: &bundle.system_prompt,
+                    user_prompt: &user_prompt,
+                    max_output_tokens: 0,
+                    execution_metadata: metadata.clone(),
+                },
+            )
+            .await
+            .map_err(map_gateway_error)?;
+        let parsed = decode_canonical_output::<
+            crate::planning::environment::EnvironmentLeadReviewModel,
+        >("planner", "environment-review", result.content.as_bytes())
+        .and_then(|review| {
+            review
+                .validate_for(request.plan, request.now)
+                .map_err(|error| LeadError::Assessment(error.message))?;
+            Ok(review)
+        });
+        match parsed {
+            Ok(review) => return Ok((review, result)),
+            Err(error) => {
+                if attempt >= max_attempts {
+                    return Err(error);
+                }
+                repair = Some(format!(
+                    "The previous response was rejected: {error}. Return exactly one corrected factory.environment_review.v1 JSON object. Echo schemaVersion, requestId, actionId, planSha256, planRevision and riskClass exactly from the Core context; rationale must be 8..=4000 characters; constraints must contain at most 16 entries and each constraint must be 1..=500 characters (split long allowlists and policy text into concise entries)."
+                ));
+            }
+        }
+    }
+    unreachable!("bounded environment review loop always returns")
 }
 
 pub struct LicenseEvidenceReviewRequest<'a> {
@@ -1376,6 +1440,118 @@ mod tests {
                 .system_prompt
                 .contains(concat!("You are ", "the bounded Intelligent Lead"))
         );
+    }
+
+    struct FakeEnvironmentReviewGateway {
+        responses: std::sync::Mutex<std::collections::VecDeque<String>>,
+        typed_prompts: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeEnvironmentReviewGateway {
+        fn new(responses: Vec<serde_json::Value>) -> Self {
+            Self {
+                responses: std::sync::Mutex::new(
+                    responses.into_iter().map(|v| v.to_string()).collect(),
+                ),
+                typed_prompts: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn prompts(&self) -> Vec<String> {
+            self.typed_prompts.lock().unwrap().clone()
+        }
+    }
+
+    impl EnvironmentReviewDispatch for FakeEnvironmentReviewGateway {
+        async fn dispatch(
+            &self,
+            _database: &Database,
+            request: ModelCallRequest<'_>,
+        ) -> Result<crate::db::ModelCallResult, ModelGatewayError> {
+            self.typed_prompts
+                .lock()
+                .unwrap()
+                .push(request.user_prompt.to_owned());
+            let content = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("environment review sequence");
+            Ok(crate::db::ModelCallResult {
+                reservation_id: "reservation-env-review".into(),
+                role: ModelCallRole::Lead,
+                provider: "opencode-go".into(),
+                model: "deepseek-v4.1-flash".into(),
+                request_sha256: "b".repeat(64),
+                content,
+                input_tokens: 1,
+                output_tokens: 1,
+                total_tokens: 2,
+                cost_micros: 0,
+                usage_known: true,
+            })
+        }
+    }
+
+    fn environment_review_output(
+        plan: &crate::planning::environment::EnvironmentPlan,
+        constraints: Vec<String>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "schemaVersion": 1,
+            "requestId": plan.request_id,
+            "actionId": plan.action_id,
+            "planSha256": plan.plan_sha256,
+            "planRevision": plan.revision,
+            "riskClass": plan.risk_class,
+            "decision": "APPROVE",
+            "rationale": "Frozen plan identity and sandbox posture match Core facts.",
+            "constraints": constraints,
+        })
+    }
+
+    #[tokio::test]
+    async fn environment_review_repairs_overlong_constraints_with_a_bounded_second_call() {
+        let (path, database) = temp_database().await;
+        let (project, _, _, grant) = request_stub();
+        let plan: crate::planning::environment::EnvironmentPlan = serde_json::from_str(
+            include_str!("planning/license_decision/fixtures/retained-plan.json"),
+        )
+        .expect("retained plan fixture");
+        let bad = environment_review_output(&plan, vec!["x".repeat(701)]);
+        let good = environment_review_output(
+            &plan,
+            vec!["Execute only frozen checks; keep sandbox and network posture.".into()],
+        );
+        let gateway = FakeEnvironmentReviewGateway::new(vec![bad, good]);
+        let (review, result) = review_environment_with(
+            &gateway,
+            &database,
+            EnvironmentReviewRequest {
+                request_id: "request-1",
+                objective_id: "objective-1",
+                project: &project,
+                plan: &plan,
+                grant: &grant,
+                now: chrono::Utc::now(),
+            },
+        )
+        .await
+        .expect("the bounded repair returns a valid environment review");
+        assert_eq!(review.constraints.len(), 1);
+        assert_eq!(result.role, ModelCallRole::Lead);
+        let prompts = gateway.prompts();
+        assert_eq!(
+            prompts.len(),
+            2,
+            "one invalid response plus one repair call"
+        );
+        assert!(!prompts[0].contains("Core validation repair instruction"));
+        assert!(prompts[1].contains("Core validation repair instruction"));
+        assert!(prompts[1].contains("1..=500"));
+        database.close().await;
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
