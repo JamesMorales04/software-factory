@@ -96,6 +96,14 @@ const OWNER_TOKEN_FILES: [(ResourceOwner, &str); 4] = [
 const ENVIRONMENT_MAX_LOG_BYTES: usize = 1024 * 1024;
 const ENVIRONMENT_EGRESS_PORT: u16 = 18081;
 const ENVIRONMENT_EGRESS_SLOTS: u8 = 64;
+
+/// Each concurrent environment fetch slot listens on its own gateway port.
+/// The fallback listener is wildcard-bound inside the runtime container, so a
+/// shared port would make a second concurrent environment build fail with
+/// `EADDRINUSE` even though it has its own isolated bridge subnet and slot.
+fn environment_egress_port(slot: u8) -> u16 {
+    ENVIRONMENT_EGRESS_PORT.saturating_add(u16::from(slot.saturating_sub(1)))
+}
 const ENVIRONMENT_NETWORK_PREFIX: &str = "factory-env-egress-";
 const ENVIRONMENT_NIX_STORE_VOLUME: &str = "factory-env-nix-store";
 const ENVIRONMENT_BUILDER_LABEL: &str = "io.software-factory.environment-builder.source-digest";
@@ -4943,7 +4951,7 @@ async fn acquire_environment_egress(
                 "invalid environment gateway",
             )
         })?,
-        ENVIRONMENT_EGRESS_PORT,
+        environment_egress_port(slot),
     );
     let proxy = match spawn_dependency_proxy(address, peer_subnet, allowlist).await {
         Ok((proxy, _binding)) => proxy,
@@ -8741,6 +8749,17 @@ exit 1
         );
         let _ = std::fs::remove_file(&state);
         let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn environment_egress_ports_are_distinct_per_concurrent_slot() {
+        let mut ports = std::collections::BTreeSet::new();
+        for slot in 1..=ENVIRONMENT_EGRESS_SLOTS {
+            let port = environment_egress_port(slot);
+            assert!(ports.insert(port), "slot {slot} reused a fetch proxy port");
+        }
+        assert_eq!(environment_egress_port(1), ENVIRONMENT_EGRESS_PORT);
+        assert_eq!(environment_egress_port(2), ENVIRONMENT_EGRESS_PORT + 1);
     }
 
     #[test]
