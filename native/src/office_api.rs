@@ -6409,6 +6409,50 @@ pub struct AgenticSkillRegistryResponse {
     pub refreshRequests: Vec<Box<SkillRefreshRequestRecord>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct AgenticSkillPolicyBounds {
+    #[ts(type = "number")]
+    pub maxPurposeChars: f64,
+    #[ts(type = "number")]
+    pub maxSectionEntries: f64,
+    #[ts(type = "number")]
+    pub maxEntryChars: f64,
+    #[ts(type = "number")]
+    pub maxSourceRefs: f64,
+    #[ts(type = "number")]
+    pub maxContentBytes: f64,
+    #[ts(type = "number")]
+    pub maxFreshnessDays: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct AgenticSkillPolicy {
+    #[ts(type = "string")]
+    pub schema: String,
+    #[ts(type = "number")]
+    pub revision: f64,
+    #[ts(type = "AgenticSkillPolicyBounds")]
+    pub bounds: AgenticSkillPolicyBounds,
+    #[ts(type = "string[]")]
+    pub allowedSections: Vec<String>,
+    #[ts(type = "string[]")]
+    pub allowedLicenses: Vec<String>,
+    #[ts(type = "string[]")]
+    pub deniedLicenses: Vec<String>,
+    #[ts(type = "string[]")]
+    pub allowedProvenance: Vec<String>,
+    #[ts(type = "string[]")]
+    pub forbiddenContentMarkers: Vec<String>,
+    #[ts(type = "boolean")]
+    pub detectSecrets: bool,
+    #[ts(type = "string")]
+    pub createdAt: String,
+    #[ts(optional = nullable, type = "number")]
+    pub supersedesRevision: Option<f64>,
+    #[ts(type = "string")]
+    pub contentSha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub enum SkillPackState {
     #[serde(rename = "FRESH")]
@@ -9507,6 +9551,12 @@ mod bindings {
         output.push_str("\n\n");
         output.push_str("export ");
         output.push_str(&<AgenticSkillRegistryResponse as TS>::decl(&cfg));
+        output.push_str("\n\n");
+        output.push_str("export ");
+        output.push_str(&<AgenticSkillPolicyBounds as TS>::decl(&cfg));
+        output.push_str("\n\n");
+        output.push_str("export ");
+        output.push_str(&<AgenticSkillPolicy as TS>::decl(&cfg));
         output.push_str("\n\n");
         output.push_str("export ");
         output.push_str(&<SkillPackState as TS>::decl(&cfg));

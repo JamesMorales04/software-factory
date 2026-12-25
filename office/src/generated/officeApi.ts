@@ -615,6 +615,10 @@ export type AgenticSkillRegistryEntry = { revision: SkillRevision, stale: boolea
 
 export type AgenticSkillRegistryResponse = { revisions: AgenticSkillRegistryEntry[], skillGaps: SkillGapRecord[], knowledgeGaps: KnowledgeGapRecord[], refreshRequests: SkillRefreshRequestRecord[], };
 
+export type AgenticSkillPolicyBounds = { maxPurposeChars: number, maxSectionEntries: number, maxEntryChars: number, maxSourceRefs: number, maxContentBytes: number, maxFreshnessDays: number, };
+
+export type AgenticSkillPolicy = { schema: string, revision: number, bounds: AgenticSkillPolicyBounds, allowedSections: string[], allowedLicenses: string[], deniedLicenses: string[], allowedProvenance: string[], forbiddenContentMarkers: string[], detectSecrets: boolean, createdAt: string, supersedesRevision?: number, contentSha256: string, };
+
 export type SkillPackState = "FRESH" | "DUE" | "REFRESHABLE" | "STALE" | "MISSING";
 
 export type SkillRefreshPackStatus = { technology: string, state: SkillPackState, blocking: boolean, revisionId: string | null, skillId: string | null, status: SkillRevisionStatus | null, scope: SkillScope | null, contentSha256: string | null, reviewAfter: string | null, license: string | null, licenseReviewed: boolean, sourceCheckedAt: string | null, reason: string, supersedesRevisionId: string | null, };

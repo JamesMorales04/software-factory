@@ -116,24 +116,6 @@ export type {
   ProviderExtraUsageDeclarationView,
   ProviderExtraUsageView,
 } from "./generated/providers";
-export type AgenticSkillPolicy = {
-  revision: number;
-  schema: string;
-  allowedLicenses: string[];
-  deniedLicenses: string[];
-  allowedSections: string[];
-  allowedProvenance: string[];
-  bounds: {
-    maxPurposeChars: number;
-    maxSectionEntries: number;
-    maxEntryChars: number;
-    maxSourceRefs: number;
-    maxContentBytes: number;
-    maxFreshnessDays: number;
-  };
-  createdAt: string;
-};
-
 export type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
 import type {
@@ -152,6 +134,7 @@ import type {
   AgenticPlanReviewOutcome,
   AgenticPortfolioEntry,
   AgenticRequestDetail,
+  AgenticSkillPolicy,
   AgenticSkillRegistryResponse,
   AgenticSpecBoard,
   AgenticSpecDetail,
