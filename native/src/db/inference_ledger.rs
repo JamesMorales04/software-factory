@@ -373,6 +373,18 @@ impl Database {
         campaign_requirement_in_tx(&mut connection, campaign_id).await
     }
 
+    /// Validate the Campaign's persisted enabled subscription funding policy.
+    /// Post-start Campaign operations (role preparation, WorkGraph
+    /// materialization, tool-pack configuration) use the Campaign-scoped
+    /// ENABLED policy, not the pre-start request admission that start consumed.
+    pub async fn require_enabled_campaign_subscription_funding(
+        &self,
+        campaign_id: &str,
+    ) -> Result<(), Error> {
+        let mut connection = self.pool.acquire().await?;
+        require_enabled_subscription_funding_in_tx(&mut connection, campaign_id).await
+    }
+
     /// The exact ENABLED V3 subscription policy for a Campaign, after the same
     /// digest, authorization, binding, settings, Owner-assumption and quota
     /// checks used by model dispatch. `None` means no subscription policy row.

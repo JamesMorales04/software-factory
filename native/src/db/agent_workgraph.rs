@@ -1723,6 +1723,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn campaign_subscription_funding_guard_uses_the_enabled_campaign_policy() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-funding-guard-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        setup_v3(&db).await;
+        db.require_enabled_campaign_subscription_funding("campaign-v3")
+            .await
+            .expect("an enabled Campaign policy validates after start");
+        sqlx::query::query(
+            "UPDATE subscription_funding_policies
+             SET state='PAUSED_QUOTA',reason='quota exhausted',resets_at_ms=NULL
+             WHERE campaign_id='campaign-v3'",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let error = db
+            .require_enabled_campaign_subscription_funding("campaign-v3")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::SubscriptionFunding(
+                crate::execution_policy::SubscriptionFundingRefusal::QuotaPaused { .. }
+            )
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn claim_assignment_rejects_subscription_without_an_active_policy() {
         let path = std::env::temp_dir().join(format!(
             "factory-agent-workgraph-v3-missing-{}.sqlite",

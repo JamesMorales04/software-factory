@@ -13152,29 +13152,24 @@ async fn ensure_campaign_funding_active(app: &Arc<App>, campaign_id: &str) -> Re
         .await?
     {
         factory_native::inference_ledger::CampaignInferenceRequirement::Subscription => {
-            let lead = app
+            // Campaign start consumes the pre-start request admission and
+            // enables the Campaign-scoped subscription policy. Post-start
+            // operations must validate that enabled policy (digest, route,
+            // settings, Owner assumption and quota), never require the request
+            // admission to remain ACTIVE after it was consumed into this
+            // Campaign.
+            match app
                 .db
-                .lead_requests()
-                .await?
-                .into_iter()
-                .find(|request| request.campaign_id.as_deref() == Some(campaign_id))
-                .ok_or_else(|| {
-                    Error::Forbidden(
-                        "AGENT_INFERENCE_AUTHORIZATION_REQUIRED: subscription Campaign has no Lead request"
-                            .into(),
-                    )
-                })?;
-            let record = app.db.intake_request_for_lead(&lead.id).await?;
-            if app
-                .db
-                .active_subscription_admission_for_request(&record.id)
-                .await?
-                .is_none()
+                .require_enabled_campaign_subscription_funding(campaign_id)
+                .await
             {
-                return Err(Error::Forbidden(
-                    "AGENT_INFERENCE_AUTHORIZATION_REQUIRED: subscription Campaign has no active admission"
-                        .into(),
-                ));
+                Ok(()) => {}
+                Err(Error::SubscriptionFunding(refusal)) => {
+                    return Err(Error::Forbidden(format!(
+                        "AGENT_INFERENCE_AUTHORIZATION_REQUIRED: subscription Campaign has no active admission: {refusal}"
+                    )));
+                }
+                Err(error) => return Err(error),
             }
         }
         factory_native::inference_ledger::CampaignInferenceRequirement::EnvelopeBound {
