@@ -3280,6 +3280,10 @@ export const es: Catalog = {
     "Revisión de habilidad {id} propuesta con estado {status}. Revisa su licencia y actívala en el registro de habilidades.",
   "knowledge.author.required": "Se requiere una tecnología.",
   "knowledge.author.error": "No se pudo autorar la habilidad de dominio.",
+  "knowledge.research.title": "Investigar otra librería",
+  "knowledge.research.description":
+    "Persiste un KnowledgePack Context7 acotado para otra tecnología evidenciada por la pila de esta solicitud. La investigación es evidencia externa y nunca concede herramientas, alcance ni autoridad.",
+  "knowledge.research.researching": "Investigando…",
   "knowledge.openRegistry": "Abrir registro de habilidades",
   "skills.title": "Registro de habilidades",
   "skills.description":

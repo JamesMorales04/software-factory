@@ -551,6 +551,38 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
               </Button>
             </div>
           </section>
+          <section
+            className="knowledge-research"
+            aria-label={t("knowledge.research.title")}
+          >
+            <h3>{t("knowledge.research.title")}</h3>
+            <p className="muted">{t("knowledge.research.description")}</p>
+            <div className="knowledge-actions">
+              <Input
+                label={t("knowledge.gap.library")}
+                value={library}
+                onChange={(event) => setLibrary(event.target.value)}
+                placeholder="cargo"
+              />
+              <Textarea
+                label={t("knowledge.gap.query")}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                rows={2}
+                placeholder={t("knowledge.gap.queryPlaceholder")}
+              />
+              <Button
+                size="sm"
+                busy={busy === "research"}
+                disabled={busy !== null}
+                onClick={() => void research()}
+              >
+                {busy === "research"
+                  ? t("knowledge.research.researching")
+                  : t("knowledge.gap.action")}
+              </Button>
+            </div>
+          </section>
         </>
       ) : (
         <div className="knowledge-gap">

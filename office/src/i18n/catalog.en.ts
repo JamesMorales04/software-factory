@@ -3166,6 +3166,10 @@ export const en = {
     "Skill revision {id} proposed with status {status}. Review its license and activate it in the skill registry.",
   "knowledge.author.required": "A technology is required.",
   "knowledge.author.error": "The domain skill could not be authored.",
+  "knowledge.research.title": "Research another library",
+  "knowledge.research.description":
+    "Persist a bounded Context7 KnowledgePack for another technology evidenced by this request's stack. Research is external evidence only and never grants tools, scope or authority.",
+  "knowledge.research.researching": "Researching…",
   "knowledge.openRegistry": "Open skill registry",
   "skills.title": "Skill registry",
   "skills.description":
