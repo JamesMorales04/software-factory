@@ -552,10 +552,13 @@ pub fn closure_metadata_expression(
 const CLOSURE_BODY: &str = r#"  wanted = builtins.fromJSON __WANTED__;
   licenseOf = p:
     if (p ? meta) && (p.meta ? license) then
-      (if builtins.isList p.meta.license then
-        builtins.concatStringsSep " AND " (map (l: if builtins.isAttrs l then (l.spdxId or l.shortName or "") else "") p.meta.license)
-       else if builtins.isAttrs p.meta.license then (p.meta.license.spdxId or p.meta.license.shortName or "")
-       else "")
+      let
+        raw = if builtins.isList p.meta.license then p.meta.license else [ p.meta.license ];
+        names = map (l: if builtins.isAttrs l then (l.spdxId or l.shortName or "") else "") raw;
+        exceptions = builtins.filter (n: n != "" && (n == "LLVM-exception" || builtins.match ".*-exception" n != null)) names;
+        bases = builtins.filter (n: n != "" && !(builtins.elem n exceptions)) names;
+        rendered = map (n: if exceptions == [] then n else (n + " WITH " + builtins.head exceptions)) bases;
+      in builtins.concatStringsSep " AND " rendered
     else "";
   unfreeOf = p:
     if (p ? meta) && (p.meta ? unfree) then p.meta.unfree

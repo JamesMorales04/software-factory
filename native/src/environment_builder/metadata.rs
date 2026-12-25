@@ -122,10 +122,13 @@ pub fn package_metadata_expression(
         r#"  packages = builtins.fromJSON {packages_json};
   licenseOf = p:
     if (p ? meta) && (p.meta ? license) then
-      (if builtins.isList p.meta.license then
-        builtins.concatStringsSep " AND " (map (l: if builtins.isAttrs l then (l.spdxId or l.shortName or "") else "") p.meta.license)
-       else if builtins.isAttrs p.meta.license then (p.meta.license.spdxId or p.meta.license.shortName or "")
-       else "")
+      let
+        raw = if builtins.isList p.meta.license then p.meta.license else [ p.meta.license ];
+        names = map (l: if builtins.isAttrs l then (l.spdxId or l.shortName or "") else "") raw;
+        exceptions = builtins.filter (n: n != "" && (n == "LLVM-exception" || builtins.match ".*-exception" n != null)) names;
+        bases = builtins.filter (n: n != "" && !(builtins.elem n exceptions)) names;
+        rendered = map (n: if exceptions == [] then n else (n + " WITH " + builtins.head exceptions)) bases;
+      in builtins.concatStringsSep " AND " rendered
     else "";
   unfreeOf = p:
     if (p ? meta) && (p.meta ? unfree) then p.meta.unfree
@@ -463,6 +466,18 @@ mod tests {
         assert!(version_constraint_matches("22.20.0", "22.20.0"));
         assert!(!version_constraint_matches("22.2", "22.20.0"));
         assert!(!version_constraint_matches("^22", "22.20.0"));
+    }
+
+    #[test]
+    fn license_expression_binds_spdx_exceptions_with_with() {
+        let expression = package_metadata_expression(
+            "github:NixOS/nixpkgs/ac62194c3917d5f474c1a844b6fd6da2db95077d",
+            "x86_64-linux",
+            &[("llvm".into(), "llvm".into())],
+        )
+        .unwrap();
+        assert!(expression.contains("WITH "));
+        assert!(expression.contains("LLVM-exception"));
     }
 
     #[test]
