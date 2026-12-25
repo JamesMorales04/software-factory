@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -26,6 +26,14 @@ use super::receipt::{self, ReceiptBinding, ReceiptInput};
 use super::request::{self, BuilderRequest};
 use super::sbom;
 use super::util::{builder_error, ensure_ascii, now_rfc3339, write_json};
+
+/// Build and check must realize the frozen environment from the same absolute
+/// workspace path. devenv embeds that path in the shell-env derivation, so a
+/// separate `check-workspace` path changes the Nix output path even when every
+/// package and input matches the frozen build receipt.
+fn frozen_environment_workspace(run_dir: &Path) -> PathBuf {
+    run_dir.join("workspace")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckOutcome {
@@ -316,10 +324,33 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
         disk_budget = Some(budget.clone());
         nix::prepare_workspace(&source_workspace, &check_workspace, false)?;
         nix::write_environment_files(&check_workspace, &validated.files)?;
+        // Realize the frozen environment from the same canonical environment
+        // workspace path the build used. devenv embeds the workspace path
+        // (and its source inputs) in the shell derivation, so evaluating the
+        // candidate checkout at `/cache/check-workspace` created a different
+        // shell-env store path even though every package matched the receipt.
+        // The check command still runs against the candidate checkout via
+        // `env -C` under the verified frozen environment.
+        let environment_workspace = frozen_environment_workspace(&run_dir);
+        if environment_workspace.exists() {
+            std::fs::remove_dir_all(&environment_workspace).map_err(|error| {
+                builder_error(
+                    EnvironmentBlockerCode::EnvironmentBuildFailed,
+                    format!("cannot reset the frozen environment workspace: {error}"),
+                )
+            })?;
+        }
+        std::fs::create_dir_all(&environment_workspace).map_err(|error| {
+            builder_error(
+                EnvironmentBlockerCode::EnvironmentBuildFailed,
+                format!("cannot create the frozen environment workspace: {error}"),
+            )
+        })?;
+        nix::write_environment_files(&environment_workspace, &validated.files)?;
         budget.check()?;
         let mut log = BuildLog::new(&run_dir.join("check.log"))?;
         let root = nix::realize_environment(
-            &check_workspace,
+            &environment_workspace,
             &run_dir,
             true,
             &validated.resources,
@@ -356,7 +387,7 @@ pub fn check(args: &[String]) -> Result<CheckOutcome, EnvironmentError> {
         }
         policy::validate_tool_store_paths(&request.tool_store_paths)?;
         let output = nix::run_check_with_path(
-            &check_workspace,
+            &environment_workspace,
             &run_dir,
             &cwd,
             &builder_check.argv,
@@ -1292,6 +1323,20 @@ pub fn validate_operation_cli(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_environment_workspace_matches_the_build_workspace_path() {
+        let run_dir = Path::new("/cache");
+        assert_eq!(
+            frozen_environment_workspace(run_dir),
+            run_dir.join("workspace"),
+            "check must realize the environment at the build path; a distinct check-workspace path changes the devenv derivation hash"
+        );
+        assert_ne!(
+            frozen_environment_workspace(run_dir),
+            run_dir.join("check-workspace")
+        );
+    }
 
     #[test]
     fn check_args_are_last_wins_and_unknown_flags_fail() {
