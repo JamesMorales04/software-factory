@@ -430,7 +430,18 @@ export function CampaignAgentRuntime({
           ? t("agentRuntime.prepare.hardStop")
           : t("agentRuntime.prepare.paused")),
     });
-  } else if (state !== null && state.stage !== "INTAKE") {
+  } else if (
+    state !== null &&
+    state.stage !== "INTAKE" &&
+    // A preparation that failed before admitting its first handoff leaves the
+    // runtime at TRIAGE with an empty ledger. Core's prepare is idempotent for
+    // that state, so the Owner may retry instead of being permanently stuck.
+    !(
+      state.stage === "TRIAGE" &&
+      handoffs.length === 0 &&
+      data.status.openHandoffCount === 0
+    )
+  ) {
     prepareBlockedReason = t("agentRuntime.prepare.disabled.stage", {
       stage: state.stage,
     });

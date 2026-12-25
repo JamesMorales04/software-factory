@@ -256,6 +256,37 @@ describe("CampaignAgentRuntime", () => {
     expect(screen.getByText(/already reached stage PLANNING/i)).toBeDefined();
   });
 
+  it("allows retrying a TRIAGE preparation that recorded no handoff", async () => {
+    mocks.getCampaignAgentRuntime.mockResolvedValue(
+      statusWith({
+        state: { ...runtimeStateFixture, stage: "TRIAGE" },
+        openHandoffCount: 0,
+      }),
+    );
+    mocks.listCampaignAgentHandoffs.mockResolvedValue({ handoffs: [] });
+    renderRuntime();
+    const prepare = await screen.findByRole("button", {
+      name: "Prepare role runtime",
+    });
+    expect((prepare as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(/already reached stage TRIAGE/i)).toBeNull();
+  });
+
+  it("keeps TRIAGE preparation disabled when a handoff was already recorded", async () => {
+    mocks.getCampaignAgentRuntime.mockResolvedValue(
+      statusWith({
+        state: { ...runtimeStateFixture, stage: "TRIAGE" },
+        openHandoffCount: 1,
+      }),
+    );
+    renderRuntime();
+    const prepare = await screen.findByRole("button", {
+      name: "Prepare role runtime",
+    });
+    expect((prepare as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/already reached stage TRIAGE/i)).toBeDefined();
+  });
+
   it("shows a typed prepare failure and refreshes the projection", async () => {
     mockPreparableCampaign();
     const { CoreApiError } = await import("../../coreApi");
