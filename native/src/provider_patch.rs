@@ -155,7 +155,7 @@ pub fn extract_plan(message: &Value, allowed_paths: &[String]) -> Result<Provide
     if text.trim().is_empty() {
         return Err(PatchError::MissingText);
     }
-    let text = strip_fence(text.trim());
+    let text = extract_single_json_object(&text)?;
     let patch: ProviderPatch =
         serde_json::from_str(text).map_err(|error| PatchError::InvalidJson(error.to_string()))?;
     validate_patch(patch, allowed_paths)
@@ -171,8 +171,80 @@ pub fn extract_action(message: &Value) -> Result<ProviderAction, PatchError> {
 }
 
 pub fn extract_action_text(text: &str) -> Result<ProviderAction, PatchError> {
-    let text = strip_fence(text.trim());
+    let text = extract_single_json_object(text)?;
     serde_json::from_str(text).map_err(|error| PatchError::InvalidJson(error.to_string()))
+}
+
+/// Extract exactly one JSON object from a model text response. Real providers
+/// sometimes wrap the requested object in a short preamble, a Markdown fence
+/// or trailing commentary even when the protocol says "JSON only". Security is
+/// enforced on the parsed action/patch itself (schema, allowed paths, tool
+/// allowlist and frozen checks), so tolerate bounded surrounding prose while
+/// still rejecting absent, malformed or ambiguous (multiple-object) output.
+fn extract_single_json_object(text: &str) -> Result<&str, PatchError> {
+    let bytes = text.as_bytes();
+    let mut objects = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'{'
+            && let Some(end) = matching_object_end(bytes, index)
+        {
+            let candidate = &text[index..=end];
+            if serde_json::from_str::<Value>(candidate).is_ok() {
+                objects.push(candidate);
+                index = end + 1;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    match objects.len() {
+        1 => Ok(objects[0]),
+        0 => {
+            let trimmed = strip_fence(text.trim());
+            let detail = serde_json::from_str::<Value>(trimmed)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| "expected one JSON object".into());
+            Err(PatchError::InvalidJson(detail))
+        }
+        _ => Err(PatchError::InvalidJson(
+            "multiple top-level JSON objects; return exactly one object".into(),
+        )),
+    }
+}
+
+fn matching_object_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = start;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+        } else {
+            match byte {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    None
 }
 
 fn message_text(message: &Value) -> Result<String, PatchError> {
@@ -420,6 +492,45 @@ mod tests {
         assert_eq!(
             extract_patch(&duplicate, &["src".into()]),
             Err(PatchError::DuplicatePath)
+        );
+    }
+
+    #[test]
+    fn extracts_action_ignoring_bounded_preamble_fence_and_trailing_prose() {
+        let text = "Here is the authorized tool request:\n```json\n{\"type\":\"tool_request\",\"call_id\":\"c1\",\"tool\":\"write_file\",\"path\":\"src/lib.rs\",\"content\":\"pub fn x() {}\"}\n```\nThis updates the pricing fix.";
+        let action = extract_action_text(text).expect("prose around one JSON object is tolerated");
+        match action {
+            ProviderAction::ToolRequest {
+                call_id,
+                tool,
+                path,
+                ..
+            } => {
+                assert_eq!(call_id, "c1");
+                assert_eq!(tool, "write_file");
+                assert_eq!(path, "src/lib.rs");
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extracts_action_with_trailing_prose_after_json() {
+        let text = "{\"type\":\"final\",\"files\":[],\"explanation\":\"done\"} All checks pass.";
+        let action =
+            extract_action_text(text).expect("trailing prose is tolerated after one object");
+        assert!(matches!(action, ProviderAction::Final { .. }));
+    }
+
+    #[test]
+    fn rejects_multiple_json_objects_in_one_action_response() {
+        let text = "{\"type\":\"final\",\"files\":[],\"explanation\":\"one\"} {\"type\":\"final\",\"files\":[],\"explanation\":\"two\"}";
+        let error = extract_action_text(text).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("multiple top-level JSON objects"),
+            "{error}"
         );
     }
 }
