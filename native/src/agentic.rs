@@ -215,7 +215,7 @@ pub fn triage(signals: &TriageSignals) -> TriageDecision {
     }
 }
 
-fn route_rank(route: ChangeRoute) -> u8 {
+pub fn route_rank(route: ChangeRoute) -> u8 {
     match route {
         ChangeRoute::NoAgent => 0,
         ChangeRoute::Direct => 1,

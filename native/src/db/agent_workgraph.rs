@@ -2575,6 +2575,7 @@ mod tests {
                 objective: "change one bounded module",
                 triage_signals: signals,
                 spec_required: true,
+                route_floor: None,
                 actor: "owner",
             },
         )

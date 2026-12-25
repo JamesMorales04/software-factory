@@ -11071,6 +11071,7 @@ async fn prepare_campaign_agent_roles(
             objective: &record.objective,
             triage_signals: context.signals.clone(),
             spec_required,
+            route_floor: Some(context.triage.route),
             actor: &principal_id,
         },
     )

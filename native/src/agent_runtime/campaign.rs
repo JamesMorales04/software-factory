@@ -20,7 +20,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent_handoff::{EvidenceRef, HandoffState, HandoffTask};
 use crate::agent_roles::AgentSupervisorPolicy;
-use crate::agentic::{ChangeRoute, RequestKind, TriageSignals};
+use crate::agentic::{
+    AgenticTriageModel, ChangeRoute, RequestKind, TriageDecision, TriageSignals,
+    merge_model_decision, triage,
+};
 use crate::db::{
     AgentCampaignFactsView, AgentSession, Database, FreezeAgentCampaign, FrozenAgentTopology,
 };
@@ -139,6 +142,11 @@ pub struct CampaignPreparationConfig<'a> {
     /// A formal route requires an observable spec. A delegated route stops
     /// after the validated WorkGraph; implementation is S4.
     pub spec_required: bool,
+    /// Core's effective planning/triage route floor. The model and the raw
+    /// deterministic signals may only raise it; a direct-looking signal set
+    /// from a DELEGATED/FORMAL_SPEC planning lane must not route the campaign
+    /// to the implementer before its validated WorkGraph exists.
+    pub route_floor: Option<ChangeRoute>,
     pub actor: &'a str,
 }
 
@@ -312,50 +320,86 @@ async fn prepare_with_facts<P: AgentProvider>(
         &snapshot,
     )
     .await?;
-    let triage_handoff = dispatch_role_handoff(
-        database,
-        &runtime,
-        lead_session,
-        triage_session,
-        &facts,
-        &triage_decision,
-        serde_json::json!({
-            "objective": config.objective,
-            "signals": config.triage_signals,
-        }),
-        Vec::new(),
-        None,
-        None,
-        None,
-        ttl,
-    )
-    .await?;
-    handoff_ids.push(triage_handoff.clone());
-    let triage_context = AgentCallContext::new(
-        triage_session,
-        Some(triage_handoff.clone()),
-        &facts.project_id,
-    );
-    let triage = runtime
-        .run_triage(
-            &triage_route,
-            &triage_context,
-            provider,
-            config.triage_signals.clone(),
-            config.objective,
+    let triage_key =
+        role_handoff_idempotency_key(&facts.campaign_id, "triage", HandoffTask::Triage, None);
+    let completed_triage = database
+        .agent_handoff_lookup(
+            &facts.campaign_id,
+            "lead",
+            "triage",
+            HandoffTask::Triage,
+            &triage_key,
+        )
+        .await?
+        .filter(|receipt| receipt.state == HandoffState::Completed);
+    let triage = if let Some(receipt) = completed_triage {
+        // Resume a preparation that already finished Triage but failed before
+        // freezing its WorkGraph: reuse the durable verdict instead of calling
+        // the triage model or re-completing a terminal handoff.
+        let (_verdict, output_json) = database
+            .role_verdict_with_output(&receipt.handoff_id)
+            .await?;
+        let model: AgenticTriageModel = serde_json::from_str(&output_json).map_err(|_| {
+            AgentCampaignError::Topology(
+                "the completed triage verdict output is not decodable".into(),
+            )
+        })?;
+        let mut outcome = merge_model_decision(triage(&config.triage_signals), &model);
+        promote_triage_floor(&mut outcome, config.route_floor);
+        handoff_ids.push(receipt.handoff_id);
+        crate::agent_runtime::TriageRun {
+            model,
+            outcome,
+            route: triage_route.evidence(),
+        }
+    } else {
+        let triage_handoff = dispatch_role_handoff(
+            database,
+            &runtime,
+            lead_session,
+            triage_session,
+            &facts,
+            &triage_decision,
+            serde_json::json!({
+                "objective": config.objective,
+                "signals": config.triage_signals,
+            }),
+            Vec::new(),
+            None,
+            None,
+            None,
+            ttl,
         )
         .await?;
-    record_valid_verdict(
-        database,
-        &triage_handoff,
-        "triage",
-        triage_session,
-        "factory.triage_decision.v1",
-        &triage.model,
-        "triage output passed the deterministic floors",
-    )
-    .await?;
-    complete_handoff(database, &triage_handoff, "triage completed").await?;
+        handoff_ids.push(triage_handoff.clone());
+        let triage_context = AgentCallContext::new(
+            triage_session,
+            Some(triage_handoff.clone()),
+            &facts.project_id,
+        );
+        let mut triage = runtime
+            .run_triage(
+                &triage_route,
+                &triage_context,
+                provider,
+                config.triage_signals.clone(),
+                config.objective,
+            )
+            .await?;
+        promote_triage_floor(&mut triage.outcome, config.route_floor);
+        record_valid_verdict(
+            database,
+            &triage_handoff,
+            "triage",
+            triage_session,
+            "factory.triage_decision.v1",
+            &triage.model,
+            "triage output passed the deterministic floors",
+        )
+        .await?;
+        complete_handoff(database, &triage_handoff, "triage completed").await?;
+        triage
+    };
     if matches!(
         triage.outcome.request_kind,
         RequestKind::Informational | RequestKind::Audit
@@ -823,6 +867,14 @@ fn role_handoff_idempotency_key(
 /// must be this target-role bound rather than the campaign-wide handoff cap.
 fn handoff_output_bound(output_tokens: u32, max_handoff_bytes: u32) -> u32 {
     output_tokens.saturating_mul(4).min(max_handoff_bytes)
+}
+
+fn promote_triage_floor(outcome: &mut TriageDecision, floor: Option<ChangeRoute>) {
+    if let Some(floor) = floor
+        && crate::agentic::route_rank(floor) > crate::agentic::route_rank(outcome.route)
+    {
+        outcome.route = floor;
+    }
 }
 
 async fn target_handoff_output_bound(
@@ -1488,6 +1540,7 @@ mod tests {
                 objective: "change one bounded module",
                 triage_signals: triage_signals(),
                 spec_required: true,
+                route_floor: None,
                 actor: "owner",
             },
         )
@@ -1500,6 +1553,141 @@ mod tests {
             .find(|handoff| handoff.envelope.to_role == "triage")
             .expect("triage handoff");
         assert_eq!(triage.envelope.constraints.max_output_bytes, expected);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn campaign_preparation_applies_the_core_route_floor_before_lead_routing() {
+        let (path, db) = fixture("factory-agent-campaign-route-floor").await;
+        ready_campaign(&db).await;
+        let mut signals = triage_signals();
+        signals.public_contract = false;
+        signals.files = vec!["src/lib.rs".into()];
+        let mut model: AgenticTriageModel = serde_json::from_str(&triage_json()).unwrap();
+        model.route = ChangeRoute::Direct;
+        model.public_contract = false;
+        model.files = signals.files.clone();
+        let provider = FakeAgentProvider::new()
+            .respond(
+                "fake-triage",
+                "triage-model",
+                serde_json::to_string(&model).unwrap(),
+            )
+            .respond("fake-planner", "planner-model", graph_json());
+        let preparation = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: signals,
+                spec_required: false,
+                route_floor: Some(ChangeRoute::Delegated),
+                actor: "owner",
+            },
+        )
+        .await
+        .expect("a DELEGATED planning floor must route to the Planner, not to the implementer");
+        assert_eq!(preparation.stage, "IMPLEMENTATION");
+        assert_eq!(preparation.work_graph_revision, 1);
+        assert_eq!(preparation.handoff_ids.len(), 2);
+        assert_eq!(
+            provider.models_used(),
+            vec!["triage-model", "planner-model"],
+            "the triage output is raised to the Core Delegated floor before routing"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn preparation_resumes_from_a_completed_triage_verdict() {
+        let (path, db) = fixture("factory-agent-campaign-resume-triage").await;
+        let topology = ready_campaign(&db).await;
+        let lead_session = topology
+            .sessions
+            .iter()
+            .find(|session| session.role == "lead")
+            .unwrap();
+        let triage_session = topology
+            .sessions
+            .iter()
+            .find(|session| session.role == "triage")
+            .unwrap();
+        let facts = db.agent_campaign_facts("campaign-1").await.unwrap();
+        let snapshot = RoutingSnapshot::new("campaign-1", "campaign-1");
+        let decision = RoutingDecision::route(
+            &snapshot,
+            "triage",
+            HandoffTask::Triage,
+            "classification is not yet recorded",
+            100,
+        );
+        let runtime = AgentRuntime::new(db.clone());
+        let mut signals = triage_signals();
+        signals.public_contract = false;
+        signals.files = vec!["src/lib.rs".into()];
+        db.record_agent_routing_facts("campaign-1", &signals, &snapshot)
+            .await
+            .unwrap();
+        let handoff_id = dispatch_role_handoff(
+            &db,
+            &runtime,
+            lead_session,
+            triage_session,
+            &facts,
+            &decision,
+            serde_json::json!({"objective": "change one bounded module", "signals": signals}),
+            Vec::new(),
+            None,
+            None,
+            None,
+            chrono::Duration::seconds(900),
+        )
+        .await
+        .unwrap();
+        let mut model: AgenticTriageModel = serde_json::from_str(&triage_json()).unwrap();
+        model.route = ChangeRoute::Direct;
+        model.public_contract = false;
+        model.files = signals.files.clone();
+        record_valid_verdict(
+            &db,
+            &handoff_id,
+            "triage",
+            triage_session,
+            "factory.triage_decision.v1",
+            &model,
+            "valid triage result",
+        )
+        .await
+        .unwrap();
+        complete_handoff(&db, &handoff_id, "triage completed")
+            .await
+            .unwrap();
+        let provider =
+            FakeAgentProvider::new().respond("fake-planner", "planner-model", graph_json());
+        let preparation = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: signals,
+                spec_required: false,
+                route_floor: Some(ChangeRoute::Delegated),
+                actor: "owner",
+            },
+        )
+        .await
+        .expect("a completed triage verdict resumes into Planner without another triage call");
+        assert_eq!(preparation.stage, "IMPLEMENTATION");
+        assert_eq!(preparation.work_graph_revision, 1);
+        assert_eq!(preparation.handoff_ids.len(), 2);
+        assert_eq!(preparation.handoff_ids[0], handoff_id);
+        assert_eq!(
+            provider.models_used(),
+            vec!["planner-model"],
+            "the durable triage verdict is reused"
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -1547,6 +1735,7 @@ mod tests {
                 objective: "change one bounded module",
                 triage_signals: triage_signals(),
                 spec_required: true,
+                route_floor: None,
                 actor: "owner",
             },
         )
@@ -1631,6 +1820,7 @@ mod tests {
             objective: "change one bounded module",
             triage_signals: triage_signals(),
             spec_required: true,
+            route_floor: None,
             actor: "owner",
         };
         prepare_campaign_roles(&db, &provider, &config)
@@ -1889,6 +2079,7 @@ mod tests {
                 objective: "change one bounded module",
                 triage_signals: triage_signals(),
                 spec_required: true,
+                route_floor: None,
                 actor: "owner",
             },
         )
@@ -1962,6 +2153,7 @@ mod tests {
             objective: "change one bounded module",
             triage_signals: triage_signals(),
             spec_required: true,
+            route_floor: None,
             actor: "owner",
         };
         for status in ["BLOCKED_AUTHORIZATION", "CANCELLED"] {
@@ -2229,6 +2421,7 @@ mod tests {
             objective: "change one bounded module",
             triage_signals: triage_signals(),
             spec_required: true,
+            route_floor: None,
             actor: "owner",
         };
         let (left, right) = tokio::join!(
@@ -2279,6 +2472,7 @@ mod tests {
                 objective: "explain the current state",
                 triage_signals: signals,
                 spec_required: false,
+                route_floor: None,
                 actor: "owner",
             },
         )
@@ -2307,6 +2501,7 @@ mod tests {
                 objective: "change one bounded module",
                 triage_signals: triage_signals(),
                 spec_required: false,
+                route_floor: None,
                 actor: "owner",
             },
         )
@@ -2364,6 +2559,7 @@ mod tests {
             objective: "change one bounded module",
             triage_signals: triage_signals(),
             spec_required: true,
+            route_floor: None,
             actor: "owner",
         };
         let first = prepare_campaign_roles(&db, &provider, &config)
