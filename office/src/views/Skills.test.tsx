@@ -16,6 +16,9 @@ import { Skills } from "./Skills";
 const mocks = vi.hoisted(() => ({
   listAgenticSkills: vi.fn(),
   getSkillRefreshStatus: vi.fn(),
+  getAgenticSkillPolicy: vi.fn(),
+  updateAgenticSkillPolicy: vi.fn(),
+  activateAgenticSkill: vi.fn(),
   runSkillRefresh: vi.fn(),
   reviewAgenticSkill: vi.fn(),
   reviewAgenticSkillLicense: vi.fn(),
@@ -205,6 +208,34 @@ describe("Skills", () => {
   beforeEach(() => {
     mocks.listAgenticSkills.mockReset().mockResolvedValue(registry());
     mocks.getSkillRefreshStatus.mockReset().mockResolvedValue(refreshStatus());
+    mocks.getAgenticSkillPolicy.mockReset().mockResolvedValue({
+      policy: {
+        revision: 1,
+        schema: "factory.skill_policy.v1",
+        allowedLicenses: [],
+        deniedLicenses: [],
+        allowedSections: [
+          "purpose",
+          "bestPractices",
+          "antiPatterns",
+          "securityNotes",
+          "deprecations",
+          "verification",
+        ],
+        allowedProvenance: ["OFFICIAL_DOCUMENTATION"],
+        bounds: {
+          maxPurposeChars: 4000,
+          maxSectionEntries: 32,
+          maxEntryChars: 1000,
+          maxSourceRefs: 16,
+          maxContentBytes: 65536,
+          maxFreshnessDays: 366,
+        },
+        createdAt: "2026-12-23T00:00:00Z",
+      },
+    });
+    mocks.updateAgenticSkillPolicy.mockReset();
+    mocks.activateAgenticSkill.mockReset().mockResolvedValue(baseRevision);
     mocks.runSkillRefresh.mockReset().mockResolvedValue({
       report: {
         startedAt: "2026-11-09T00:00:00Z",
@@ -359,6 +390,67 @@ describe("Skills", () => {
       owner_approved: true,
       confirm: true,
     });
+  });
+
+  it("saves an explicit skill policy and activates a reviewed candidate", async () => {
+    mocks.listAgenticSkills.mockResolvedValue(
+      registry([
+        entry(
+          {
+            status: "CANDIDATE",
+            license: "MIT",
+            licenseReviewedAt: "2026-11-09T00:00:00Z",
+            licenseReviewedBy: "local-owner",
+          },
+          { licenseReviewed: true },
+        ),
+      ]),
+    );
+    mocks.updateAgenticSkillPolicy.mockResolvedValue({
+      policy: {
+        revision: 2,
+        schema: "factory.skill_policy.v1",
+        allowedLicenses: ["MIT", "Apache-2.0"],
+        deniedLicenses: [],
+        allowedSections: ["purpose", "bestPractices"],
+        allowedProvenance: ["OFFICIAL_DOCUMENTATION"],
+        bounds: {
+          maxPurposeChars: 4000,
+          maxSectionEntries: 32,
+          maxEntryChars: 1000,
+          maxSourceRefs: 16,
+          maxContentBytes: 65536,
+          maxFreshnessDays: 366,
+        },
+        createdAt: "2026-12-25T00:00:00Z",
+      },
+    });
+    renderSkills();
+    await screen.findByText("context7-chrono");
+    await userEvent.type(
+      screen.getByLabelText("Allowed licenses"),
+      "MIT, Apache-2.0",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save skill policy revision" }),
+    );
+    expect(mocks.updateAgenticSkillPolicy).toHaveBeenCalledWith({
+      expected_revision: 1,
+      allowed_licenses: ["MIT", "Apache-2.0"],
+      denied_licenses: [],
+    });
+    expect(
+      await screen.findByText("Skill policy revision 2 saved."),
+    ).toBeDefined();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Activate skill revision" }),
+    );
+    expect(mocks.activateAgenticSkill).toHaveBeenCalledWith("revision-1", {
+      confirm: true,
+    });
+    expect(
+      await screen.findByText("The skill revision is active."),
+    ).toBeDefined();
   });
 
   it("revokes a revision with a reason", async () => {

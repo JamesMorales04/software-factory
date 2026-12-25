@@ -10,6 +10,7 @@ import {
   Panel,
 } from "../components/ui/Surface";
 import {
+  type AgenticSkillPolicy,
   type AgenticSkillRegistryEntry,
   coreApi,
   type KnowledgeGapRecord,
@@ -221,12 +222,19 @@ export function Skills() {
   const [ownerApproved, setOwnerApproved] = useState<Record<string, boolean>>(
     {},
   );
+  const [policy, setPolicy] = useState<AgenticSkillPolicy | null>(null);
+  const [policyAllowed, setPolicyAllowed] = useState("");
+  const [policyDenied, setPolicyDenied] = useState("");
+  const [policyBusy, setPolicyBusy] = useState(false);
+  const [policyNotice, setPolicyNotice] = useState<string | null>(null);
+  const [policyError, setPolicyError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [result, refreshStatus] = await Promise.all([
+      const [result, refreshStatus, policyResult] = await Promise.all([
         coreApi.listAgenticSkills(),
         coreApi.getSkillRefreshStatus(),
+        coreApi.getAgenticSkillPolicy(),
       ]);
       setEntries(result.revisions ?? []);
       setGaps({
@@ -234,6 +242,9 @@ export function Skills() {
         skills: result.skillGaps ?? null,
       });
       setRefresh(refreshStatus);
+      setPolicy(policyResult.policy);
+      setPolicyAllowed(policyResult.policy.allowedLicenses.join(", "));
+      setPolicyDenied(policyResult.policy.deniedLicenses.join(", "));
       setError(null);
     } catch (cause) {
       setError(errorText(cause, t("skills.error.load")));
@@ -328,6 +339,47 @@ export function Skills() {
     }
   }
 
+  async function activate(revision: SkillRevision) {
+    await act(
+      revision.revisionId,
+      "activate",
+      () =>
+        coreApi.activateAgenticSkill(revision.revisionId, { confirm: true }),
+      t("skills.activate.done"),
+    );
+  }
+
+  function parseLicenses(raw: string): string[] {
+    return raw
+      .split(",")
+      .map((value) => value.trim())
+      .filter((value) => value !== "");
+  }
+
+  async function savePolicy() {
+    if (!policy) return;
+    setPolicyBusy(true);
+    setPolicyError(null);
+    setPolicyNotice(null);
+    try {
+      const result = await coreApi.updateAgenticSkillPolicy({
+        expected_revision: policy.revision,
+        allowed_licenses: parseLicenses(policyAllowed),
+        denied_licenses: parseLicenses(policyDenied),
+      });
+      setPolicy(result.policy);
+      setPolicyAllowed(result.policy.allowedLicenses.join(", "));
+      setPolicyDenied(result.policy.deniedLicenses.join(", "));
+      setPolicyNotice(
+        t("skills.policy.saved", { revision: String(result.policy.revision) }),
+      );
+    } catch (cause) {
+      setPolicyError(errorText(cause, t("skills.policy.error")));
+    } finally {
+      setPolicyBusy(false);
+    }
+  }
+
   if (error) {
     return (
       <div className="page">
@@ -380,6 +432,55 @@ export function Skills() {
           {notice}
         </p>
       )}
+      <Panel className="skills-card" data-testid="skill-policy">
+        <div className="section-heading">
+          <div>
+            <h2>{t("skills.policy.title")}</h2>
+            <p className="muted">{t("skills.policy.description")}</p>
+          </div>
+          {policy && (
+            <Badge tone="neutral">
+              {t("skills.policy.revision", {
+                revision: String(policy.revision),
+              })}
+            </Badge>
+          )}
+        </div>
+        {policyError && (
+          <p className="ui-callout ui-callout--danger" role="alert">
+            {policyError}
+          </p>
+        )}
+        {policyNotice && (
+          <p className="notice" role="status">
+            {policyNotice}
+          </p>
+        )}
+        <div className="knowledge-actions">
+          <Input
+            label={t("skills.policy.allowed")}
+            value={policyAllowed}
+            onChange={(event) => setPolicyAllowed(event.target.value)}
+            help={t("skills.policy.allowedHelp")}
+          />
+          <Input
+            label={t("skills.policy.denied")}
+            value={policyDenied}
+            onChange={(event) => setPolicyDenied(event.target.value)}
+            help={t("skills.policy.deniedHelp")}
+          />
+          <Button
+            size="sm"
+            busy={policyBusy}
+            disabled={
+              policyBusy || policy === null || policyAllowed.trim() === ""
+            }
+            onClick={() => void savePolicy()}
+          >
+            {t("skills.policy.save")}
+          </Button>
+        </div>
+      </Panel>
       <Panel className="skills-card">
         <div className="section-heading">
           <div>
@@ -718,6 +819,23 @@ export function Skills() {
                     {t("skills.review.action")}
                   </Button>
                 </div>
+                {revision.status === "CANDIDATE" && (
+                  <div className="knowledge-actions">
+                    <Button
+                      size="sm"
+                      busy={busy === `${revision.revisionId}:activate`}
+                      disabled={busy !== null || !entry.licenseReviewed}
+                      onClick={() => void activate(revision)}
+                    >
+                      {t("skills.activate.action")}
+                    </Button>
+                    <p className="muted">
+                      {entry.licenseReviewed
+                        ? t("skills.activate.ready")
+                        : t("skills.activate.licenseRequired")}
+                    </p>
+                  </div>
+                )}
                 {revision.scope === "RUN" && (
                   <>
                     <Button

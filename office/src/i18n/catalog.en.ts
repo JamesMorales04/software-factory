@@ -3156,6 +3156,16 @@ export const en = {
   "knowledge.license.done": "The license review was recorded.",
   "knowledge.license.error": "The license review could not be recorded.",
   "knowledge.license.required": "An upstream license is required.",
+  "knowledge.author.title": "Author domain skill",
+  "knowledge.author.description":
+    "Ask the Librarian to author one immutable skill proposal for a technology detected in this request's stack, using persisted KnowledgePack sources and the active skill policy. Core validates and stores it as CANDIDATE; license review and activation stay explicit in the skill registry.",
+  "knowledge.author.technology": "Skill technology",
+  "knowledge.author.action": "Author skill with Librarian",
+  "knowledge.author.authoring": "Authoring skill…",
+  "knowledge.author.done":
+    "Skill revision {id} proposed with status {status}. Review its license and activate it in the skill registry.",
+  "knowledge.author.required": "A technology is required.",
+  "knowledge.author.error": "The domain skill could not be authored.",
   "knowledge.openRegistry": "Open skill registry",
   "skills.title": "Skill registry",
   "skills.description":
@@ -4847,6 +4857,25 @@ export const en = {
   "agentRuntime.sessions.reviewer": "Reviewer: {reviewer}",
   "agentRuntime.handoffs.reviewerMode": "Reviewer specialization",
   "agentRuntime.usage.definitionRevision": "definition revision {revision}",
+  "skills.activate.action": "Activate skill revision",
+  "skills.activate.ready":
+    "Activation makes this reviewed CANDIDATE usable by skill resolution.",
+  "skills.activate.licenseRequired":
+    "Record the upstream license review before activating this skill.",
+  "skills.activate.done": "The skill revision is active.",
+  "skills.policy.title": "Skill validation policy",
+  "skills.policy.description":
+    "The versioned SkillPolicyRevision bounds and admits domain skill proposals. The seeded policy denies every licence until the Owner saves an explicit allowed list.",
+  "skills.policy.revision": "Policy revision {revision}",
+  "skills.policy.allowed": "Allowed licenses",
+  "skills.policy.allowedHelp":
+    "Comma-separated SPDX-style license expressions admitted for authored skills, for example MIT, Apache-2.0, BSD-3-Clause.",
+  "skills.policy.denied": "Denied licenses",
+  "skills.policy.deniedHelp":
+    "Comma-separated license expressions explicitly denied even when otherwise allowed.",
+  "skills.policy.save": "Save skill policy revision",
+  "skills.policy.saved": "Skill policy revision {revision} saved.",
+  "skills.policy.error": "The skill policy revision could not be saved.",
   "skills.advisoryBoundary":
     "Skills are advisory untrusted context. They never grant tools, paths, scope, budget or commands; Core authority and frozen ActionSpec checks remain authoritative.",
   "skills.gaps.title": "Knowledge and skill gaps",

@@ -154,10 +154,14 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
   const [license, setLicense] = useState("");
   const [evidence, setEvidence] = useState("");
   const [lastGap, setLastGap] = useState<KnowledgeGap | null>(null);
+  const [skillTechnology, setSkillTechnology] = useState("");
+  const [authorError, setAuthorError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setData(await coreApi.getAgenticKnowledge(requestId));
+      const loaded = await coreApi.getAgenticKnowledge(requestId);
+      setData(loaded);
+      setSkillTechnology((current) => current || loaded.pack?.library || "");
       setError(null);
     } catch (cause) {
       setError(errorText(cause, t("knowledge.error.load")));
@@ -241,6 +245,34 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
       setNotice(t("knowledge.license.done"));
     } catch (cause) {
       setActionError(errorText(cause, t("knowledge.license.error")));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function authorSkill() {
+    const technology = skillTechnology.trim().toLowerCase();
+    if (technology === "") {
+      setAuthorError(t("knowledge.author.required"));
+      return;
+    }
+    setBusy("author");
+    setAuthorError(null);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const result = await coreApi.authorAgenticSkill(requestId, {
+        technology,
+      });
+      await load();
+      setNotice(
+        t("knowledge.author.done", {
+          id: result.revision.revisionId,
+          status: result.revision.status,
+        }),
+      );
+    } catch (cause) {
+      setAuthorError(errorText(cause, t("knowledge.author.error")));
     } finally {
       setBusy(null);
     }
@@ -488,6 +520,37 @@ export function KnowledgePanel({ requestId }: { requestId: string }) {
               {t("knowledge.skill.missing")}
             </p>
           )}
+          <section
+            className="knowledge-author"
+            aria-label={t("knowledge.author.title")}
+          >
+            <h3>{t("knowledge.author.title")}</h3>
+            <p className="muted">{t("knowledge.author.description")}</p>
+            {authorError && (
+              <p className="ui-callout ui-callout--danger" role="alert">
+                {authorError}
+              </p>
+            )}
+            <div className="knowledge-actions">
+              <Input
+                label={t("knowledge.author.technology")}
+                value={skillTechnology}
+                onChange={(event) => setSkillTechnology(event.target.value)}
+                placeholder="rust"
+                maxLength={64}
+              />
+              <Button
+                size="sm"
+                busy={busy === "author"}
+                disabled={busy !== null}
+                onClick={() => void authorSkill()}
+              >
+                {busy === "author"
+                  ? t("knowledge.author.authoring")
+                  : t("knowledge.author.action")}
+              </Button>
+            </div>
+          </section>
         </>
       ) : (
         <div className="knowledge-gap">

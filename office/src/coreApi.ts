@@ -116,6 +116,24 @@ export type {
   ProviderExtraUsageDeclarationView,
   ProviderExtraUsageView,
 } from "./generated/providers";
+export type AgenticSkillPolicy = {
+  revision: number;
+  schema: string;
+  allowedLicenses: string[];
+  deniedLicenses: string[];
+  allowedSections: string[];
+  allowedProvenance: string[];
+  bounds: {
+    maxPurposeChars: number;
+    maxSectionEntries: number;
+    maxEntryChars: number;
+    maxSourceRefs: number;
+    maxContentBytes: number;
+    maxFreshnessDays: number;
+  };
+  createdAt: string;
+};
+
 export type { CampaignStageTelemetry } from "./generated/stageTelemetry";
 
 import type {
@@ -1093,6 +1111,27 @@ export const coreApi = {
   listAgenticSkills: (projectId?: string) =>
     request<AgenticSkillRegistryResponse>(
       `/agentic/skills${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+    ),
+  getAgenticSkillPolicy: () =>
+    request<{ policy: AgenticSkillPolicy }>("/agentic/skills/policy"),
+  updateAgenticSkillPolicy: (input: {
+    expected_revision: number;
+    allowed_licenses: string[];
+    denied_licenses?: string[];
+  }) =>
+    request<{ policy: AgenticSkillPolicy }>("/agentic/skills/policy", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  activateAgenticSkill: (revisionId: string, input: { confirm: boolean }) =>
+    request<SkillRevision>(
+      `/agentic/skills/${encodeURIComponent(revisionId)}/activate`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  authorAgenticSkill: (requestId: string, input: { technology: string }) =>
+    request<{ revision: SkillRevision }>(
+      `/agentic/requests/${encodeURIComponent(requestId)}/skills/author`,
+      { method: "POST", body: JSON.stringify(input) },
     ),
   getSkillRefreshStatus: () =>
     request<SkillRefreshStatus>("/agentic/skills/refresh"),

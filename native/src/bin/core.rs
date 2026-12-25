@@ -584,6 +584,48 @@ struct AgenticSkillRevokeRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SkillPolicyUpdateRequest {
+    expected_revision: u32,
+    allowed_licenses: Vec<String>,
+    #[serde(default)]
+    denied_licenses: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthorAgenticSkillRequest {
+    technology: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivateAgenticSkillRequest {
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SkillProposalDraft {
+    schema: String,
+    skill_id: String,
+    name: String,
+    description: String,
+    capability: String,
+    compatibility: factory_native::output_contracts::SkillCompatibility,
+    sections: factory_native::output_contracts::SkillContentSections,
+    source_refs: Vec<factory_native::output_contracts::SkillSourceRef>,
+    provenance: factory_native::agent_runtime::discovery::KnowledgeProvenance,
+    license: String,
+    review_after: String,
+    #[serde(default, rename = "contentSha256")]
+    _content_sha256: Option<String>,
+    #[serde(default)]
+    supersedes_revision_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NewOwnerCharterRequest {
     project_id: String,
     domains: Vec<String>,
@@ -1404,7 +1446,15 @@ fn office_api_router(app: Arc<App>) -> Router {
             "/agentic/requests/{id}/skills/{skill_id}/adopt",
             post(adopt_agentic_skill),
         )
+        .route(
+            "/agentic/requests/{id}/skills/author",
+            post(author_agentic_skill),
+        )
         .route("/agentic/skills", get(agentic_skills))
+        .route(
+            "/agentic/skills/policy",
+            get(get_skill_policy).put(update_skill_policy),
+        )
         .route(
             "/agentic/skills/refresh",
             get(skill_refresh_status).post(run_skill_refresh_pass),
@@ -1417,6 +1467,10 @@ fn office_api_router(app: Arc<App>) -> Router {
         .route("/agentic/skills/{id}/promote", post(promote_agentic_skill))
         .route("/agentic/skills/{id}/review", post(review_agentic_skill))
         .route("/agentic/skills/{id}/revoke", post(revoke_agentic_skill))
+        .route(
+            "/agentic/skills/{id}/activate",
+            post(activate_agentic_skill),
+        )
         .route(
             "/agentic/charters",
             get(agentic_charters).post(create_agentic_charter),
@@ -1935,7 +1989,15 @@ fn api_router(app: Arc<App>) -> Router {
             "/agentic/requests/{id}/skills/{skill_id}/adopt",
             post(adopt_agentic_skill),
         )
+        .route(
+            "/agentic/requests/{id}/skills/author",
+            post(author_agentic_skill),
+        )
         .route("/agentic/skills", get(agentic_skills))
+        .route(
+            "/agentic/skills/policy",
+            get(get_skill_policy).put(update_skill_policy),
+        )
         .route(
             "/agentic/skills/refresh",
             get(skill_refresh_status).post(run_skill_refresh_pass),
@@ -1948,6 +2010,10 @@ fn api_router(app: Arc<App>) -> Router {
         .route("/agentic/skills/{id}/promote", post(promote_agentic_skill))
         .route("/agentic/skills/{id}/review", post(review_agentic_skill))
         .route("/agentic/skills/{id}/revoke", post(revoke_agentic_skill))
+        .route(
+            "/agentic/skills/{id}/activate",
+            post(activate_agentic_skill),
+        )
         .route(
             "/agentic/charters",
             get(agentic_charters).post(create_agentic_charter),
@@ -21990,11 +22056,22 @@ async fn research_agentic_knowledge(
         Ok(context) => context,
         Err(error) => return api_error(error),
     };
-    let skill_needs = context
+    let mut skill_needs = context
         .semantic
         .as_ref()
         .map(|(_, model)| model.skill_needs.clone())
         .unwrap_or_default();
+    // Repository stackProfile evidence is itself a Core-owned knowledge source;
+    // a library or technology detected by committed manifests is evidenced
+    // even when the semantic model did not repeat its name in skillNeeds.
+    for technology in factory_native::planning::skills::required_technologies(&context.stack) {
+        if !skill_needs
+            .iter()
+            .any(|need| need.eq_ignore_ascii_case(&technology))
+        {
+            skill_needs.push(technology);
+        }
+    }
     let inventory = match explorer_inventory(&app, &project).await {
         Ok(inventory) => inventory,
         Err(response) => return response,
@@ -22078,6 +22155,436 @@ async fn research_agentic_knowledge(
         "gap": gap,
         "pack": saved_pack,
         "inventory": inventory,
+    }))
+    .into_response()
+}
+
+fn normalize_skill_policy_licenses(values: &[String]) -> Result<Vec<String>, String> {
+    if values.len() > 64 {
+        return Err("license list exceeds 64 entries".into());
+    }
+    let mut normalized = Vec::new();
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 100
+            || trimmed.chars().any(char::is_control)
+            || matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "unknown" | "none" | "noassertion" | "other"
+            )
+        {
+            return Err(format!("invalid skill policy license: {value}"));
+        }
+        if !normalized.iter().any(|entry: &String| entry == trimmed) {
+            normalized.push(trimmed.to_owned());
+        }
+    }
+    Ok(normalized)
+}
+
+async fn get_skill_policy(State(app): State<Arc<App>>) -> Response {
+    match app.db.latest_skill_policy_revision().await {
+        Ok(policy) => Json(json!({"policy": policy})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn update_skill_policy(
+    State(app): State<Arc<App>>,
+    Json(input): Json<SkillPolicyUpdateRequest>,
+) -> Response {
+    let latest = match app.db.latest_skill_policy_revision().await {
+        Ok(policy) => policy,
+        Err(error) => return api_error(error),
+    };
+    if latest.revision != input.expected_revision {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!(
+                    "skill policy revision is stale; current revision is {}",
+                    latest.revision
+                ),
+                "code": "SKILL_POLICY_STALE",
+            })),
+        )
+            .into_response();
+    }
+    let allowed = match normalize_skill_policy_licenses(&input.allowed_licenses) {
+        Ok(values) => values,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": message, "code": "SKILL_POLICY_INVALID"})),
+            )
+                .into_response();
+        }
+    };
+    let denied = match normalize_skill_policy_licenses(&input.denied_licenses) {
+        Ok(values) => values,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": message, "code": "SKILL_POLICY_INVALID"})),
+            )
+                .into_response();
+        }
+    };
+    let mut next = latest.clone();
+    next.revision = latest.revision.saturating_add(1);
+    next.supersedes_revision = Some(latest.revision);
+    next.created_at = chrono::Utc::now().to_rfc3339();
+    next.allowed_licenses = allowed;
+    next.denied_licenses = denied;
+    next.seal();
+    if let Err(error) = next.validate() {
+        return api_error(Error::SkillRegistry(error));
+    }
+    match app.db.save_skill_policy_revision(&next).await {
+        Ok(saved) => Json(json!({"policy": saved})).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn activate_agentic_skill(
+    State(app): State<Arc<App>>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<ActivateAgenticSkillRequest>,
+) -> Response {
+    if !input.confirm {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "activation requires explicit confirmation",
+                "code": "SKILL_ACTIVATION_CONFIRM_REQUIRED",
+            })),
+        )
+            .into_response();
+    }
+    let revision = match app.db.skill_revision(&id).await {
+        Ok(revision) => revision,
+        Err(error) => return api_error(error),
+    };
+    if revision.status != factory_native::skill_registry::SkillStatus::Candidate {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "only a CANDIDATE skill revision can be activated",
+                "code": "SKILL_NOT_CANDIDATE",
+            })),
+        )
+            .into_response();
+    }
+    if !revision.license_reviewed() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "record the upstream license review before activating the skill",
+                "code": "SKILL_LICENSE_REVIEW_REQUIRED",
+            })),
+        )
+            .into_response();
+    }
+    let principal = local_owner_actor();
+    match app.db.activate_skill_revision(&id, &principal).await {
+        Ok(saved) => Json(saved).into_response(),
+        Err(error) => api_error(error),
+    }
+}
+
+async fn author_agentic_skill(
+    State(app): State<Arc<App>>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<AuthorAgenticSkillRequest>,
+) -> Response {
+    let record = match app.db.intake_request(&id).await {
+        Ok(record) => record,
+        Err(error) => return api_error(error),
+    };
+    let project = match app.db.project(&record.project_id).await {
+        Ok(project) => project,
+        Err(error) => return api_error(error),
+    };
+    let config = match app.db.project_config(&record.project_id).await {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
+    let context = match agentic_triage_context(&app, &record).await {
+        Ok(context) => context,
+        Err(error) => return api_error(error),
+    };
+    let technology = input.technology.trim().to_ascii_lowercase();
+    let stack_technologies =
+        factory_native::planning::skills::required_technologies(&context.stack);
+    if technology.is_empty()
+        || technology.len() > 64
+        || !technology.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
+        })
+        || !stack_technologies.iter().any(|entry| entry == &technology)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!(
+                    "technology must be one of the request stack requirements: {}",
+                    stack_technologies.join(", ")
+                ),
+                "code": "SKILL_TECHNOLOGY_NOT_REQUIRED",
+            })),
+        )
+            .into_response();
+    }
+    if context.stack.languages.is_empty() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "a detected stack language is required before authoring a domain skill",
+                "code": "STACK_PROFILE_REQUIRED",
+            })),
+        )
+            .into_response();
+    }
+    let policy = match app.db.latest_skill_policy_revision().await {
+        Ok(policy) => policy,
+        Err(error) => return api_error(error),
+    };
+    if policy.allowed_licenses.is_empty() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "set an explicit allowed-license list in the Skills policy before authoring revisions",
+                "code": "SKILL_POLICY_REQUIRED",
+            })),
+        )
+            .into_response();
+    }
+    let pack_records = match app
+        .db
+        .agentic_knowledge_packs_for_project(&record.project_id)
+        .await
+    {
+        Ok(records) => records,
+        Err(error) => return api_error(error),
+    };
+    let mut persisted_packs = Vec::new();
+    let mut pack_context = Vec::new();
+    for pack_record in &pack_records {
+        if let Ok(evidence) = pack_record.persisted_evidence() {
+            persisted_packs.push(evidence);
+        }
+        if let Ok(pack) =
+            serde_json::from_str::<factory_native::knowledge::KnowledgePack>(&pack_record.pack_json)
+        {
+            let sources: Vec<Value> = pack
+                .sources
+                .iter()
+                .map(|source| {
+                    let snippet: String = source.snippet.chars().take(1_500).collect();
+                    json!({
+                        "sourceRef": source.source_ref(),
+                        "sha256": source.content_sha256(),
+                        "title": source.title,
+                        "url": source.url,
+                        "kind": source.kind,
+                        "snippet": snippet,
+                    })
+                })
+                .collect();
+            if !sources.is_empty() {
+                pack_context.push(json!({
+                    "library": pack.library,
+                    "libraryId": pack.library_id,
+                    "query": pack.query,
+                    "sources": sources,
+                }));
+            }
+        }
+    }
+    if persisted_packs.is_empty() || pack_context.is_empty() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "research and persist a KnowledgePack with Context7 before authoring a domain skill",
+                "code": "KNOWLEDGE_PACK_REQUIRED",
+            })),
+        )
+            .into_response();
+    }
+    let inventory = match explorer_inventory(&app, &project).await {
+        Ok(inventory) => inventory,
+        Err(response) => return response,
+    };
+    let facts = factory_native::skill_registry::SkillValidationFacts::from_stack(
+        Some(&record.project_id),
+        Some(&record.id),
+        &context.stack,
+        &inventory,
+        &[],
+        &[],
+        &stack_technologies,
+    );
+    let project_license_policy = factory_native::skill_registry::ProjectLicensePolicy::new(
+        config.license_policy.allowed.clone(),
+        config.license_policy.denied.clone(),
+    );
+    let now = chrono::Utc::now();
+    let suggested_review_after = (now + chrono::Duration::days(30)).to_rfc3339();
+    let max_review_after = (now
+        + chrono::Duration::days(i64::from(policy.bounds.max_freshness_days.max(2)) - 1))
+    .to_rfc3339();
+    let skill_context = json!({
+        "role": "librarian",
+        "action": "skill-author",
+        "requestId": record.id,
+        "projectId": record.project_id,
+        "objective": record.objective,
+        "technology": technology,
+        "requiredSkillId": technology,
+        "requiredCapability": technology,
+        "requiredCompatibilityLanguages": context.stack.languages,
+        "stack": context.stack,
+        "skillPolicy": policy,
+        "projectLicensePolicy": {
+            "allowedLicenses": project_license_policy.allowed_licenses,
+            "deniedLicenses": project_license_policy.denied_licenses,
+        },
+        "reviewAfterConstraints": {
+            "mustBeAfter": now.to_rfc3339(),
+            "mustBeBefore": max_review_after,
+            "suggested": suggested_review_after,
+        },
+        "contentSha256": "Return any 64-hex placeholder; Core recomputes canonical proposal contentSha256 before validation.",
+        "knowledgePacks": pack_context,
+    });
+    let bundle = match compose_core_action_bundle(
+        "librarian",
+        "skill-author",
+        skill_context,
+        "AGENT_ASSET_INVALID",
+    ) {
+        Ok(bundle) => bundle,
+        Err(response) => return *response,
+    };
+    let result = match call_agentic_lead_model(
+        &app,
+        &record,
+        "agentic_skill_author",
+        &bundle,
+        factory_native::lead_model::ACTION_USER_PROMPT,
+        AGENTIC_LEAD_STRUCTURED_OUTPUT_TOKENS,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(response) => return response,
+    };
+    let raw: Value = match serde_json::from_str(&result.content) {
+        Ok(value) => value,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": format!("skill proposal output is not JSON: {error}"),
+                    "code": "AGENTIC_SKILL_OUTPUT_INVALID",
+                })),
+            )
+                .into_response();
+        }
+    };
+    let draft: SkillProposalDraft = match serde_json::from_value(raw) {
+        Ok(draft) => draft,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": format!("skill proposal does not match factory.skill_proposal.v1: {error}"),
+                    "code": "AGENTIC_SKILL_OUTPUT_INVALID",
+                })),
+            )
+                .into_response();
+        }
+    };
+    if draft.skill_id != technology || draft.capability != technology {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!(
+                    "skill proposal must use skillId {technology} and capability {technology}"
+                ),
+                "code": "SKILL_PROPOSAL_INVALID",
+            })),
+        )
+            .into_response();
+    }
+    let mut proposal = factory_native::output_contracts::SkillProposal {
+        schema: draft.schema,
+        skill_id: draft.skill_id,
+        name: draft.name,
+        description: draft.description,
+        capability: draft.capability,
+        compatibility: draft.compatibility,
+        sections: draft.sections,
+        source_refs: draft.source_refs,
+        provenance: draft.provenance,
+        license: draft.license,
+        review_after: draft.review_after,
+        content_sha256: String::new(),
+        supersedes_revision_id: draft.supersedes_revision_id,
+    };
+    proposal.content_sha256 = proposal.canonical_content_sha256();
+    let encoded = match serde_json::to_vec(&proposal) {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("skill proposal encoding failed: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    let proposal = match factory_native::output_contracts::decode_typed::<
+        factory_native::output_contracts::SkillProposal,
+    >("librarian", "skill-author", &encoded)
+    {
+        Ok(proposal) => proposal,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": error.to_string(),
+                    "code": "SKILL_PROPOSAL_INVALID",
+                })),
+            )
+                .into_response();
+        }
+    };
+    let revision = match factory_native::skill_registry::validate_skill_proposal(
+        &proposal,
+        &policy,
+        &persisted_packs,
+        &project_license_policy,
+        &facts,
+        &now.to_rfc3339(),
+    ) {
+        Ok(revision) => revision,
+        Err(error) => return api_error(Error::SkillRegistry(error)),
+    };
+    let saved = match app.db.save_skill_revision(&revision).await {
+        Ok(saved) => saved,
+        Err(error) => return api_error(error),
+    };
+    Json(json!({
+        "revision": saved,
+        "proposal": proposal,
+        "usage": {
+            "inputTokens": result.input_tokens,
+            "outputTokens": result.output_tokens,
+            "totalTokens": result.total_tokens,
+            "costMicros": result.cost_micros,
+            "usageKnown": result.usage_known,
+        },
     }))
     .into_response()
 }

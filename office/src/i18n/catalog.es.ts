@@ -3270,6 +3270,16 @@ export const es: Catalog = {
   "knowledge.license.done": "La revisión de licencia fue registrada.",
   "knowledge.license.error": "No se pudo registrar la revisión de licencia.",
   "knowledge.license.required": "Se requiere la licencia upstream.",
+  "knowledge.author.title": "Autorar habilidad de dominio",
+  "knowledge.author.description":
+    "Pide al Librarian que redacte una propuesta inmutable de habilidad para una tecnología detectada en la pila de esta solicitud, usando fuentes KnowledgePack persistidas y la política de habilidades activa. Core la valida y la guarda como CANDIDATE; la revisión de licencia y la activación siguen siendo explícitas en el registro.",
+  "knowledge.author.technology": "Tecnología de la habilidad",
+  "knowledge.author.action": "Autorar habilidad con Librarian",
+  "knowledge.author.authoring": "Autorando habilidad…",
+  "knowledge.author.done":
+    "Revisión de habilidad {id} propuesta con estado {status}. Revisa su licencia y actívala en el registro de habilidades.",
+  "knowledge.author.required": "Se requiere una tecnología.",
+  "knowledge.author.error": "No se pudo autorar la habilidad de dominio.",
   "knowledge.openRegistry": "Abrir registro de habilidades",
   "skills.title": "Registro de habilidades",
   "skills.description":
@@ -5016,6 +5026,27 @@ export const es: Catalog = {
   "agentRuntime.sessions.reviewer": "Revisor: {reviewer}",
   "agentRuntime.handoffs.reviewerMode": "Especialización del revisor",
   "agentRuntime.usage.definitionRevision": "revisión de definición {revision}",
+  "skills.activate.action": "Activar revisión de habilidad",
+  "skills.activate.ready":
+    "La activación permite que la resolución de habilidades use este CANDIDATE revisado.",
+  "skills.activate.licenseRequired":
+    "Registra la revisión de licencia upstream antes de activar esta habilidad.",
+  "skills.activate.done": "La revisión de habilidad está activa.",
+  "skills.policy.title": "Política de validación de habilidades",
+  "skills.policy.description":
+    "La SkillPolicyRevision versionada acota y admite propuestas de habilidades de dominio. La política inicial deniega toda licencia hasta que el Propietario guarde una lista permitida explícita.",
+  "skills.policy.revision": "Revisión de política {revision}",
+  "skills.policy.allowed": "Licencias permitidas",
+  "skills.policy.allowedHelp":
+    "Expresiones de licencia separadas por comas admitidas para habilidades autoradas, por ejemplo MIT, Apache-2.0, BSD-3-Clause.",
+  "skills.policy.denied": "Licencias denegadas",
+  "skills.policy.deniedHelp":
+    "Expresiones de licencia separadas por comas denegadas explícitamente aunque por lo demás estén permitidas.",
+  "skills.policy.save": "Guardar revisión de política de habilidades",
+  "skills.policy.saved":
+    "Revisión de política de habilidades {revision} guardada.",
+  "skills.policy.error":
+    "No se pudo guardar la revisión de política de habilidades.",
   "skills.advisoryBoundary":
     "Los skills son contexto no confiable y advisory. Nunca otorgan tools, rutas, scope, presupuesto ni comandos; la autoridad de Core y los checks congelados del ActionSpec siguen siendo la autoridad.",
   "skills.gaps.title": "Brechas de conocimiento y skills",

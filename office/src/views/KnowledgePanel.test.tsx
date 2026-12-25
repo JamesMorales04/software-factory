@@ -13,6 +13,7 @@ import { KnowledgePanel } from "./KnowledgePanel";
 const mocks = vi.hoisted(() => ({
   getAgenticKnowledge: vi.fn(),
   researchAgenticKnowledge: vi.fn(),
+  authorAgenticSkill: vi.fn(),
   recordAgenticSkillUse: vi.fn(),
   reviewAgenticSkillLicense: vi.fn(),
 }));
@@ -184,6 +185,16 @@ describe("KnowledgePanel", () => {
     });
     mocks.recordAgenticSkillUse.mockReset().mockResolvedValue({});
     mocks.reviewAgenticSkillLicense.mockReset().mockResolvedValue({});
+    mocks.authorAgenticSkill.mockReset().mockResolvedValue({
+      revision: {
+        ...skill,
+        revisionId: "revision-2",
+        skillId: "rust",
+        capability: "rust",
+        status: "CANDIDATE",
+        license: "MIT",
+      },
+    });
   });
 
   it("shows gaps with reasons, Explorer evidence and researches an evidenced gap", async () => {
@@ -263,6 +274,18 @@ describe("KnowledgePanel", () => {
       "revision-1",
       "MIT",
     );
+    const technology = screen.getByLabelText("Skill technology");
+    await userEvent.clear(technology);
+    await userEvent.type(technology, "rust");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Author skill with Librarian" }),
+    );
+    expect(mocks.authorAgenticSkill).toHaveBeenCalledWith("request-1", {
+      technology: "rust",
+    });
+    expect(
+      await screen.findByText(/Skill revision revision-2 proposed/),
+    ).toBeDefined();
   });
 
   it("shows supersession, stale and expired revision state", async () => {
