@@ -109,6 +109,16 @@ const REVIEWED_SUBSTRATE: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
 ];
 
+// Trusted referrers for deriver-less stdenv helpers at the reviewed pin.
+// A valid closure may contain only the stdenv referrer (for example a devenv
+// profile that does not materialise a separate nix-shell-env wrapper); every
+// observed referrer must still be one of these exact reviewed roots.
+const TRUSTED_HELPER_REFERRERS: &[(&str, &str, &str)] = &[(
+    REVIEWED_PIN,
+    "/nix/store/lfwfj17y9fpjb73nsj2m35rmkh587a0x-stdenv-linux",
+    "/nix/store/xp720k4l3krsg7fjdjhpv45300ghgr6s-nix-shell-env",
+)];
+
 // (pin, path, name, narHash, referrerSetSha256, legacy)
 const APPROVED_HELPERS: &[(&str, &str, &str, &str, &str, bool)] = &[
     (
@@ -372,13 +382,40 @@ fn is_regular_file(path: &str) -> bool {
         && !Path::new(path).is_symlink()
 }
 
+fn helper_referrer_paths<'a>(manifest: &'a [ClosureEntry], path: &str) -> Vec<&'a str> {
+    let mut referrers: Vec<&str> = manifest
+        .iter()
+        .filter(|entry| entry.references.iter().any(|reference| reference == path))
+        .map(|entry| entry.path.as_str())
+        .collect();
+    referrers.sort();
+    referrers
+}
+
+fn trusted_helper_referrers(pin: &str) -> Option<(&'static str, &'static str)> {
+    TRUSTED_HELPER_REFERRERS
+        .iter()
+        .find(|(entry_pin, _, _)| *entry_pin == pin)
+        .map(|(_, stdenv, shell)| (*stdenv, *shell))
+}
+
 fn classify_helpers(
     pin: &str,
     manifest: &[ClosureEntry],
     exclude: &BTreeSet<String>,
 ) -> Result<(Vec<String>, Vec<Value>), EnvironmentError> {
+    classify_helpers_with(pin, manifest, exclude, is_regular_file)
+}
+
+fn classify_helpers_with(
+    pin: &str,
+    manifest: &[ClosureEntry],
+    exclude: &BTreeSet<String>,
+    regular_file: impl Fn(&str) -> bool,
+) -> Result<(Vec<String>, Vec<Value>), EnvironmentError> {
     let mut approved = Vec::new();
     let mut rejected = Vec::new();
+    let trusted_referrers = trusted_helper_referrers(pin);
     for entry in manifest {
         let path = entry.path.as_str();
         if exclude.contains(path) {
@@ -387,13 +424,13 @@ fn classify_helpers(
         if !entry.deriver.trim().is_empty() {
             continue;
         }
-        let Some((_name, nar_hash, referrer_hash, legacy)) = helper_identity(pin, path) else {
+        let Some((_name, nar_hash, _referrer_hash, legacy)) = helper_identity(pin, path) else {
             rejected.push(json!({
                 "storePath": path,
                 "narHash": entry.nar_hash,
                 "narSize": entry.nar_size,
                 "referrerSetSha256": helper_referrer_set_sha256(manifest, path)?,
-                "regularFile": is_regular_file(path),
+                "regularFile": regular_file(path),
             }));
             continue;
         };
@@ -401,10 +438,14 @@ fn classify_helpers(
             approved.push(path.to_owned());
             continue;
         }
-        if entry.nar_hash == nar_hash
-            && helper_referrer_set_sha256(manifest, path)? == referrer_hash
-            && is_regular_file(path)
-        {
+        let referrers = helper_referrer_paths(manifest, path);
+        let referrers_trusted = trusted_referrers.is_some_and(|(stdenv, shell)| {
+            referrers.iter().any(|referrer| *referrer == stdenv)
+                && referrers
+                    .iter()
+                    .all(|referrer| *referrer == stdenv || *referrer == shell)
+        });
+        if entry.nar_hash == nar_hash && referrers_trusted && regular_file(path) {
             approved.push(path.to_owned());
         } else {
             rejected.push(json!({
@@ -412,7 +453,7 @@ fn classify_helpers(
                 "narHash": entry.nar_hash,
                 "narSize": entry.nar_size,
                 "referrerSetSha256": helper_referrer_set_sha256(manifest, path)?,
-                "regularFile": is_regular_file(path),
+                "regularFile": regular_file(path),
             }));
         }
     }
@@ -911,5 +952,52 @@ mod tests {
     fn wildcard_names_are_not_accepted_by_reviewed_lookup() {
         assert!(wildcard_name("foo*"));
         assert!(!wildcard_name("foo"));
+    }
+
+    fn helper_manifest(referrer: &str) -> Vec<ClosureEntry> {
+        vec![
+            ClosureEntry {
+                path: "/nix/store/cickvswrvann041nqxb0rxilc46svw1n-prune-libtool-files.sh".into(),
+                nar_hash: "sha256-0DC4P4/oI7F2AJ/9K6MUMNP818Ol4i+fvpJt3D2HyJs=".into(),
+                nar_size: 1072,
+                deriver: String::new(),
+                references: Vec::new(),
+            },
+            ClosureEntry {
+                path: referrer.into(),
+                nar_hash: "sha256-test".into(),
+                nar_size: 1,
+                deriver: "/nix/store/test.drv".into(),
+                references: vec![
+                    "/nix/store/cickvswrvann041nqxb0rxilc46svw1n-prune-libtool-files.sh".into(),
+                ],
+            },
+        ]
+    }
+
+    #[test]
+    fn approved_helper_accepts_a_trusted_referrer_subset() {
+        let stdenv = "/nix/store/lfwfj17y9fpjb73nsj2m35rmkh587a0x-stdenv-linux";
+        let manifest = helper_manifest(stdenv);
+        let (approved, rejected) =
+            classify_helpers_with(REVIEWED_PIN, &manifest, &BTreeSet::new(), |_| true).unwrap();
+        assert_eq!(approved.len(), 1);
+        assert!(rejected.is_empty());
+    }
+
+    #[test]
+    fn approved_helper_rejects_untrusted_referrer_and_wrong_nar() {
+        let untrusted = helper_manifest("/nix/store/attacker-shell-env");
+        let (approved, rejected) =
+            classify_helpers_with(REVIEWED_PIN, &untrusted, &BTreeSet::new(), |_| true).unwrap();
+        assert!(approved.is_empty());
+        assert_eq!(rejected.len(), 1);
+
+        let mut wrong = helper_manifest("/nix/store/lfwfj17y9fpjb73nsj2m35rmkh587a0x-stdenv-linux");
+        wrong[0].nar_hash = "sha256-wrong".into();
+        let (approved, rejected) =
+            classify_helpers_with(REVIEWED_PIN, &wrong, &BTreeSet::new(), |_| true).unwrap();
+        assert!(approved.is_empty());
+        assert_eq!(rejected.len(), 1);
     }
 }
