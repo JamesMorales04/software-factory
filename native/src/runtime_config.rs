@@ -456,12 +456,13 @@ impl RuntimeConfig {
                 .filter(|value| !value.is_empty())
                 .collect();
         }
-        if !config
-            .environment_builder
-            .platforms
-            .contains(&config.environment_builder.default_platform)
-            && env("FACTORY_ENVIRONMENT_BUILDER_DEFAULT_PLATFORM").is_some()
-            || env("FACTORY_ENVIRONMENT_BUILDER_PLATFORM").is_some()
+        let platform_env_set = env("FACTORY_ENVIRONMENT_BUILDER_DEFAULT_PLATFORM").is_some()
+            || env("FACTORY_ENVIRONMENT_BUILDER_PLATFORM").is_some();
+        if platform_env_set
+            && !config
+                .environment_builder
+                .platforms
+                .contains(&config.environment_builder.default_platform)
         {
             config
                 .environment_builder
@@ -623,6 +624,31 @@ mod tests {
         assert!(validate_platform_token("x86_64-windows").is_ok());
         assert!(validate_platform_token("linux").is_err());
         assert!(validate_platform_token("x86_64-linux-extra").is_err());
+    }
+
+    #[test]
+    fn env_default_platform_in_platforms_is_not_duplicated() {
+        // Compose sets FACTORY_ENVIRONMENT_BUILDER_PLATFORM=x86_64-linux while
+        // the default platforms list already contains it. The override must not
+        // append the same token again (which fails validation and blocks every
+        // runtime/project operation).
+        let config = RuntimeConfig::resolve(
+            None,
+            &env(&[("FACTORY_ENVIRONMENT_BUILDER_PLATFORM", "x86_64-linux")]),
+        )
+        .unwrap();
+        assert_eq!(config.environment_builder.default_platform, "x86_64-linux");
+        assert_eq!(config.environment_builder.platforms, vec!["x86_64-linux"]);
+
+        let added = RuntimeConfig::resolve(
+            None,
+            &env(&[("FACTORY_ENVIRONMENT_BUILDER_PLATFORM", "aarch64-linux")]),
+        )
+        .unwrap();
+        assert_eq!(
+            added.environment_builder.platforms,
+            vec!["x86_64-linux", "aarch64-linux"]
+        );
     }
 
     #[test]
