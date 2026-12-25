@@ -270,6 +270,48 @@ async fn prepare_with_facts<P: AgentProvider>(
             "the frozen output-byte bound is zero".into(),
         ));
     }
+    // Retrying a preparation that failed after dispatching a role handoff must
+    // not reuse an unfinished handoff/session that may be frozen to an older
+    // prompt bundle (for example after a Core deploy). Close the unfinished
+    // attempt and rotate the role session; a new handoff key scopes the next
+    // attempt. Completed Triage/Spec handoffs are preserved and reused.
+    let triage_retry_scope = rotate_incomplete_preparation_handoff(
+        database,
+        &facts,
+        "triage",
+        HandoffTask::Triage,
+        config.actor,
+    )
+    .await?;
+    let planner_retry_scope = if database
+        .agent_latest_work_graph_revision(&campaign_id)
+        .await?
+        .is_none()
+    {
+        rotate_incomplete_preparation_handoff(
+            database,
+            &facts,
+            "planner",
+            HandoffTask::Plan,
+            config.actor,
+        )
+        .await?
+    } else {
+        None
+    };
+    let spec_retry_scope =
+        if config.spec_required && database.agent_campaign_spec(&campaign_id).await.is_err() {
+            rotate_incomplete_preparation_handoff(
+                database,
+                &facts,
+                "spec_manager",
+                HandoffTask::Specify,
+                config.actor,
+            )
+            .await?
+        } else {
+            None
+        };
     let policy = database.agent_scheduler_policy().await?;
     let ttl = chrono::Duration::seconds(i64::from(policy.handoff_ttl_seconds));
     let sessions = database.agent_campaign_sessions(&campaign_id).await?;
@@ -320,25 +362,23 @@ async fn prepare_with_facts<P: AgentProvider>(
         &snapshot,
     )
     .await?;
-    let triage_key =
-        role_handoff_idempotency_key(&facts.campaign_id, "triage", HandoffTask::Triage, None);
     let completed_triage = database
-        .agent_handoff_lookup(
-            &facts.campaign_id,
-            "lead",
-            "triage",
-            HandoffTask::Triage,
-            &triage_key,
-        )
+        .agent_campaign_handoffs(&facts.campaign_id)
         .await?
-        .filter(|receipt| receipt.state == HandoffState::Completed);
+        .into_iter()
+        .filter(|handoff| {
+            handoff.envelope.from_role == "lead"
+                && handoff.envelope.to_role == "triage"
+                && handoff.envelope.task == HandoffTask::Triage
+                && handoff.state == HandoffState::Completed
+        })
+        .last();
     let triage = if let Some(receipt) = completed_triage {
         // Resume a preparation that already finished Triage but failed before
         // freezing its WorkGraph: reuse the durable verdict instead of calling
         // the triage model or re-completing a terminal handoff.
-        let (_verdict, output_json) = database
-            .role_verdict_with_output(&receipt.handoff_id)
-            .await?;
+        let handoff_id = receipt.envelope.handoff_id;
+        let (_verdict, output_json) = database.role_verdict_with_output(&handoff_id).await?;
         let model: AgenticTriageModel = serde_json::from_str(&output_json).map_err(|_| {
             AgentCampaignError::Topology(
                 "the completed triage verdict output is not decodable".into(),
@@ -346,7 +386,7 @@ async fn prepare_with_facts<P: AgentProvider>(
         })?;
         let mut outcome = merge_model_decision(triage(&config.triage_signals), &model);
         promote_triage_floor(&mut outcome, config.route_floor);
-        handoff_ids.push(receipt.handoff_id);
+        handoff_ids.push(handoff_id);
         crate::agent_runtime::TriageRun {
             model,
             outcome,
@@ -367,7 +407,7 @@ async fn prepare_with_facts<P: AgentProvider>(
             Vec::new(),
             None,
             None,
-            None,
+            triage_retry_scope.as_deref(),
             ttl,
         )
         .await?;
@@ -506,7 +546,7 @@ async fn prepare_with_facts<P: AgentProvider>(
                 Vec::new(),
                 None,
                 None,
-                None,
+                planner_retry_scope.as_deref(),
                 ttl,
             )
             .await?;
@@ -641,7 +681,7 @@ async fn prepare_with_facts<P: AgentProvider>(
             Vec::new(),
             Some(graph_revision),
             Some(graph_revision),
-            None,
+            spec_retry_scope.as_deref(),
             ttl,
         )
         .await?;
@@ -867,6 +907,99 @@ fn role_handoff_idempotency_key(
 /// must be this target-role bound rather than the campaign-wide handoff cap.
 fn handoff_output_bound(output_tokens: u32, max_handoff_bytes: u32) -> u32 {
     output_tokens.saturating_mul(4).min(max_handoff_bytes)
+}
+
+/// Close an unfinished preparation handoff for `role` and rotate its session so
+/// a retry starts a fresh attempt (including a fresh prompt-bundle freeze). A
+/// Completed handoff is left untouched; callers resume its durable verdict or
+/// artifact instead of paying for another model call. Returns the idempotency
+/// scope for the next handoff attempt.
+async fn rotate_incomplete_preparation_handoff(
+    database: &Database,
+    facts: &AgentCampaignFactsView,
+    role: &str,
+    task: HandoffTask,
+    actor: &str,
+) -> Result<Option<String>, AgentCampaignError> {
+    let handoffs = database.agent_campaign_handoffs(&facts.campaign_id).await?;
+    let matching = handoffs
+        .into_iter()
+        .filter(|handoff| handoff.envelope.to_role == role && handoff.envelope.task == task)
+        .collect::<Vec<_>>();
+    let Some(latest) = matching.last() else {
+        return Ok(None);
+    };
+    if latest.state == HandoffState::Completed {
+        return Ok(None);
+    }
+    for handoff in &matching {
+        if matches!(
+            handoff.state,
+            HandoffState::Created
+                | HandoffState::Validated
+                | HandoffState::Dispatched
+                | HandoffState::Accepted
+                | HandoffState::Running
+        ) {
+            database
+                .cancel_agent_handoff(
+                    &facts.campaign_id,
+                    &handoff.envelope.handoff_id,
+                    actor,
+                    "preparation retry supersedes an unfinished handoff",
+                )
+                .await?;
+        }
+    }
+    if let Some(session) = database
+        .latest_agent_session(&facts.campaign_id, role)
+        .await?
+    {
+        let current = database.agent_session(&session.session_id).await?;
+        if matches!(
+            current.state.as_str(),
+            "PENDING" | "STARTING" | "ACTIVE" | "IDLE"
+        ) {
+            database
+                .transition_agent_session(&current.session_id, "CANCELLED")
+                .await?;
+        }
+        let fresh = database
+            .open_agent_session(crate::db::NewAgentSession {
+                campaign_id: &facts.campaign_id,
+                operation_id: &facts.operation_id,
+                role,
+                identity_id: &current.identity_id,
+                principal_id: &current.principal_id,
+                role_definition_revision: crate::agent_runtime::ROLE_DEFINITION_REVISION,
+                route_revision: current.route_revision,
+                tool_pack: &current.tool_pack,
+                provider: &current.provider,
+                model: &current.model,
+                state: "STARTING",
+            })
+            .await?;
+        let fresh = database
+            .transition_agent_session(&fresh.session_id, "ACTIVE")
+            .await?;
+        database
+            .record_agent_runtime_event(
+                &facts.campaign_id,
+                &facts.operation_id,
+                "SESSION_ACTIVATED",
+                serde_json::json!({
+                    "role": role,
+                    "sessionId": fresh.session_id,
+                    "routeRevision": fresh.route_revision,
+                    "rotatedFrom": current.session_id,
+                    "reason": "preparation_retry",
+                }),
+                actor,
+            )
+            .await?;
+    }
+    let next_attempt = matching.len().saturating_add(1);
+    Ok(Some(format!("prepare-attempt-{next_attempt}")))
 }
 
 fn promote_triage_floor(outcome: &mut TriageDecision, floor: Option<ChangeRoute>) {
@@ -1688,6 +1821,137 @@ mod tests {
             vec!["planner-model"],
             "the durable triage verdict is reused"
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn preparation_retry_rotates_an_unfinished_role_handoff_and_session() {
+        let (path, db) = fixture("factory-agent-campaign-retry-rotate").await;
+        ready_campaign(&db).await;
+        let first = FakeAgentProvider::new()
+            .respond("fake-triage", "triage-model", triage_json())
+            .fail(
+                "fake-planner",
+                "planner-model",
+                "transient provider transport failure",
+            );
+        let error = prepare_campaign_roles(
+            &db,
+            &first,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: triage_signals(),
+                spec_required: true,
+                route_floor: None,
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, AgentCampaignError::Runtime(_)),
+            "the first preparation fails at the planner call: {error:?}"
+        );
+        let old_sessions = db.agent_campaign_sessions("campaign-1").await.unwrap();
+        let old_triage = old_sessions
+            .iter()
+            .find(|session| session.role == "triage")
+            .unwrap()
+            .clone();
+        let old_planner = old_sessions
+            .iter()
+            .find(|session| session.role == "planner")
+            .unwrap()
+            .clone();
+        let handoffs = db.agent_campaign_handoffs("campaign-1").await.unwrap();
+        let failed_planner_handoff = handoffs
+            .iter()
+            .find(|handoff| handoff.envelope.task == HandoffTask::Plan)
+            .unwrap()
+            .envelope
+            .handoff_id
+            .clone();
+        assert_eq!(
+            handoffs
+                .iter()
+                .find(|handoff| handoff.envelope.task == HandoffTask::Plan)
+                .unwrap()
+                .state,
+            HandoffState::Running
+        );
+
+        let second = provider();
+        let preparation = prepare_campaign_roles(
+            &db,
+            &second,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: triage_signals(),
+                spec_required: true,
+                route_floor: None,
+                actor: "owner",
+            },
+        )
+        .await
+        .expect("a retry closes the unfinished attempt and completes preparation");
+        assert_eq!(preparation.stage, "IMPLEMENTATION");
+        assert_eq!(
+            second.models_used(),
+            vec!["planner-model", "spec-model"],
+            "the completed triage verdict is reused on retry"
+        );
+
+        let handoffs = db.agent_campaign_handoffs("campaign-1").await.unwrap();
+        let cancelled = handoffs
+            .iter()
+            .find(|handoff| handoff.envelope.handoff_id == failed_planner_handoff)
+            .unwrap();
+        assert_eq!(cancelled.state, HandoffState::Cancelled);
+        let planner_handoffs = handoffs
+            .iter()
+            .filter(|handoff| handoff.envelope.task == HandoffTask::Plan)
+            .collect::<Vec<_>>();
+        assert_eq!(planner_handoffs.len(), 2);
+        assert_eq!(planner_handoffs[1].state, HandoffState::Completed);
+        assert_ne!(
+            planner_handoffs[1].envelope.idempotency_key,
+            planner_handoffs[0].envelope.idempotency_key
+        );
+
+        let sessions = db.agent_campaign_sessions("campaign-1").await.unwrap();
+        assert_eq!(
+            sessions
+                .iter()
+                .filter(|session| session.role == "triage")
+                .count(),
+            1,
+            "the completed triage session is preserved"
+        );
+        assert_eq!(
+            sessions
+                .iter()
+                .find(|session| session.session_id == old_triage.session_id)
+                .unwrap()
+                .state,
+            "ACTIVE"
+        );
+        assert_eq!(
+            sessions
+                .iter()
+                .find(|session| session.session_id == old_planner.session_id)
+                .unwrap()
+                .state,
+            "CANCELLED"
+        );
+        let new_planner = sessions
+            .iter()
+            .filter(|session| session.role == "planner")
+            .max_by(|left, right| left.created_at.cmp(&right.created_at))
+            .unwrap();
+        assert_ne!(new_planner.session_id, old_planner.session_id);
+        assert_eq!(new_planner.state, "ACTIVE");
         let _ = std::fs::remove_file(path);
     }
 
