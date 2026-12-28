@@ -1282,7 +1282,7 @@ mod tests {
             "INSERT INTO lead_requests
              (id,project_id,action_id,delegation_id,objective,request_hash,
               project_config_hash,state,created_at,updated_at)
-             VALUES (?1,?2,?3,?4,'bounded objective','hash','hash','FROZEN',?5,?5)",
+             VALUES (?1,?2,?3,?4,'bounded objective','hash','hash','RUNNING',?5,?5)",
         )
         .bind(&lead_id)
         .bind(&project.id)
