@@ -18078,7 +18078,7 @@ impl PlannerWorkGraphFailure {
 
 fn planner_repair_instruction(attempt: usize, error: &str) -> String {
     format!(
-        "The previous WorkGraph was rejected by Core: {error}. Return a corrected WorkGraph. If independent units share a write path, add a dependency between them or merge them into one unit. Do not change the objective, allowed paths or scope. This is Planner repair attempt {attempt}."
+        "The previous WorkGraph was rejected by Core: {error}. Return a corrected WorkGraph. Every WorkUnit must implement a concrete change; do not create verification-only units because Core owns verification through frozen checks, the independent verifier and the Gate. If independent units share a write path, add a dependency between them or merge them into one unit. Each unit may depend on at most one accepted parent candidate. Do not change the objective, allowed paths or scope. This is Planner repair attempt {attempt}."
     )
 }
 

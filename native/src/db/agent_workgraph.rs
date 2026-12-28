@@ -209,8 +209,11 @@ impl Database {
         let rows = sqlx::query::query(
             "SELECT w.unit_id,w.sequence,w.status,w.unit_spec_json,w.depends_on_json,
                     w.run_id,w.attempt_id,w.candidate_id,w.updated_at,
-                    c.commit_sha,c.tree_sha
+                    c.commit_sha,c.tree_sha,
+                    COALESCE(aps.base_commit,
+                             json_extract(w.unit_spec_json,'$.base_commit')) AS base_commit
              FROM agent_campaign_work_units w
+             LEFT JOIN attempt_specs aps ON aps.attempt_id=w.attempt_id
              LEFT JOIN candidates c ON c.id=w.candidate_id
              WHERE w.campaign_id=?1
              ORDER BY w.sequence,w.unit_id",
@@ -222,15 +225,8 @@ impl Database {
         for row in rows {
             let unit_id: String = row.try_get("unit_id")?;
             let depends_json: String = row.try_get("depends_on_json")?;
-            let unit_spec_json: String = row.try_get("unit_spec_json")?;
-            let base_commit = serde_json::from_str::<serde_json::Value>(&unit_spec_json)
-                .ok()
-                .and_then(|value| {
-                    value
-                        .get("base_commit")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                })
+            let base_commit: String = row
+                .try_get::<Option<String>, _>("base_commit")?
                 .unwrap_or_default();
             let status: String = row.try_get("status")?;
             tasks.push(super::LeadTaskRecord {
@@ -424,6 +420,15 @@ impl Database {
             if unit.paths.is_empty() {
                 return Err(Error::Validation(format!(
                     "agent WorkGraph unit {} has no paths",
+                    unit.id
+                )));
+            }
+            crate::agentic::validate_work_unit_contract(unit).map_err(|detail| {
+                Error::Validation(format!("AGENT_WORKGRAPH_UNIT_INVALID: {detail}"))
+            })?;
+            if unit.depends_on.len() > 1 {
+                return Err(Error::Validation(format!(
+                    "AGENT_WORKGRAPH_UNIT_INVALID: agent WorkGraph unit {} has multiple dependencies; an explicit integrated candidate is required",
                     unit.id
                 )));
             }
@@ -883,7 +888,7 @@ pub(super) async fn schedule_ready_agent_units_tx(
     .bind(campaign_id)
     .fetch_optional(&mut *connection)
     .await?;
-    let Some((action_id, base_commit)) = root else {
+    let Some((action_id, root_base_commit)) = root else {
         return Err(Error::Validation(
             "agent WorkGraph Campaign has no frozen root ActionSpec".into(),
         ));
@@ -905,24 +910,63 @@ pub(super) async fn schedule_ready_agent_units_tx(
         let depends_json: String = row.try_get("depends_on_json")?;
         let depends: Vec<String> = serde_json::from_str(&depends_json)
             .map_err(|_| Error::Validation("agent work unit dependencies".into()))?;
-        let mut ready = true;
-        for dependency in depends {
-            let status: Option<(String,)> = sqlx::query_as::query_as(
-                "SELECT status FROM agent_campaign_work_units
-                 WHERE campaign_id=?1 AND unit_id=?2",
-            )
-            .bind(campaign_id)
-            .bind(&dependency)
-            .fetch_optional(&mut *connection)
-            .await?;
-            if status.is_none_or(|(status,)| status != "SUCCEEDED") {
-                ready = false;
-                break;
+        let base_commit = match depends.as_slice() {
+            [] => root_base_commit.clone(),
+            [dependency] => {
+                let dependency_row: Option<(String, Option<String>)> = sqlx::query_as::query_as(
+                    "SELECT status,candidate_id FROM agent_campaign_work_units
+                     WHERE campaign_id=?1 AND unit_id=?2",
+                )
+                .bind(campaign_id)
+                .bind(dependency)
+                .fetch_optional(&mut *connection)
+                .await?;
+                let Some((status, Some(candidate_id))) = dependency_row else {
+                    continue;
+                };
+                if status != "SUCCEEDED" {
+                    continue;
+                }
+                let accepted: Option<(String,)> = sqlx::query_as::query_as(
+                    "SELECT c.commit_sha FROM candidates c
+                     JOIN gate_decisions_current gd ON gd.candidate_id=c.id
+                     WHERE c.id=?1 AND gd.outcome='ACCEPTED'",
+                )
+                .bind(&candidate_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+                let Some((commit_sha,)) = accepted else {
+                    continue;
+                };
+                if commit_sha.trim().is_empty() {
+                    return Err(Error::Validation(format!(
+                        "agent WorkGraph dependency {dependency} has an empty accepted candidate base"
+                    )));
+                }
+                commit_sha
             }
-        }
-        if !ready {
-            continue;
-        }
+            _ => {
+                return Err(Error::Validation(format!(
+                    "agent WorkGraph unit {unit_id} has multiple dependencies; an explicit integrated candidate is required"
+                )));
+            }
+        };
+        let (attempt_spec_json, attempt_spec_sha256) = if depends.is_empty() {
+            (unit_spec_json, unit_spec_sha256)
+        } else {
+            // A dependent unit builds on the accepted parent candidate, not on
+            // the root base. The frozen WorkUnit row stays immutable; the
+            // derived attempt ActionSpec carries the inherited base commit and
+            // a matching digest so Worker, candidate, verifier and reviewer
+            // bindings all agree on the exact base.
+            let mut spec: crate::db::ActionSpec = serde_json::from_str(&unit_spec_json)
+                .map_err(|_| Error::Validation("stored agent work unit ActionSpec".into()))?;
+            spec.base_commit = base_commit.clone();
+            let spec_json = serde_json::to_string(&spec)
+                .map_err(|_| Error::Validation("derived agent work unit ActionSpec".into()))?;
+            let spec_sha256 = super::sha256_hex(spec_json.as_bytes());
+            (spec_json, spec_sha256)
+        };
         let run_id = Uuid::new_v4().to_string();
         let attempt_id = Uuid::new_v4().to_string();
         sqlx::query::query("INSERT INTO runs VALUES (?1,?2,'QUEUED',?3)")
@@ -946,8 +990,8 @@ pub(super) async fn schedule_ready_agent_units_tx(
         .bind(&attempt_id)
         .bind(&action_id)
         .bind(&base_commit)
-        .bind(&unit_spec_json)
-        .bind(&unit_spec_sha256)
+        .bind(&attempt_spec_json)
+        .bind(&attempt_spec_sha256)
         .execute(&mut *connection)
         .await?;
         sqlx::query::query(
@@ -967,6 +1011,9 @@ pub(super) async fn schedule_ready_agent_units_tx(
     Ok(scheduled)
 }
 
+/// Candidate recording is not acceptance. Attach the candidate identity for
+/// traceability but leave the unit RUNNING and keep dependents PENDING until
+/// the deterministic Gate records ACCEPTED through `apply_gate_outcome_tx`.
 pub(super) async fn advance_agent_work_unit_tx(
     connection: &mut SqliteConnection,
     attempt_id: &str,
@@ -983,9 +1030,8 @@ pub(super) async fn advance_agent_work_unit_tx(
     let now = Utc::now().to_rfc3339();
     sqlx::query::query(
         "UPDATE agent_campaign_work_units
-         SET status='SUCCEEDED',candidate_id=(SELECT id FROM candidates WHERE attempt_id=?1),
-             updated_at=?2
-         WHERE campaign_id=?3 AND unit_id=?4",
+         SET candidate_id=(SELECT id FROM candidates WHERE attempt_id=?1),updated_at=?2
+         WHERE campaign_id=?3 AND unit_id=?4 AND status='RUNNING'",
     )
     .bind(attempt_id)
     .bind(&now)
@@ -994,6 +1040,90 @@ pub(super) async fn advance_agent_work_unit_tx(
     .execute(&mut *connection)
     .await?;
     Ok(Some(campaign_id))
+}
+
+/// Gate-decision hook. Only a deterministic Gate ACCEPTED decision may mark
+/// its WorkGraph unit SUCCEEDED and schedule ready dependents; pending Gate
+/// decisions, REPAIR_REQUIRED and every other non-accepted outcome leave the
+/// unit and dependents unchanged.
+pub(super) async fn apply_gate_outcome_tx(
+    connection: &mut SqliteConnection,
+    candidate_id: &str,
+    outcome: &str,
+) -> Result<(), Error> {
+    if outcome != "ACCEPTED" {
+        return Ok(());
+    }
+    let current: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT outcome FROM gate_decisions_current WHERE candidate_id=?1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if current.as_ref().map(|(outcome,)| outcome.as_str()) != Some("ACCEPTED") {
+        return Ok(());
+    }
+    let direct: Option<(String, String)> = sqlx::query_as::query_as(
+        "SELECT w.campaign_id,w.unit_id
+         FROM candidates c
+         JOIN attempts a ON a.id=c.attempt_id
+         JOIN agent_campaign_work_units w ON w.attempt_id=a.id
+         WHERE c.id=?1
+         LIMIT 1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let unit = if let Some(unit) = direct {
+        Some(unit)
+    } else {
+        let repair: Option<(String, String)> = sqlx::query_as::query_as(
+            "SELECT rp.campaign_id,rp.work_unit_id FROM agent_repair_packets rp
+             WHERE rp.result_candidate_id=?1
+             LIMIT 1",
+        )
+        .bind(candidate_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+        if repair.is_some() {
+            repair
+        } else {
+            sqlx::query_as::query_as(
+                "SELECT w.campaign_id,w.unit_id
+                 FROM candidates c
+                 JOIN attempts a ON a.id=c.attempt_id
+                 JOIN runs r ON r.id=a.run_id
+                 JOIN agent_campaign_work_units w ON w.campaign_id=r.campaign_id
+                 JOIN candidates previous ON previous.id=w.candidate_id
+                 WHERE c.id=?1
+                   AND EXISTS (
+                     SELECT 1 FROM json_each(c.lineage_json)
+                     WHERE value=previous.commit_sha
+                   )
+                 LIMIT 1",
+            )
+            .bind(candidate_id)
+            .fetch_optional(&mut *connection)
+            .await?
+        }
+    };
+    let Some((campaign_id, unit_id)) = unit else {
+        return Ok(());
+    };
+    let now = Utc::now().to_rfc3339();
+    sqlx::query::query(
+        "UPDATE agent_campaign_work_units
+         SET status='SUCCEEDED',candidate_id=?1,updated_at=?2
+         WHERE campaign_id=?3 AND unit_id=?4 AND status IN ('RUNNING','SUCCEEDED')",
+    )
+    .bind(candidate_id)
+    .bind(&now)
+    .bind(&campaign_id)
+    .bind(&unit_id)
+    .execute(&mut *connection)
+    .await?;
+    schedule_ready_agent_units_tx(connection, &campaign_id).await?;
+    Ok(())
 }
 
 pub(super) async fn fail_agent_work_unit_tx(
@@ -1058,7 +1188,8 @@ pub(super) async fn fail_agent_work_unit_tx(
 mod tests {
     use super::*;
     use crate::agentic::{FrozenSpec, PlannedWorkUnit, ValidatedWorkGraph};
-    use crate::db::FreezeAgentCampaign;
+    use crate::db::{FreezeAgentCampaign, QualityReceiptInput, QualityRole, ReviewMechanism};
+    use crate::quality::{EvidenceKind, GateOutcome, ReceiptResult};
 
     async fn setup(db: &Database) -> AgentWorkGraphMaterialization {
         db.seed_agent_campaign_wiring_fixture().await.unwrap();
@@ -1072,7 +1203,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn freeze_only(db: &Database) {
+    async fn freeze_with_units(db: &Database, units: Vec<PlannedWorkUnit>) {
         db.freeze_agent_campaign_topology(FreezeAgentCampaign {
             campaign_id: "campaign-1",
             operation_id: "campaign-1",
@@ -1083,8 +1214,34 @@ mod tests {
         })
         .await
         .unwrap();
+        let topological_order = units.iter().map(|unit| unit.id.clone()).collect();
         let graph = ValidatedWorkGraph {
-            units: vec![
+            units,
+            assumptions: Vec::new(),
+            risks: Vec::new(),
+            topological_order,
+            graph_sha256: "a".repeat(64),
+        };
+        db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
+            .await
+            .unwrap();
+        let spec = FrozenSpec {
+            revision: 1,
+            summary: "frozen spec".into(),
+            requirements: Vec::new(),
+            assumptions: Vec::new(),
+            risks: Vec::new(),
+            spec_sha256: "b".repeat(64),
+        };
+        db.freeze_agent_campaign_spec("campaign-1", 1, 1, &spec, "owner")
+            .await
+            .unwrap();
+    }
+
+    async fn freeze_only(db: &Database) {
+        freeze_with_units(
+            db,
+            vec![
                 PlannedWorkUnit {
                     id: "unit-a".into(),
                     title: "a".into(),
@@ -1102,25 +1259,115 @@ mod tests {
                     acceptance: vec!["b passes".into()],
                 },
             ],
-            assumptions: Vec::new(),
-            risks: Vec::new(),
-            topological_order: vec!["unit-a".into(), "unit-b".into()],
-            graph_sha256: "a".repeat(64),
-        };
-        db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
+        )
+        .await;
+    }
+
+    fn deterministic_receipt(
+        spec_sha256: &str,
+        commit_sha: &str,
+        tree_sha: &str,
+        id: &str,
+        principal: &str,
+        result: ReceiptResult,
+    ) -> QualityReceiptInput {
+        QualityReceiptInput {
+            receipt_id: id.into(),
+            principal_id: principal.into(),
+            reviewer_role: None,
+            oracle_digest: String::new(),
+            environment_revision_sha256: String::new(),
+            environment_revision_seq: 0,
+            action_spec_sha256: spec_sha256.into(),
+            commit_sha: commit_sha.into(),
+            tree_sha: tree_sha.into(),
+            result,
+            evidence: EvidenceKind::Executed,
+            findings: Vec::new(),
+            mechanism: ReviewMechanism::Deterministic,
+            model_provider: String::new(),
+            model_name: String::new(),
+            model_reservation_id: String::new(),
+            model_request_sha256: String::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            cost_micros: 0,
+            usage_known: false,
+        }
+    }
+
+    async fn record_verifier_gate(
+        db: &Database,
+        candidate_id: &str,
+        spec_sha256: &str,
+        commit_sha: &str,
+        tree_sha: &str,
+        result: ReceiptResult,
+    ) -> Option<crate::db::GateRecord> {
+        let receipt = deterministic_receipt(
+            spec_sha256,
+            commit_sha,
+            tree_sha,
+            &format!("verifier-{candidate_id}"),
+            "verifier-bridge",
+            result,
+        );
+        db.record_quality_receipt(candidate_id, QualityRole::Verifier, &receipt)
+            .await
+            .unwrap()
+            .gate
+    }
+
+    async fn record_reviewer_gate(
+        db: &Database,
+        candidate_id: &str,
+        spec_sha256: &str,
+        commit_sha: &str,
+        tree_sha: &str,
+        result: ReceiptResult,
+    ) -> Option<crate::db::GateRecord> {
+        let receipt = deterministic_receipt(
+            spec_sha256,
+            commit_sha,
+            tree_sha,
+            &format!("reviewer-{candidate_id}"),
+            "reviewer-bridge",
+            result,
+        );
+        db.record_quality_receipt(candidate_id, QualityRole::Reviewer, &receipt)
+            .await
+            .unwrap()
+            .gate
+    }
+
+    async fn record_parent_candidate(
+        db: &Database,
+        unit: &AgentWorkUnitRecord,
+        candidate_id: &str,
+        commit_sha: &str,
+        tree_sha: &str,
+    ) {
+        let attempt_id = unit.attempt_id.as_deref().unwrap();
+        sqlx::query::query(
+            "INSERT INTO candidates
+             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at)
+             VALUES (?1,?2,?3,?4,?5,'worker-bridge',?6)",
+        )
+        .bind(candidate_id)
+        .bind(attempt_id)
+        .bind(&unit.unit_spec_sha256)
+        .bind(commit_sha)
+        .bind(tree_sha)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let mut tx = db.pool.begin().await.unwrap();
+        super::super::lead::advance_lead_task(&mut tx, attempt_id, commit_sha)
             .await
             .unwrap();
-        let spec = FrozenSpec {
-            revision: 1,
-            summary: "frozen spec".into(),
-            requirements: Vec::new(),
-            assumptions: Vec::new(),
-            risks: Vec::new(),
-            spec_sha256: "b".repeat(64),
-        };
-        db.freeze_agent_campaign_spec("campaign-1", 1, 1, &spec, "owner")
-            .await
-            .unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[test]
@@ -2471,35 +2718,331 @@ mod tests {
             .unwrap()
             .expect("the root bridge attempt is claimable");
         assert_eq!(lease.attempt_id, root.attempt_id.clone().unwrap());
+        let _ = std::fs::remove_file(path);
+    }
 
-        sqlx::query::query(
-            "INSERT INTO candidates
-             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at)
-             VALUES ('candidate-a',?1,?2,?3,?4,'worker-bridge',?5)",
+    #[tokio::test]
+    async fn dependent_unit_waits_for_parent_gate_acceptance_and_inherits_accepted_base() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-dependent-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        let materialized = setup(&db).await;
+        let root = materialized
+            .units
+            .iter()
+            .find(|unit| unit.unit_id == "unit-a")
+            .unwrap()
+            .clone();
+        let parent_commit = "c".repeat(40);
+        let parent_tree = "d".repeat(40);
+        record_parent_candidate(&db, &root, "candidate-a", &parent_commit, &parent_tree).await;
+
+        let units = db.agent_work_units("campaign-1").await.unwrap();
+        let root = units.iter().find(|unit| unit.unit_id == "unit-a").unwrap();
+        assert_eq!(
+            root.status, "RUNNING",
+            "candidate recording is not Gate acceptance"
+        );
+        assert_eq!(root.candidate_id.as_deref(), Some("candidate-a"));
+        let dependent = units.iter().find(|unit| unit.unit_id == "unit-b").unwrap();
+        assert_eq!(dependent.status, "PENDING");
+        assert!(dependent.attempt_id.is_none());
+        assert!(dependent.run_id.is_none());
+        let runs_before_gate: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT COUNT(*) FROM runs WHERE campaign_id='campaign-1'",
         )
-        .bind(root.attempt_id.as_deref().unwrap())
-        .bind(&root.unit_spec_sha256)
-        .bind("c".repeat(40))
-        .bind("d".repeat(40))
-        .bind(Utc::now().to_rfc3339())
-        .execute(&db.pool)
+        .fetch_one(&db.pool)
         .await
         .unwrap();
-        let mut tx = db.pool.begin().await.unwrap();
-        super::super::lead::advance_lead_task(
-            &mut tx,
-            root.attempt_id.as_deref().unwrap(),
-            &"c".repeat(40),
+        assert_eq!(runs_before_gate, 1);
+
+        assert!(
+            record_verifier_gate(
+                &db,
+                "candidate-a",
+                &root.unit_spec_sha256,
+                &parent_commit,
+                &parent_tree,
+                ReceiptResult::Pass,
+            )
+            .await
+            .is_none(),
+            "the verifier alone cannot decide the Gate"
+        );
+        let units = db.agent_work_units("campaign-1").await.unwrap();
+        assert_eq!(
+            units
+                .iter()
+                .find(|unit| unit.unit_id == "unit-a")
+                .unwrap()
+                .status,
+            "RUNNING",
+            "a verifier PASS is not the deterministic Gate decision"
+        );
+        assert_eq!(
+            units
+                .iter()
+                .find(|unit| unit.unit_id == "unit-b")
+                .unwrap()
+                .status,
+            "PENDING"
+        );
+
+        let gate = record_reviewer_gate(
+            &db,
+            "candidate-a",
+            &root.unit_spec_sha256,
+            &parent_commit,
+            &parent_tree,
+            ReceiptResult::Pass,
         )
         .await
-        .unwrap();
-        tx.commit().await.unwrap();
+        .expect("reviewer PASS decides the Gate");
+        assert_eq!(gate.outcome, GateOutcome::Accepted);
+
         let units = db.agent_work_units("campaign-1").await.unwrap();
         let root = units.iter().find(|unit| unit.unit_id == "unit-a").unwrap();
         assert_eq!(root.status, "SUCCEEDED");
+        assert_eq!(root.candidate_id.as_deref(), Some("candidate-a"));
         let dependent = units.iter().find(|unit| unit.unit_id == "unit-b").unwrap();
         assert_eq!(dependent.status, "RUNNING");
-        assert!(dependent.attempt_id.is_some());
+        let dependent_attempt = dependent
+            .attempt_id
+            .as_deref()
+            .expect("Gate acceptance schedules the dependent");
+        let (base_commit, spec_json, spec_sha256): (String, String, String) =
+            sqlx::query_as::query_as(
+                "SELECT base_commit,spec_json,spec_sha256 FROM attempt_specs WHERE attempt_id=?1",
+            )
+            .bind(dependent_attempt)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(base_commit, parent_commit);
+        let derived_spec: crate::db::ActionSpec = serde_json::from_str(&spec_json).unwrap();
+        assert_eq!(derived_spec.base_commit, parent_commit);
+        assert_eq!(
+            derived_spec.allowed_paths,
+            vec!["native/src/b.rs".to_string()]
+        );
+        assert_eq!(spec_sha256, super::super::sha256_hex(spec_json.as_bytes()));
+        let tasks = db.campaign_work_unit_tasks("campaign-1").await.unwrap();
+        let dependent_task = tasks.iter().find(|task| task.unit_id == "unit-b").unwrap();
+        assert_eq!(dependent_task.base_commit, parent_commit);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn rejected_parent_gate_does_not_succeed_unit_or_schedule_dependents() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-rejected-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        let materialized = setup(&db).await;
+        let root = materialized
+            .units
+            .iter()
+            .find(|unit| unit.unit_id == "unit-a")
+            .unwrap()
+            .clone();
+        let parent_commit = "e".repeat(40);
+        let parent_tree = "f".repeat(40);
+        record_parent_candidate(
+            &db,
+            &root,
+            "candidate-rejected",
+            &parent_commit,
+            &parent_tree,
+        )
+        .await;
+        assert!(
+            record_verifier_gate(
+                &db,
+                "candidate-rejected",
+                &root.unit_spec_sha256,
+                &parent_commit,
+                &parent_tree,
+                ReceiptResult::Pass,
+            )
+            .await
+            .is_none()
+        );
+        let gate = record_reviewer_gate(
+            &db,
+            "candidate-rejected",
+            &root.unit_spec_sha256,
+            &parent_commit,
+            &parent_tree,
+            ReceiptResult::ChangesRequested,
+        )
+        .await
+        .expect("a changes-requested reviewer decides the Gate");
+        assert_eq!(gate.outcome, GateOutcome::RepairRequired);
+
+        let units = db.agent_work_units("campaign-1").await.unwrap();
+        let root = units.iter().find(|unit| unit.unit_id == "unit-a").unwrap();
+        assert_eq!(root.status, "RUNNING");
+        assert_eq!(root.candidate_id.as_deref(), Some("candidate-rejected"));
+        let dependent = units.iter().find(|unit| unit.unit_id == "unit-b").unwrap();
+        assert_eq!(dependent.status, "PENDING");
+        assert!(dependent.attempt_id.is_none());
+        assert!(dependent.run_id.is_none());
+        let runs: i64 = sqlx::query_scalar::query_scalar(
+            "SELECT COUNT(*) FROM runs WHERE campaign_id='campaign-1'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(runs, 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn failed_parent_verifier_gate_does_not_succeed_unit_or_schedule_dependents() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-verifier-fail-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        let materialized = setup(&db).await;
+        let root = materialized
+            .units
+            .iter()
+            .find(|unit| unit.unit_id == "unit-a")
+            .unwrap()
+            .clone();
+        let parent_commit = "1".repeat(40);
+        let parent_tree = "2".repeat(40);
+        record_parent_candidate(
+            &db,
+            &root,
+            "candidate-verifier-fail",
+            &parent_commit,
+            &parent_tree,
+        )
+        .await;
+        let gate = record_verifier_gate(
+            &db,
+            "candidate-verifier-fail",
+            &root.unit_spec_sha256,
+            &parent_commit,
+            &parent_tree,
+            ReceiptResult::Fail,
+        )
+        .await
+        .expect("a failing verifier decides the Gate");
+        assert_eq!(gate.outcome, GateOutcome::RepairRequired);
+        let units = db.agent_work_units("campaign-1").await.unwrap();
+        assert_eq!(
+            units
+                .iter()
+                .find(|unit| unit.unit_id == "unit-a")
+                .unwrap()
+                .status,
+            "RUNNING"
+        );
+        let dependent = units.iter().find(|unit| unit.unit_id == "unit-b").unwrap();
+        assert_eq!(dependent.status, "PENDING");
+        assert!(dependent.attempt_id.is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn verification_only_unit_is_rejected_before_materialization() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-verify-only-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        freeze_with_units(
+            &db,
+            vec![
+                PlannedWorkUnit {
+                    id: "fix-discount-calculation".into(),
+                    title: "Fix discount calculation".into(),
+                    objective: "Implement the discount calculation fix.".into(),
+                    depends_on: Vec::new(),
+                    paths: vec!["native/src/a.rs".into()],
+                    acceptance: vec!["the discount is correct".into()],
+                },
+                PlannedWorkUnit {
+                    id: "verify-pricing-rs".into(),
+                    title: "Verify pricing tests".into(),
+                    objective: "Run cargo test to verify the pricing discount fix.".into(),
+                    depends_on: vec!["fix-discount-calculation".into()],
+                    paths: vec!["native/src/b.rs".into()],
+                    acceptance: vec!["cargo test passes".into()],
+                },
+            ],
+        )
+        .await;
+        let error = db
+            .materialize_agent_work_graph("campaign-1", "owner")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Validation(ref detail)
+                if detail.contains("AGENT_WORKGRAPH_UNIT_INVALID")
+                    && detail.contains("verification-only")
+        ));
+        assert!(db.agent_work_units("campaign-1").await.unwrap().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn multiple_dependency_unit_fails_closed_before_materialization() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-fanin-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        freeze_with_units(
+            &db,
+            vec![
+                PlannedWorkUnit {
+                    id: "unit-a".into(),
+                    title: "a".into(),
+                    objective: "implement a".into(),
+                    depends_on: Vec::new(),
+                    paths: vec!["native/src/a.rs".into()],
+                    acceptance: vec!["a passes".into()],
+                },
+                PlannedWorkUnit {
+                    id: "unit-b".into(),
+                    title: "b".into(),
+                    objective: "implement b".into(),
+                    depends_on: Vec::new(),
+                    paths: vec!["native/src/b.rs".into()],
+                    acceptance: vec!["b passes".into()],
+                },
+                PlannedWorkUnit {
+                    id: "unit-c".into(),
+                    title: "c".into(),
+                    objective: "implement c".into(),
+                    depends_on: vec!["unit-a".into(), "unit-b".into()],
+                    paths: vec!["native/src/c.rs".into()],
+                    acceptance: vec!["c passes".into()],
+                },
+            ],
+        )
+        .await;
+        let error = db
+            .materialize_agent_work_graph("campaign-1", "owner")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Validation(ref detail)
+                if detail.contains("AGENT_WORKGRAPH_UNIT_INVALID")
+                    && detail.contains("multiple dependencies")
+        ));
+        assert!(db.agent_work_units("campaign-1").await.unwrap().is_empty());
         let _ = std::fs::remove_file(path);
     }
 
@@ -2730,6 +3273,34 @@ mod tests {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        let units = db.agent_work_units("campaign-1").await.unwrap();
+        assert_eq!(units[0].status, "RUNNING");
+        assert_eq!(units[0].candidate_id.as_deref(), Some("candidate-e2e"));
+        let parent_commit = "c".repeat(40);
+        let parent_tree = "d".repeat(40);
+        assert!(
+            record_verifier_gate(
+                &db,
+                "candidate-e2e",
+                &unit.unit_spec_sha256,
+                &parent_commit,
+                &parent_tree,
+                ReceiptResult::Pass,
+            )
+            .await
+            .is_none()
+        );
+        let gate = record_reviewer_gate(
+            &db,
+            "candidate-e2e",
+            &unit.unit_spec_sha256,
+            &parent_commit,
+            &parent_tree,
+            ReceiptResult::Pass,
+        )
+        .await
+        .expect("reviewer PASS decides the Gate");
+        assert_eq!(gate.outcome, GateOutcome::Accepted);
         let units = db.agent_work_units("campaign-1").await.unwrap();
         assert_eq!(units[0].status, "SUCCEEDED");
         assert_eq!(units[0].candidate_id.as_deref(), Some("candidate-e2e"));

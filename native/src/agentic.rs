@@ -1225,9 +1225,268 @@ pub const MAX_UNIT_PATHS: usize = 4_096;
 pub const MAX_UNIT_PREDECESSORS: usize = 4_096;
 pub const MAX_UNIT_ACCEPTANCE: usize = 1_024;
 
+const IMPLEMENTATION_ACTION_MARKERS: &[&str] = &[
+    "implement",
+    "implements",
+    "implemented",
+    "implementing",
+    "implementation",
+    "add",
+    "adds",
+    "added",
+    "adding",
+    "fix",
+    "fixes",
+    "fixed",
+    "fixing",
+    "update",
+    "updates",
+    "updated",
+    "updating",
+    "modify",
+    "modifies",
+    "modified",
+    "modifying",
+    "change",
+    "changes",
+    "changed",
+    "changing",
+    "refactor",
+    "refactors",
+    "refactored",
+    "refactoring",
+    "remove",
+    "removes",
+    "removed",
+    "removing",
+    "delete",
+    "deletes",
+    "deleted",
+    "deleting",
+    "create",
+    "creates",
+    "created",
+    "creating",
+    "introduce",
+    "introduces",
+    "introduced",
+    "introducing",
+    "expose",
+    "exposes",
+    "exposed",
+    "exposing",
+    "wire",
+    "wires",
+    "wired",
+    "wiring",
+    "support",
+    "supports",
+    "supported",
+    "supporting",
+    "build",
+    "builds",
+    "built",
+    "building",
+    "write",
+    "writes",
+    "wrote",
+    "writing",
+    "edit",
+    "edits",
+    "edited",
+    "editing",
+    "rename",
+    "renames",
+    "renamed",
+    "renaming",
+    "move",
+    "moves",
+    "moved",
+    "moving",
+    "migrate",
+    "migrates",
+    "migrated",
+    "migrating",
+    "replace",
+    "replaces",
+    "replaced",
+    "replacing",
+    "extend",
+    "extends",
+    "extended",
+    "extending",
+    "correct",
+    "corrects",
+    "corrected",
+    "correcting",
+    "enforce",
+    "enforces",
+    "enforced",
+    "enforcing",
+    "handle",
+    "handles",
+    "handled",
+    "handling",
+    "persist",
+    "persists",
+    "persisted",
+    "persisting",
+    "store",
+    "stores",
+    "stored",
+    "storing",
+    "parse",
+    "parses",
+    "parsed",
+    "parsing",
+    "render",
+    "renders",
+    "rendered",
+    "rendering",
+    "document",
+    "documents",
+    "documented",
+    "documenting",
+    "configure",
+    "configures",
+    "configured",
+    "configuring",
+    "normalize",
+    "normalizes",
+    "normalized",
+    "normalizing",
+    "harden",
+    "hardens",
+    "hardened",
+    "hardening",
+    "return",
+    "returns",
+    "returned",
+    "returning",
+    "provide",
+    "provides",
+    "provided",
+    "providing",
+    "make",
+    "makes",
+    "made",
+    "making",
+    "apply",
+    "applies",
+    "applied",
+    "applying",
+    "approve",
+    "approves",
+    "reject",
+    "rejects",
+    "refuse",
+    "refuses",
+    "show",
+    "shows",
+];
+
+const VERIFICATION_MARKERS: &[&str] = &[
+    "verify",
+    "verifies",
+    "verified",
+    "verifying",
+    "verification",
+    "test",
+    "tests",
+    "tested",
+    "testing",
+    "check",
+    "checks",
+    "checked",
+    "checking",
+    "confirm",
+    "confirms",
+    "confirmed",
+    "confirming",
+    "ensure",
+    "ensures",
+    "ensured",
+    "ensuring",
+    "assert",
+    "asserts",
+    "asserted",
+    "asserting",
+    "validate",
+    "validates",
+    "validated",
+    "validating",
+    "validation",
+    "prove",
+    "proves",
+    "proved",
+    "proving",
+    "audit",
+    "audits",
+    "audited",
+    "auditing",
+    "review",
+    "reviews",
+    "reviewed",
+    "reviewing",
+    "inspect",
+    "inspects",
+    "inspected",
+    "inspecting",
+    "retest",
+    "retests",
+    "retested",
+    "retesting",
+];
+
+fn unit_contract_tokens(raw: &str) -> Vec<String> {
+    let mut expanded = String::with_capacity(raw.len() + 16);
+    let mut previous_lower = false;
+    for character in raw.chars() {
+        if character.is_ascii_uppercase() && previous_lower {
+            expanded.push(' ');
+        }
+        expanded.push(character.to_ascii_lowercase());
+        previous_lower = character.is_ascii_lowercase() || character.is_ascii_digit();
+    }
+    expanded
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Deterministic WorkUnit contract shared by Planner validation and
+/// materialization. Verification and independent review belong to Core's
+/// frozen checks, verifier and Gate; a Worker unit must implement a concrete
+/// change that can produce a candidate. The implementation verb must lead the
+/// unit id, title or objective so a verification-only objective that merely
+/// mentions "fix" or "change" as a noun still fails closed.
+pub fn validate_work_unit_contract(unit: &PlannedWorkUnit) -> Result<(), String> {
+    let id_tokens = unit_contract_tokens(&unit.id);
+    let title_tokens = unit_contract_tokens(&unit.title);
+    let objective_tokens = unit_contract_tokens(&unit.objective);
+    let verification = id_tokens
+        .iter()
+        .chain(title_tokens.iter())
+        .chain(objective_tokens.iter())
+        .any(|token| VERIFICATION_MARKERS.contains(&token.as_str()));
+    let implementation = [&id_tokens, &title_tokens, &objective_tokens]
+        .into_iter()
+        .filter_map(|tokens| tokens.first())
+        .any(|token| IMPLEMENTATION_ACTION_MARKERS.contains(&token.as_str()));
+    if verification && !implementation {
+        return Err(format!(
+            "work unit {} is verification-only; Core owns verification through frozen checks, the independent verifier and the Gate, and every WorkUnit must implement a concrete change",
+            unit.id
+        ));
+    }
+    Ok(())
+}
+
 /// Deterministic WorkGraph validation. Cycles, unknown predecessors, unsafe
-/// paths, out-of-scope paths, duplicate ids, empty units and overlapping
-/// independent write scopes fail closed. The returned order is stable.
+/// paths, out-of-scope paths, duplicate ids, empty units, verification-only
+/// units and overlapping independent write scopes fail closed. The returned
+/// order is stable.
 pub fn validate_work_graph(
     model: &WorkGraphModel,
     allowed_paths: &[String],
@@ -1254,8 +1513,15 @@ pub fn validate_work_graph(
         if unit.title.len() > 200 || unit.objective.len() > 4_000 {
             return Err(format!("work unit {} text exceeds the bound", unit.id));
         }
+        validate_work_unit_contract(unit)?;
         if unit.depends_on.len() > MAX_UNIT_PREDECESSORS {
             return Err(format!("work unit {} has too many predecessors", unit.id));
+        }
+        if unit.depends_on.len() > 1 {
+            return Err(format!(
+                "work unit {} has multiple predecessors; an explicit integrated candidate is required and the WorkGraph bridge supports at most one accepted parent candidate dependency",
+                unit.id
+            ));
         }
         if unit.paths.is_empty() || unit.paths.len() > MAX_UNIT_PATHS {
             return Err(format!(
@@ -1891,6 +2157,67 @@ mod tests {
             risks: vec![],
         };
         assert!(validate_work_graph(&prefix, &["src".into()]).is_err());
+    }
+
+    #[test]
+    fn verification_only_units_are_rejected_but_implementations_that_verify_are_allowed() {
+        let verification_only = WorkGraphModel {
+            units: vec![
+                PlannedWorkUnit {
+                    id: "fix-discount-calculation".into(),
+                    title: "Fix discount calculation".into(),
+                    objective: "Implement the discount calculation fix in src.".into(),
+                    depends_on: Vec::new(),
+                    paths: vec!["src".into()],
+                    acceptance: vec!["the discount calculation is correct".into()],
+                },
+                PlannedWorkUnit {
+                    id: "verify-pricing-rs".into(),
+                    title: "Verify pricing tests".into(),
+                    objective: "Run cargo test to verify the pricing discount fix.".into(),
+                    depends_on: vec!["fix-discount-calculation".into()],
+                    paths: vec!["tests".into(), "Cargo.toml".into()],
+                    acceptance: vec!["cargo test passes".into()],
+                },
+            ],
+            assumptions: vec![],
+            risks: vec![],
+        };
+        let error = validate_work_graph(
+            &verification_only,
+            &["src".into(), "tests".into(), "Cargo.toml".into()],
+        )
+        .unwrap_err();
+        assert!(error.contains("verification-only"), "{error}");
+
+        let implementation = WorkGraphModel {
+            units: vec![PlannedWorkUnit {
+                id: "fix-discount-calculation".into(),
+                title: "Fix discount calculation and verify with tests".into(),
+                objective: "Implement the discount fix and verify it with the frozen tests.".into(),
+                depends_on: Vec::new(),
+                paths: vec!["src".into()],
+                acceptance: vec!["the frozen tests pass".into()],
+            }],
+            assumptions: vec![],
+            risks: vec![],
+        };
+        validate_work_graph(&implementation, &["src".into()]).unwrap();
+    }
+
+    #[test]
+    fn multiple_predecessors_fail_closed_without_an_integrated_candidate() {
+        let model = WorkGraphModel {
+            units: vec![
+                unit("a", &[], &["src/a.rs"]),
+                unit("b", &[], &["src/b.rs"]),
+                unit("c", &["a", "b"], &["src/c.rs"]),
+            ],
+            assumptions: vec![],
+            risks: vec![],
+        };
+        let error = validate_work_graph(&model, &["src".into()]).unwrap_err();
+        assert!(error.contains("multiple predecessors"), "{error}");
     }
 
     fn spec_draft() -> SpecDraftModel {

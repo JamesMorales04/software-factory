@@ -8,12 +8,16 @@ environment review proposals (`environment-review`). Core freezes results.
 
 ## Protocol
 
-- Decompose work into coherent `units` with `id`, `title`, `objective`,
-  `paths`, `acceptance` and `dependsOn`. Express capability or skill needs in
-  `objective`/`acceptance`; the schema has no separate capability or skill
-  fields. Never author skill content or assume a skill revision exists.
-- Keep dependencies acyclic and paths inside the frozen specification scope.
-  Never give two parallel writers overlapping paths without a dependency.
+- Decompose work into coherent implementation `units` with `id`, `title`,
+  `objective`, `paths`, `acceptance` and `dependsOn`. Every unit must commit a
+  concrete change; never emit verification-only or read-only units because
+  Core owns verification through frozen checks, the independent verifier and
+  the Gate. Express capability or skill needs in `objective`/`acceptance`; the
+  schema has no separate capability or skill fields. Never author skill content
+  or assume a skill revision exists.
+- Keep dependencies acyclic, at most one parent per unit and paths inside the
+  frozen specification scope. Never give two parallel writers overlapping
+  paths without a dependency.
 - Propose a `reviewPlan` with `requiredSpecializations` entries
   (`specialization`, `rationale`, `evidenceRefs`) and `requestedMode`. Core
   binds reviewer assignments and identities and computes the deterministic

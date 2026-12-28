@@ -618,7 +618,7 @@ impl AgentRuntime {
             )
             .await?;
         let contract_guard = format!(
-            "Return exactly one corrected JSON object with top-level units, assumptions, risks and reviewPlan. Every work unit id must be a lowercase slug (lowercase letters, digits and hyphens only). Every work unit must keep at least one safe path copied from allowedPaths even if the unit only reads or verifies; use the relevant allowed path. Keep dependsOn acyclic and limited to declared unit ids. Include reviewPlan.requestedMode and every specialization listed in reviewFloor.requiredSpecializations, each with a bounded rationale and non-empty evidenceRefs; requestedMode must be at least reviewFloor.minimumMode. Exact reviewFloor: {review_floor_json}. allowedPaths: {allowed_paths_json}."
+            "Return exactly one corrected JSON object with top-level units, assumptions, risks and reviewPlan. Every work unit id must be a lowercase slug (lowercase letters, digits and hyphens only). Every WorkUnit must be an implementation unit that commits concrete changes within its declared paths; Core owns verification through frozen checks, the independent verifier and the Gate. Do not create verification-only or read-only units; fold test or check work into an implementation unit. Every work unit must keep at least one safe path copied from allowedPaths. Keep dependsOn acyclic and limited to declared unit ids, with at most one accepted parent candidate dependency per unit. Include reviewPlan.requestedMode and every specialization listed in reviewFloor.requiredSpecializations, each with a bounded rationale and non-empty evidenceRefs; requestedMode must be at least reviewFloor.minimumMode. Exact reviewFloor: {review_floor_json}. allowedPaths: {allowed_paths_json}."
         );
         // Bounded validation repair: a schema/domain-invalid model response
         // receives an exact Core error instruction as a fresh prompt digest
@@ -2489,6 +2489,53 @@ mod tests {
                 .contains("Core validation repair instruction")
         );
         assert!(calls[1].user_prompt.contains("lowercase slug"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn planner_repairs_a_verification_only_work_unit_with_a_bounded_second_call() {
+        let (path, db) = temp_db("factory-agent-runtime-planner-verification-only").await;
+        let runtime = AgentRuntime::new(db.clone());
+        let planner_view = role_view("planner", "fake-planner", "planner-model");
+        let planner_session = session(&db, "planner", "fake-planner", "planner-model").await;
+        let planner_handoff = admit_planner_handoff(&db, &planner_session).await;
+        let mut verify_only: serde_json::Value =
+            serde_json::from_str(&work_graph_json(false)).unwrap();
+        verify_only["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "verify-pricing-rs",
+                "title": "Verify pricing tests",
+                "objective": "Run cargo test to verify the pricing discount fix",
+                "dependsOn": ["unit-1"],
+                "paths": ["native/src/tests.rs"],
+                "acceptance": ["cargo test passes"]
+            }));
+        let provider = SequenceAgentProvider::new(vec![
+            serde_json::to_string(&verify_only).unwrap(),
+            work_graph_json(false),
+        ]);
+        let route = ExecutableAgentRoute::from_view(&planner_view, "planner").unwrap();
+        let run = runtime
+            .run_planner(
+                &route,
+                &AgentCallContext::new(&planner_session, Some(planner_handoff), "project-1"),
+                &provider,
+            )
+            .await
+            .expect("the bounded repair attempt removes the verification-only unit");
+        assert_eq!(run.graph.units.len(), 1);
+        assert_eq!(run.graph.units[0].id, "unit-1");
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 2, "one invalid response plus one repair call");
+        assert!(
+            calls[1].user_prompt.contains("verification-only")
+                && calls[1]
+                    .user_prompt
+                    .contains("Core validation repair instruction"),
+            "the planner repair must carry the deterministic verification-only rejection"
+        );
         let _ = std::fs::remove_file(path);
     }
 

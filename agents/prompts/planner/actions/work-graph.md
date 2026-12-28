@@ -17,13 +17,18 @@ paths and risk/assurance constraints through the Core handoff.
 
 ## Procedure
 
-1. Decompose into coherent WorkUnits in `units` with `id`, `title`,
-   `objective`, `paths`, `acceptance` and `dependsOn`. Express required
-   capabilities or skills in `objective`/`acceptance`; the schema has no
-   separate capability or skill fields. Never claim a skill exists without a
-   resolved active compatible revision; Core/Resolver decides and may emit
-   `SKILL_GAP`.
+1. Decompose into coherent implementation WorkUnits in `units` with `id`,
+   `title`, `objective`, `paths`, `acceptance` and `dependsOn`. Every unit must
+   commit a concrete change within its declared paths. Do not emit
+   verification-only or read-only units; Core owns verification through frozen
+   checks, the independent verifier and the Gate, so fold tests/checks into the
+   implementing unit. Express required capabilities or skills in
+   `objective`/`acceptance`; the schema has no separate capability or skill
+   fields. Never claim a skill exists without a resolved active compatible
+   revision; Core/Resolver decides and may emit `SKILL_GAP`.
 2. Build acyclic `dependsOn` edges; never let parallel writers share a path.
+   A dependent unit builds on its single accepted parent candidate; multiple
+   parent dependencies require an integrated candidate and are rejected.
 3. Build `reviewPlan` with `requiredSpecializations` entries
    (`specialization` from `functional|architecture|code_quality|security|testing|operability`,
    `rationale`, `evidenceRefs`) and `requestedMode` (`COMBINED` or

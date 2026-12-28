@@ -3354,6 +3354,12 @@ async fn decide_gate(
         )
         .await?;
     }
+    super::agent_workgraph::apply_gate_outcome_tx(
+        connection,
+        candidate_id,
+        gate_outcome_str(gate.outcome),
+    )
+    .await?;
     Ok(Some(gate))
 }
 
@@ -3367,6 +3373,12 @@ async fn reevaluate_gate_for_candidate_in_tx(
     };
     let Some(evaluated) = evaluate_gate_decision(connection, candidate_id, &candidate).await?
     else {
+        super::agent_workgraph::apply_gate_outcome_tx(
+            connection,
+            candidate_id,
+            gate_outcome_str(current.outcome),
+        )
+        .await?;
         return Ok(Some(current));
     };
     if current.outcome == evaluated.decision.outcome
@@ -3392,6 +3404,12 @@ async fn reevaluate_gate_for_candidate_in_tx(
             .execute(&mut *connection)
             .await?;
         }
+        super::agent_workgraph::apply_gate_outcome_tx(
+            connection,
+            candidate_id,
+            gate_outcome_str(current.outcome),
+        )
+        .await?;
         return Ok(Some(current));
     }
     let gate = GateRecord {
@@ -3439,6 +3457,12 @@ async fn reevaluate_gate_for_candidate_in_tx(
     )
     .await?;
     project_gate_to_run(connection, candidate_id, &gate).await?;
+    super::agent_workgraph::apply_gate_outcome_tx(
+        connection,
+        candidate_id,
+        gate_outcome_str(gate.outcome),
+    )
+    .await?;
     Ok(Some(gate))
 }
 

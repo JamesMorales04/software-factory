@@ -27,12 +27,15 @@ prompt for the selected action.
 
 1. Confirm the frozen objective, specification revision, stack facts and
    allowed paths for the selected action.
-2. For `work-graph`, decompose into coherent WorkUnits in `units` with `id`,
-   `title`, `objective`, `paths`, `acceptance` and `dependsOn`; keep
-   dependencies acyclic and parallel write paths disjoint. Express capability
-   or skill needs in `objective`/`acceptance` (no separate capability or skill
-   fields exist in this schema); never author skill content or assume a skill
-   exists.
+2. For `work-graph`, decompose into coherent implementation WorkUnits in
+   `units` with `id`, `title`, `objective`, `paths`, `acceptance` and
+   `dependsOn`; keep dependencies acyclic, at most one parent per unit and
+   parallel write paths disjoint. Every unit must implement a concrete change:
+   never emit verification-only or read-only units because Core owns
+   verification through frozen checks, the independent verifier and the Gate;
+   fold tests and checks into the implementing unit. Express capability or skill
+   needs in `objective`/`acceptance` (no separate capability or skill fields
+   exist in this schema); never author skill content or assume a skill exists.
 3. Include a `reviewPlan` with `requiredSpecializations` entries containing
    `specialization` (`functional`, `architecture`, `code_quality`, `security`,
    `testing`, `operability`), `rationale` and `evidenceRefs`, plus
