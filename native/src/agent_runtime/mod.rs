@@ -1442,17 +1442,16 @@ pub fn validate_output_for_schema(
             .map_err(|error| error.to_string())?;
         }
         "factory.triage_decision.v1" => {
-            let model: AgenticTriageModel =
+            // The semantic triage model is advisory. Core merges its recommendation
+            // with the deterministic floor (`merge_model_decision`) and promotes the
+            // explicit lane floor (`promote_triage_floor`); a raw model recommendation
+            // below that floor is still valid evidence and must be recorded so the
+            // floor can be applied instead of failing an otherwise valid Campaign.
+            let _model: AgenticTriageModel =
                 output_contracts::decode_typed("triage", "assess", output_json.as_bytes())
                     .map_err(|error| error.to_string())?;
-            let Some(signals) = triage_signals else {
+            if triage_signals.is_none() {
                 return Err("triage verdict requires the deterministic signals".into());
-            };
-            let floor = triage(signals);
-            if route_rank(model.route) < route_rank(floor.route)
-                || model.assurance < floor.assurance
-            {
-                return Err("triage output lowers a deterministic floor".into());
             }
         }
         "factory.work_graph.v1" => {
@@ -3027,6 +3026,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn triage_verdict_validation_accepts_advisory_model_below_floor() {
+        let signals = triage_signals();
+        let floor = triage(&signals);
+        assert_eq!(floor.route, ChangeRoute::FormalSpec);
+        let mut model: AgenticTriageModel = serde_json::from_str(&triage_json()).unwrap();
+        model.route = ChangeRoute::Direct;
+        model.assurance = Assurance::None;
+        let raw = serde_json::to_string(&model).unwrap();
+        validate_output_for_schema(
+            "factory.triage_decision.v1",
+            &raw,
+            &[],
+            &[],
+            1,
+            None,
+            None,
+            Some(&signals),
+            None,
+        )
+        .expect("raw semantic triage may recommend a weaker route; Core merges the floor");
+        let merged = merge_model_decision(floor, &model);
+        assert_eq!(merged.route, ChangeRoute::FormalSpec);
+        assert_eq!(merged.assurance, Assurance::Critical);
     }
 
     #[test]
