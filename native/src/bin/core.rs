@@ -63,7 +63,16 @@ struct App {
     /// Single-flight guard for the Core-owned autopilot runner. It prevents a
     /// create-time spawn and a restart resume from assessing or starting the
     /// same request twice. Durable start idempotency remains the final fence.
-    autopilot_in_flight: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    /// A wakeup requested while a run is in flight (for example an owner plan
+    /// approval arriving during environment preparation) is remembered and
+    /// replayed after the active run finishes instead of being dropped.
+    autopilot_in_flight: tokio::sync::Mutex<AutopilotFlight>,
+}
+
+#[derive(Default)]
+struct AutopilotFlight {
+    in_flight: std::collections::HashSet<String>,
+    rerun: std::collections::HashSet<String>,
 }
 
 /// Local single-owner audit principal. Operator endpoints are reachable
@@ -990,7 +999,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         environment_builder: std::sync::RwLock::new(
             factory_native::planning::environment::unavailable_environment_builder(),
         ),
-        autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
     });
     #[cfg(feature = "test-support")]
     let test_builder = factory_native::planning::environment::test_environment_builder_from_env();
@@ -16250,6 +16259,22 @@ async fn run_lead_environment_review(
     )>,
     Response,
 > {
+    let lock = agentic_environment_lock(&record.id);
+    let _guard = lock.lock().await;
+    run_lead_environment_review_locked(app, record, planned_sha256).await
+}
+
+async fn run_lead_environment_review_locked(
+    app: &App,
+    record: &factory_native::db::IntakeRequestRecord,
+    planned_sha256: Option<(&str, u32)>,
+) -> Result<
+    Option<(
+        factory_native::planning::environment::EnvironmentPlanReview,
+        Option<factory_native::planning::environment::EnvironmentSpec>,
+    )>,
+    Response,
+> {
     use factory_native::planning::environment::{
         EnvironmentPlanStatus, EnvironmentReviewModelCall, RecordLeadReviewInput,
         record_lead_review,
@@ -20292,137 +20317,175 @@ async fn review_agentic_plan(
         Ok(record) => record,
         Err(error) => return api_error(error),
     };
-    let lock = agentic_request_lock(&record.id);
-    let _guard = lock.lock().await;
-    let context = match agentic_triage_context(&app, &record).await {
-        Ok(context) => context,
-        Err(error) => return api_error(error),
-    };
-    // A decision may only bind the latest PLAN revision. A stale client view
-    // must not reject or approve a plan that is no longer current.
-    match app.db.latest_planning_artifact(&record.id, "PLAN").await {
-        Ok(current) if current.revision != input.plan_revision => {
+    let (review, workflow, environment_blocked, environment_review_pending) = {
+        let lock = agentic_request_lock(&record.id);
+        let _guard = lock.lock().await;
+        let context = match agentic_triage_context(&app, &record).await {
+            Ok(context) => context,
+            Err(error) => return api_error(error),
+        };
+        // A decision may only bind the latest PLAN revision. A stale client view
+        // must not reject or approve a plan that is no longer current.
+        match app.db.latest_planning_artifact(&record.id, "PLAN").await {
+            Ok(current) if current.revision != input.plan_revision => {
+                return planning_conflict(
+                    "PLAN_REVIEW_STALE",
+                    "the plan review does not bind the latest PLAN revision",
+                );
+            }
+            Ok(_) => {}
+            Err(Error::NotFound) => {
+                return planning_conflict(
+                    "PLAN_REVIEW_STALE",
+                    "there is no current PLAN revision to review",
+                );
+            }
+            Err(error) => return api_error(error),
+        }
+        let plan = match app
+            .db
+            .planning_artifact(&record.id, "PLAN", input.plan_revision)
+            .await
+        {
+            Ok(plan) => plan,
+            Err(error) => return api_error(error),
+        };
+        if plan.content_sha256 != input.plan_sha256 {
             return planning_conflict(
                 "PLAN_REVIEW_STALE",
-                "the plan review does not bind the latest PLAN revision",
+                "the plan review does not bind the current plan hash",
             );
         }
-        Ok(_) => {}
-        Err(Error::NotFound) => {
-            return planning_conflict(
-                "PLAN_REVIEW_STALE",
-                "there is no current PLAN revision to review",
-            );
-        }
-        Err(error) => return api_error(error),
-    }
-    let plan = match app
-        .db
-        .planning_artifact(&record.id, "PLAN", input.plan_revision)
-        .await
-    {
-        Ok(plan) => plan,
-        Err(error) => return api_error(error),
-    };
-    if plan.content_sha256 != input.plan_sha256 {
-        return planning_conflict(
-            "PLAN_REVIEW_STALE",
-            "the plan review does not bind the current plan hash",
-        );
-    }
-    if input.rationale.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "a plan review requires a rationale", "code": "RATIONALE_REQUIRED"})),
-        )
-            .into_response();
-    }
-    let (status, target) = match input.decision.as_str() {
-        "APPROVE" => ("OWNER_APPROVED", Some(WorkflowState::Frozen)),
-        "CHANGES_REQUESTED" => ("CHANGES_REQUESTED", Some(WorkflowState::Replanning)),
-        // A rejected plan is not approved; the workflow records that a new plan
-        // revision is required. It stays non-terminal so a later authenticated
-        // owner approval of the still-current revision can reverse the decision
-        // through the audited Replanning → PlanReview transition below. The
-        // review status itself remains REJECTED and the runner still stops.
-        "REJECT" => ("REJECTED", Some(WorkflowState::Replanning)),
-        _ => {
+        if input.rationale.trim().is_empty() {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": "decision must be APPROVE, CHANGES_REQUESTED or REJECT", "code": "PLAN_REVIEW_DECISION_INVALID"})),
+                Json(json!({"error": "a plan review requires a rationale", "code": "RATIONALE_REQUIRED"})),
             )
                 .into_response();
         }
-    };
-    if status == "OWNER_APPROVED" {
-        let readiness =
-            match planning_readiness(&app, &record.id, input.plan_revision, &context).await {
-                Ok(readiness) => readiness,
+        let (status, target) = match input.decision.as_str() {
+            "APPROVE" => ("OWNER_APPROVED", Some(WorkflowState::Frozen)),
+            "CHANGES_REQUESTED" => ("CHANGES_REQUESTED", Some(WorkflowState::Replanning)),
+            // A rejected plan is not approved; the workflow records that a new plan
+            // revision is required. It stays non-terminal so a later authenticated
+            // owner approval of the still-current revision can reverse the decision
+            // through the audited Replanning → PlanReview transition below. The
+            // review status itself remains REJECTED and the runner still stops.
+            "REJECT" => ("REJECTED", Some(WorkflowState::Replanning)),
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "decision must be APPROVE, CHANGES_REQUESTED or REJECT", "code": "PLAN_REVIEW_DECISION_INVALID"})),
+                )
+                    .into_response();
+            }
+        };
+        if status == "OWNER_APPROVED" {
+            let readiness =
+                match planning_readiness(&app, &record.id, input.plan_revision, &context).await {
+                    Ok(readiness) => readiness,
+                    Err(error) => return api_error(error),
+                };
+            if !readiness.materials_ready {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "the plan is not ready for approval",
+                        "code": "PLAN_NOT_READY",
+                        "missingArtifacts": readiness.missing_artifacts,
+                        "participantPlan": readiness.participant_plan,
+                        "reviewStatus": readiness.review_status,
+                        "reviewCurrent": readiness.review_current,
+                        "reviewRevision": readiness.review_plan_revision,
+                        "ready": false,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+        let principal = local_owner_actor();
+        let previous_review = app.db.latest_plan_review(&record.id).await.ok();
+        let review = match app
+            .db
+            .save_plan_review(factory_native::db::NewPlanReview {
+                request_id: &record.id,
+                plan_revision: input.plan_revision,
+                plan_sha256: &input.plan_sha256,
+                status,
+                principal_id: &principal,
+                rationale: &input.rationale,
+                points: 0,
+            })
+            .await
+        {
+            Ok(review) => review,
+            Err(Error::Withdrawn) => {
+                return agentic_conflict(
+                    "INTAKE_WITHDRAWN",
+                    "the request was withdrawn; the plan review is not recorded",
+                );
+            }
+            Err(error) => return api_error(error),
+        };
+        let mut environment_blocked = false;
+        let mut environment_review_pending = false;
+        if status == "OWNER_APPROVED" {
+            // A new owner approval after a REJECT/CHANGES_REQUESTED decision is an
+            // audited reversal. Move the non-terminal workflow back to plan review
+            // before the environment phase, so a recoverable environment failure
+            // cannot leave an effective approval projected as a rejected plan.
+            // Only the exact rejection→approval history of the same revision/hash
+            // qualifies; a workflow BLOCKED for another reason is never revived.
+            if previous_review
+                .as_ref()
+                .is_none_or(|previous| previous.id != review.id)
+                && owner_approval_reverses_a_rejection(&app, &review).await
+            {
+                match app.db.workflow_run_for_request(&record.id).await {
+                    Ok(Some(run)) if run.state == WorkflowState::Replanning => {
+                        if let Err(error) = app
+                            .db
+                            .transition_workflow(
+                                &run.id,
+                                WorkflowState::Replanning,
+                                WorkflowState::PlanReview,
+                                "authenticated owner approval reverses an earlier plan review decision",
+                            )
+                            .await
+                        {
+                            return api_error(error);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => return api_error(error),
+                }
+            }
+            // The owner plan review is recorded here, but the Lead environment
+            // model decision, builder build, and freeze are long-running work
+            // owned by the environment phase. Read only durable state under the
+            // planning lock; never await the builder or model here.
+            environment_blocked = match environment_is_durably_blocked(&app, &record.id).await {
+                Ok(blocked) => blocked,
                 Err(error) => return api_error(error),
             };
-        if !readiness.materials_ready {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "the plan is not ready for approval",
-                    "code": "PLAN_NOT_READY",
-                    "missingArtifacts": readiness.missing_artifacts,
-                    "participantPlan": readiness.participant_plan,
-                    "reviewStatus": readiness.review_status,
-                    "reviewCurrent": readiness.review_current,
-                    "reviewRevision": readiness.review_plan_revision,
-                    "ready": false,
-                })),
-            )
-                .into_response();
+            if !environment_blocked {
+                environment_review_pending =
+                    match environment_needs_lead_review_start(&app, &record.id).await {
+                        Ok(pending) => pending,
+                        Err(error) => return api_error(error),
+                    };
+            }
         }
-    }
-    let principal = local_owner_actor();
-    let previous_review = app.db.latest_plan_review(&record.id).await.ok();
-    let review = match app
-        .db
-        .save_plan_review(factory_native::db::NewPlanReview {
-            request_id: &record.id,
-            plan_revision: input.plan_revision,
-            plan_sha256: &input.plan_sha256,
-            status,
-            principal_id: &principal,
-            rationale: &input.rationale,
-            points: 0,
-        })
-        .await
-    {
-        Ok(review) => review,
-        Err(Error::Withdrawn) => {
-            return agentic_conflict(
-                "INTAKE_WITHDRAWN",
-                "the request was withdrawn; the plan review is not recorded",
-            );
-        }
-        Err(error) => return api_error(error),
-    };
-    let mut environment_blocked = false;
-    if status == "OWNER_APPROVED" {
-        // A new owner approval after a REJECT/CHANGES_REQUESTED decision is an
-        // audited reversal. Move the non-terminal workflow back to plan review
-        // before the environment phase, so a recoverable environment failure
-        // cannot leave an effective approval projected as a rejected plan.
-        // Only the exact rejection→approval history of the same revision/hash
-        // qualifies; a workflow BLOCKED for another reason is never revived.
-        if previous_review
-            .as_ref()
-            .is_none_or(|previous| previous.id != review.id)
-            && owner_approval_reverses_a_rejection(&app, &review).await
-        {
+        if let Some(target) = target {
             match app.db.workflow_run_for_request(&record.id).await {
-                Ok(Some(run)) if run.state == WorkflowState::Replanning => {
+                Ok(Some(run)) if run.state == WorkflowState::PlanReview => {
                     if let Err(error) = app
                         .db
                         .transition_workflow(
                             &run.id,
-                            WorkflowState::Replanning,
                             WorkflowState::PlanReview,
-                            "authenticated owner approval reverses an earlier plan review decision",
+                            target,
+                            "authenticated plan review",
                         )
                         .await
                     {
@@ -20433,50 +20496,31 @@ async fn review_agentic_plan(
                 Err(error) => return api_error(error),
             }
         }
-        // An Owner plan review is not a Lead environment decision. It may only
-        // trigger the frozen Lead model; the model's own decision is recorded.
-        // Bind the latest environment plan revision/hash, never the PLAN
-        // artifact hash: they are different immutable documents.
-        let planned = app
+        let workflow = app
             .db
-            .latest_environment_plan(&record.id)
+            .workflow_run_for_request(&record.id)
             .await
             .ok()
-            .map(|plan| (plan.plan_sha256, plan.plan.revision));
-        match run_lead_environment_review(
-            &app,
-            &record,
-            planned
-                .as_ref()
-                .map(|(sha, revision)| (sha.as_str(), *revision)),
+            .flatten();
+        (
+            review,
+            workflow,
+            environment_blocked,
+            environment_review_pending,
         )
-        .await
-        {
-            Ok(Some((_, None))) => environment_blocked = true,
-            Ok(_) => {}
-            Err(response) => {
-                return review_recorded_error(&app, &record, response, &review).await;
-            }
-        }
-    }
-    if let Some(target) = target {
-        match app.db.workflow_run_for_request(&record.id).await {
-            Ok(Some(run)) if run.state == WorkflowState::PlanReview => {
-                if let Err(error) = app
-                    .db
-                    .transition_workflow(
-                        &run.id,
-                        WorkflowState::PlanReview,
-                        target,
-                        "authenticated plan review",
-                    )
-                    .await
-                {
-                    return api_error(error);
-                }
-            }
-            Ok(_) => {}
-            Err(error) => return api_error(error),
+    };
+    if review.status == "OWNER_APPROVED"
+        && !environment_blocked
+        && environment_review_pending
+        && !environment_preparation_is_active(&record.id)
+    {
+        // The environment has no recorded Lead decision yet and no preparation
+        // holds its lock. Run only the local gateway/funding preflight; do not
+        // call the Lead model or the builder synchronously. A blocked preflight
+        // keeps the durable owner decision and returns the real recoverable
+        // blocker through review_recorded_error, which re-enqueues autopilot.
+        if let Err(response) = environment_review_preflight(&app, &record).await {
+            return review_recorded_error(&app, &record, response, &review).await;
         }
     }
     // An owner approval is the decision the autonomous runner was waiting for.
@@ -20488,12 +20532,6 @@ async fn review_agentic_plan(
     {
         enqueue_autopilot(&app, &record.id).await;
     }
-    let workflow = app
-        .db
-        .workflow_run_for_request(&record.id)
-        .await
-        .ok()
-        .flatten();
     Json(json!({
         "review": review,
         "reviewRecorded": true,
@@ -20501,6 +20539,132 @@ async fn review_agentic_plan(
         "workflow": workflow,
     }))
     .into_response()
+}
+
+/// True when the durable environment state already records a blocker or a
+/// non-approved Lead environment review. Never invokes the model or builder.
+async fn environment_is_durably_blocked(app: &App, request_id: &str) -> Result<bool, Error> {
+    let stored = match app.db.latest_environment_plan(request_id).await {
+        Ok(stored) => stored,
+        Err(Error::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if stored.status == "BLOCKED" || !stored.plan.blockers.is_empty() {
+        return Ok(true);
+    }
+    match app
+        .db
+        .latest_environment_plan_review(&stored.plan_sha256)
+        .await
+    {
+        Ok(review) => {
+            Ok(review.decision
+                != factory_native::planning::environment::LeadReviewDecision::Approved)
+        }
+        Err(Error::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// True only when a stored Lead environment review must still be started; an
+/// existing review is reused by the environment phase, and an existing frozen
+/// binding/spec is already satisfied.
+async fn environment_needs_lead_review_start(app: &App, request_id: &str) -> Result<bool, Error> {
+    let stored = match app.db.latest_environment_plan(request_id).await {
+        Ok(stored) => stored,
+        Err(Error::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if stored.status == "FROZEN" || stored.status == "BLOCKED" || !stored.plan.blockers.is_empty() {
+        return Ok(false);
+    }
+    if app
+        .db
+        .environment_spec_for_request(request_id)
+        .await
+        .is_ok()
+    {
+        return Ok(false);
+    }
+    match app
+        .db
+        .latest_environment_plan_review(&stored.plan_sha256)
+        .await
+    {
+        Ok(_) => Ok(false),
+        Err(Error::NotFound) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+fn environment_preparation_is_active(request_id: &str) -> bool {
+    let lock = agentic_environment_lock(request_id);
+    match lock.try_lock() {
+        Ok(guard) => {
+            drop(guard);
+            false
+        }
+        Err(_) => true,
+    }
+}
+
+/// Local, bounded preflight that mirrors the environment review's early
+/// gateway/funding checks without dispatching the Lead model or builder.
+async fn environment_review_preflight(
+    app: &App,
+    record: &factory_native::db::IntakeRequestRecord,
+) -> Result<(), Response> {
+    let profile = app
+        .db
+        .execution_profile_revision(&record.profile_id, &record.profile_revision_id)
+        .await
+        .map_err(api_error)?;
+    let gateway = match app.intake_assess_gateway(&profile).await {
+        Ok(gateway) => gateway,
+        Err(error) => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": format!("the frozen Lead route is unavailable: {error}"),
+                    "code": "ENVIRONMENT_LEAD_MODEL_UNAVAILABLE",
+                })),
+            )
+                .into_response());
+        }
+    };
+    let funding = match lead_model_funding(
+        app,
+        &record.id,
+        &record.lead_request_id,
+        gateway.provider(),
+        gateway.model(),
+    )
+    .await
+    {
+        Ok(funding) => funding,
+        Err(error) => return Err(api_error(error)),
+    };
+    if !funding.funded() {
+        return Err(api_error(Error::IntakeConflict {
+            code: "INFERENCE_AUTHORIZATION_REQUIRED",
+            message:
+                "the Lead environment review requires an active Owner-confirmed subscription admission or an explicit request-scoped inference authorization"
+                    .into(),
+        }));
+    }
+    if funding.envelope
+        && !funding.subscription
+        && let Err(error) = ensure_inference_pricing_quote(
+            app,
+            gateway.provider(),
+            gateway.model(),
+            "lead-environment-review",
+        )
+        .await
+    {
+        return Err(api_error(error));
+    }
+    Ok(())
 }
 
 /// The owner decision is durable even when the following environment phase
@@ -20592,8 +20756,10 @@ async fn review_agentic_environment(
         Ok(record) => record,
         Err(error) => return api_error(error),
     };
-    let lock = agentic_request_lock(&record.id);
-    let _guard = lock.lock().await;
+    // Environment review/build is serialized by the environment lock inside
+    // run_lead_environment_review, not the request-wide planning lock: a long
+    // builder/model decision must not block recording the owner plan review
+    // and must not duplicate a concurrent autopilot environment preparation.
     match run_lead_environment_review(
         &app,
         &record,
@@ -20698,6 +20864,8 @@ async fn recompile_agentic_environment(
         Ok(record) => record,
         Err(error) => return api_error(error),
     };
+    let environment_lock = agentic_environment_lock(&record.id);
+    let _environment_guard = environment_lock.lock().await;
     let lock = agentic_request_lock(&record.id);
     let _guard = lock.lock().await;
     if let Some(response) = match recompile_bound_conflict(&app, &record).await {
@@ -20792,6 +20960,8 @@ async fn recompile_agentic_plan(
         Ok(record) => record,
         Err(error) => return api_error(error),
     };
+    let environment_lock = agentic_environment_lock(&record.id);
+    let _environment_guard = environment_lock.lock().await;
     let lock = agentic_request_lock(&record.id);
     let _guard = lock.lock().await;
     if let Some(response) = match recompile_bound_conflict(&app, &record).await {
@@ -25534,6 +25704,7 @@ async fn rebuild_openspec_projection(
 /// owner review must still let the mechanical specification/environment phases
 /// complete, because the owner cannot approve a FORMAL_SPEC plan whose SPEC or
 /// OpenSpec artifacts are missing.
+#[allow(dead_code)]
 struct AutonomousPlanPreparation {
     review_status: Option<String>,
     review_current: bool,
@@ -25657,7 +25828,20 @@ async fn prepare_autonomous_plan(
 
 /// Compile and freeze the environment through the existing Lead review path.
 /// A blocked plan is never replaced silently; an already-frozen spec is reused.
+/// The per-request environment lock serializes builder/model work without
+/// holding the request-wide planning lock, so owner plan review remains
+/// responsive while a slow environment build runs.
 async fn prepare_autonomous_environment(
+    app: &Arc<App>,
+    record: &factory_native::db::IntakeRequestRecord,
+    context: &AgenticTriageContext,
+) -> Result<(), Error> {
+    let lock = agentic_environment_lock(&record.id);
+    let _guard = lock.lock().await;
+    prepare_autonomous_environment_locked(app, record, context).await
+}
+
+async fn prepare_autonomous_environment_locked(
     app: &Arc<App>,
     record: &factory_native::db::IntakeRequestRecord,
     context: &AgenticTriageContext,
@@ -25780,7 +25964,7 @@ async fn prepare_autonomous_environment(
         return Ok(());
     }
     ensure_autopilot_not_withdrawn(app, &record.lead_request_id).await?;
-    match run_lead_environment_review(app, record, None).await {
+    match run_lead_environment_review_locked(app, record, None).await {
         Ok(Some((review, Some(_spec)))) => {
             let _ = review;
             Ok(())
@@ -26015,31 +26199,60 @@ async fn prepare_autonomous_spec(
 /// The single Core-owned preparation path used by the autonomous runner. Every
 /// step reuses durable artifacts, so a restart after any checkpoint continues
 /// without repeating a completed model call.
+///
+/// Planning/specification mutations hold the request-wide lock, while the
+/// long environment Lead review/build runs under the separate environment lock
+/// without the request lock. An authenticated owner plan review can therefore
+/// be recorded while the builder is working, and the post-environment phase
+/// re-reads the durable review state before deciding whether to freeze or wait.
 async fn prepare_autonomous_request(
     app: &Arc<App>,
     record: &factory_native::db::IntakeRequestRecord,
 ) -> Result<(), Error> {
     use factory_native::planning::PlanningLane;
+    let context = {
+        let lock = agentic_request_lock(&record.id);
+        let _guard = lock.lock().await;
+        ensure_autopilot_not_withdrawn(app, &record.lead_request_id).await?;
+        let _plan = prepare_autonomous_plan(app, record).await?;
+        let context = agentic_triage_context(app, record).await?;
+        let plan_artifact = app.db.latest_planning_artifact(&record.id, "PLAN").await?;
+        let effective_lane =
+            effective_planning_lane(frozen_planning_lane(&plan_artifact), context.planning_lane);
+        // FORMAL_SPEC must reach a complete SPEC/OPENSPEC artifact set before an
+        // owner can approve the plan, because the approval endpoint requires
+        // materials_ready. Preparation uses the same effective lane as readiness
+        // (the deeper of the frozen PLAN lane and the current deterministic floor),
+        // so a legitimate risk elevation is never ignored and cannot leave a plan
+        // permanently missing SPEC/OPENSPEC.
+        if effective_lane == PlanningLane::FormalSpec {
+            prepare_autonomous_spec(app, record).await?;
+        }
+        context
+    };
+    // Environment preparation takes only its per-request environment lock.
+    // The planning lock is intentionally free here so POST plan-review can
+    // record the owner decision while the Lead model or builder is running.
+    prepare_autonomous_environment(app, record, &context).await?;
     let lock = agentic_request_lock(&record.id);
     let _guard = lock.lock().await;
     ensure_autopilot_not_withdrawn(app, &record.lead_request_id).await?;
-    let plan = prepare_autonomous_plan(app, record).await?;
+    let plan = app.db.latest_planning_artifact(&record.id, "PLAN").await?;
     let context = agentic_triage_context(app, record).await?;
-    let plan_artifact = app.db.latest_planning_artifact(&record.id, "PLAN").await?;
-    let effective_lane =
-        effective_planning_lane(frozen_planning_lane(&plan_artifact), context.planning_lane);
-    // FORMAL_SPEC must reach a complete SPEC/OPENSPEC artifact set before an
-    // owner can approve the plan, because the approval endpoint requires
-    // materials_ready. Preparation uses the same effective lane as readiness
-    // (the deeper of the frozen PLAN lane and the current deterministic floor),
-    // so a legitimate risk elevation is never ignored and cannot leave a plan
-    // permanently missing SPEC/OPENSPEC.
-    prepare_autonomous_environment(app, record, &context).await?;
-    if effective_lane == PlanningLane::FormalSpec {
-        prepare_autonomous_spec(app, record).await?;
-    }
-    if !plan.review_approved {
-        if plan.review_current && plan.review_status.as_deref() == Some("PENDING") {
+    let readiness = planning_readiness(app, &record.id, plan.revision, &context).await?;
+    if !readiness.review_approved {
+        if matches!(
+            readiness.review_status.as_deref(),
+            Some("REJECTED" | "CHANGES_REQUESTED")
+        ) {
+            return Err(Error::IntakeConflict {
+                code: "PLAN_REVIEW_REJECTED",
+                message:
+                    "the owner rejected the plan or requested changes; autonomous preparation stops"
+                        .into(),
+            });
+        }
+        if readiness.review_current && readiness.review_status.as_deref() == Some("PENDING") {
             return Err(Error::IntakeConflict {
                 code: "PLAN_REVIEW_REQUIRED",
                 message:
@@ -26047,16 +26260,6 @@ async fn prepare_autonomous_request(
                         .into(),
             });
         }
-        let readiness = planning_readiness(
-            app,
-            &record.id,
-            app.db
-                .latest_planning_artifact(&record.id, "PLAN")
-                .await?
-                .revision,
-            &context,
-        )
-        .await?;
         if let Some(conflict) = readiness.conflict() {
             return Err(conflict.into_error());
         }
@@ -26066,8 +26269,6 @@ async fn prepare_autonomous_request(
                 .into(),
         });
     }
-    let plan = app.db.latest_planning_artifact(&record.id, "PLAN").await?;
-    let readiness = planning_readiness(app, &record.id, plan.revision, &context).await?;
     if let Some(conflict) = readiness.conflict() {
         return Err(conflict.into_error());
     }
@@ -26096,6 +26297,29 @@ static AGENTIC_REQUEST_LOCKS: OnceLock<
 
 fn agentic_request_lock(request_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     let locks = AGENTIC_REQUEST_LOCKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(
+        locks
+            .entry(request_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+/// Per-request serialization for environment preparation, Lead environment
+/// review and freeze/build. These operations can call the Lead model and an
+/// external environment builder for many minutes; they must not hold the
+/// request-wide planning lock, while still never running twice for the same
+/// exact plan/spec. Lock order when both are needed is environment -> request;
+/// environment preparation itself never acquires the request lock.
+static AGENTIC_ENVIRONMENT_LOCKS: OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+> = OnceLock::new();
+
+fn agentic_environment_lock(request_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let locks = AGENTIC_ENVIRONMENT_LOCKS
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut locks = locks
         .lock()
@@ -26231,14 +26455,25 @@ async fn agentic_scheduler_loop(app: Arc<App>, scheduler: Arc<AgenticScheduler>)
 
 async fn run_autopilot(app: &Arc<App>, id: &str) -> Result<(), Error> {
     {
-        let mut in_flight = app.autopilot_in_flight.lock().await;
-        if !in_flight.insert(id.to_owned()) {
+        let mut flight = app.autopilot_in_flight.lock().await;
+        if !flight.in_flight.insert(id.to_owned()) {
+            // A wakeup arrived while this request is already running. Keep it
+            // pending for the active runner instead of dropping the enqueue;
+            // the next iteration re-reads durable review/environment state.
+            flight.rerun.insert(id.to_owned());
             return Ok(());
         }
     }
-    let result = run_autopilot_inner(app, id).await;
-    app.autopilot_in_flight.lock().await.remove(id);
-    result
+    loop {
+        let result = run_autopilot_inner(app, id).await;
+        let mut flight = app.autopilot_in_flight.lock().await;
+        if flight.rerun.remove(id) {
+            // in_flight stays set across the follow-up iteration.
+            continue;
+        }
+        flight.in_flight.remove(id);
+        return result;
+    }
 }
 
 async fn run_autopilot_inner(app: &Arc<App>, id: &str) -> Result<(), Error> {
@@ -27459,7 +27694,12 @@ async fn create_intake_subscription_admission(
                 .ok()
                 .flatten()
                 .is_some();
-            let in_flight = app.autopilot_in_flight.lock().await.contains(&intake_id);
+            let in_flight = app
+                .autopilot_in_flight
+                .lock()
+                .await
+                .in_flight
+                .contains(&intake_id);
             if !in_flight
                 && !withdrawn
                 && app.lead_autonomous_start
@@ -30103,7 +30343,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         };
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -30198,7 +30438,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         });
         let router = build_router(app);
         let request = axum::http::Request::builder()
@@ -30357,7 +30597,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         });
         let router = build_router(app);
 
@@ -30627,7 +30867,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         });
         let router = build_router(app);
 
@@ -30840,7 +31080,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         });
         let router = build_router(Arc::clone(&app));
         let mut execution_grant = factory_native::lead::StandingDelegationV2 {
@@ -31060,7 +31300,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         });
         let router = build_router(app);
         let request = axum::http::Request::builder()
@@ -31136,7 +31376,7 @@ mod tests {
                         factory_native::planning::environment::unavailable_environment_builder,
                     ),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         })
     }
 
@@ -32851,7 +33091,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         };
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -33098,7 +33338,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         });
         let router = build_router(app);
 
@@ -33320,7 +33560,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         });
         let router = build_router(app);
         let authorized = |method: &str, uri: &str, body: Option<Value>| {
@@ -34144,7 +34384,7 @@ mod tests {
             environment_builder: std::sync::RwLock::new(
                 factory_native::planning::environment::unavailable_environment_builder(),
             ),
-            autopilot_in_flight: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            autopilot_in_flight: tokio::sync::Mutex::new(AutopilotFlight::default()),
         });
         let router = build_router(app.clone());
         let approve_uri = format!("/lead/requests/{request_id}/approve");
@@ -39833,6 +40073,335 @@ mod tests {
                     .count(),
                 1,
                 "the same owner decision must not duplicate its evidence"
+            );
+
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        struct GatedEnvironmentBuilder {
+            inner: factory_native::planning::environment::SharedEnvironmentBuilder,
+            build_started: Arc<tokio::sync::Semaphore>,
+            release_build: Arc<tokio::sync::Semaphore>,
+            build_calls: Arc<AtomicUsize>,
+        }
+
+        #[cfg(feature = "test-support")]
+        impl GatedEnvironmentBuilder {
+            fn new(inner: factory_native::planning::environment::SharedEnvironmentBuilder) -> Self {
+                Self {
+                    inner,
+                    build_started: Arc::new(tokio::sync::Semaphore::new(0)),
+                    release_build: Arc::new(tokio::sync::Semaphore::new(0)),
+                    build_calls: Arc::new(AtomicUsize::new(0)),
+                }
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        impl factory_native::planning::environment::EnvironmentBuilder for GatedEnvironmentBuilder {
+            fn descriptor(
+                &self,
+            ) -> factory_native::planning::environment::EnvironmentBuilderDescriptor {
+                self.inner.descriptor()
+            }
+
+            fn refresh<'a>(
+                &'a self,
+            ) -> factory_native::planning::environment::EnvironmentBuilderRefreshFuture<'a>
+            {
+                self.inner.refresh()
+            }
+
+            fn resolve<'a>(
+                &'a self,
+                plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                workspace: Option<&'a std::path::Path>,
+            ) -> factory_native::planning::environment::EnvironmentResolutionFuture<'a>
+            {
+                self.inner.resolve(plan, workspace)
+            }
+
+            fn build<'a>(
+                &'a self,
+                spec: &'a factory_native::planning::environment::EnvironmentSpec,
+                plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                workspace: Option<&'a std::path::Path>,
+            ) -> factory_native::planning::environment::EnvironmentBuilderFuture<'a> {
+                let inner = Arc::clone(&self.inner);
+                let started = Arc::clone(&self.build_started);
+                let release = Arc::clone(&self.release_build);
+                let calls = Arc::clone(&self.build_calls);
+                Box::pin(async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    started.add_permits(1);
+                    let permit = release.acquire().await.map_err(|_| {
+                        factory_native::planning::environment::EnvironmentError::new(
+                            factory_native::planning::environment::EnvironmentBlockerCode::EnvironmentBuildFailed,
+                            "the gated test builder release was closed",
+                        )
+                    })?;
+                    permit.forget();
+                    inner.build(spec, plan, workspace).await
+                })
+            }
+
+            fn identity_facts<'a>(
+                &'a self,
+                challenge: &'a factory_native::planning::identity_facts::IdentityFactsChallenge,
+                plan: &'a factory_native::planning::environment::EnvironmentPlan,
+                spec: &'a factory_native::planning::environment::EnvironmentSpec,
+            ) -> factory_native::planning::environment::EnvironmentIdentityFactsFuture<'a>
+            {
+                self.inner.identity_facts(challenge, plan, spec)
+            }
+        }
+
+        #[cfg(feature = "test-support")]
+        fn environment_review_call_count(calls: &Arc<Mutex<Vec<Value>>>) -> usize {
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| {
+                    call.to_string()
+                        .contains("prompts/planner/actions/environment-review.md")
+                })
+                .count()
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn owner_plan_review_records_while_environment_build_holds_the_environment_lock() {
+            let (fixture, app, calls, intake_id) =
+                autonomous_autopilot_fixture("autopilot-review-during-env-build").await;
+            let gated = GatedEnvironmentBuilder::new(app.environment_builder());
+            let build_started = Arc::clone(&gated.build_started);
+            let release_build = Arc::clone(&gated.release_build);
+            let build_calls = Arc::clone(&gated.build_calls);
+            app.set_environment_builder(Arc::new(gated));
+
+            let planned = plan_agentic_request_inner(Arc::clone(&app), intake_id.clone()).await;
+            assert!(planned.status().is_success());
+            let plan = fixture
+                .app
+                .db
+                .latest_planning_artifact(&intake_id, "PLAN")
+                .await
+                .unwrap();
+            fixture
+                .app
+                .db
+                .save_plan_review(factory_native::db::NewPlanReview {
+                    request_id: &intake_id,
+                    plan_revision: plan.revision,
+                    plan_sha256: &plan.content_sha256,
+                    status: "PENDING",
+                    principal_id: "core:planning",
+                    rationale: "The owner must decide this plan.",
+                    points: 0,
+                })
+                .await
+                .unwrap();
+            let record = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            let context = agentic_triage_context(&app, &record).await.unwrap();
+            let env_app = Arc::clone(&app);
+            let env_record = record.clone();
+            let environment = tokio::spawn(async move {
+                prepare_autonomous_environment(&env_app, &env_record, &context).await
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(15), build_started.acquire())
+                .await
+                .expect("the environment builder must start within the test timeout")
+                .expect("the builder gate is open")
+                .forget();
+
+            let (status, response) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                send(
+                    &fixture.router,
+                    "POST",
+                    &format!("/agentic/requests/{intake_id}/plan-review"),
+                    Some(json!({
+                        "planRevision": plan.revision,
+                        "planSha256": plan.content_sha256,
+                        "decision": "APPROVE",
+                        "rationale": "The owner approves the plan while the environment builds.",
+                    })),
+                ),
+            )
+            .await
+            .expect("plan-review must not wait for the slow environment build");
+            assert_eq!(status, StatusCode::OK, "{response}");
+            assert_eq!(response["reviewRecorded"], true, "{response}");
+            assert_eq!(response["review"]["status"], "OWNER_APPROVED", "{response}");
+            assert_eq!(response["environmentBlocked"], false, "{response}");
+            assert_eq!(build_calls.load(Ordering::SeqCst), 1);
+            assert_ne!(
+                fixture
+                    .app
+                    .db
+                    .latest_environment_plan(&intake_id)
+                    .await
+                    .unwrap()
+                    .status,
+                "FROZEN"
+            );
+            assert!(
+                fixture.app.db.campaigns().await.unwrap().is_empty(),
+                "no Campaign may start while environment readiness is still pending"
+            );
+
+            release_build.add_permits(1);
+            tokio::time::timeout(std::time::Duration::from_secs(15), environment)
+                .await
+                .expect("environment preparation must finish after release")
+                .expect("environment task join")
+                .expect("environment preparation succeeds");
+            assert_eq!(
+                fixture
+                    .app
+                    .db
+                    .latest_environment_plan(&intake_id)
+                    .await
+                    .unwrap()
+                    .status,
+                "FROZEN"
+            );
+            assert_eq!(environment_review_call_count(&calls), 1);
+
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn approved_plan_waits_for_one_environment_build_and_never_starts_a_campaign_early() {
+            let (fixture, app, calls, intake_id) =
+                autonomous_autopilot_fixture("autopilot-approval-env-single-build").await;
+            let gated = GatedEnvironmentBuilder::new(app.environment_builder());
+            let build_started = Arc::clone(&gated.build_started);
+            let release_build = Arc::clone(&gated.release_build);
+            let build_calls = Arc::clone(&gated.build_calls);
+            app.set_environment_builder(Arc::new(gated));
+
+            let planned = plan_agentic_request_inner(Arc::clone(&app), intake_id.clone()).await;
+            assert!(planned.status().is_success());
+            let plan = fixture
+                .app
+                .db
+                .latest_planning_artifact(&intake_id, "PLAN")
+                .await
+                .unwrap();
+            fixture
+                .app
+                .db
+                .save_plan_review(factory_native::db::NewPlanReview {
+                    request_id: &intake_id,
+                    plan_revision: plan.revision,
+                    plan_sha256: &plan.content_sha256,
+                    status: "PENDING",
+                    principal_id: "core:planning",
+                    rationale: "The owner must decide this plan.",
+                    points: 0,
+                })
+                .await
+                .unwrap();
+            let record = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            let autopilot = {
+                let app = Arc::clone(&app);
+                let id = intake_id.clone();
+                tokio::spawn(async move { run_autopilot(&app, &id).await })
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(15), build_started.acquire())
+                .await
+                .expect("the autopilot environment builder must start within the test timeout")
+                .expect("the builder gate is open")
+                .forget();
+            // A competing environment preparation for the same request must wait
+            // on the environment lock and reuse the same build/review.
+            let competitor = {
+                let app = Arc::clone(&app);
+                let record = record.clone();
+                tokio::spawn(async move {
+                    let context = agentic_triage_context(&app, &record).await.unwrap();
+                    prepare_autonomous_environment(&app, &record, &context).await
+                })
+            };
+
+            let (status, response) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                send(
+                    &fixture.router,
+                    "POST",
+                    &format!("/agentic/requests/{intake_id}/plan-review"),
+                    Some(json!({
+                        "planRevision": plan.revision,
+                        "planSha256": plan.content_sha256,
+                        "decision": "APPROVE",
+                        "rationale": "The owner approves while the environment build is active.",
+                    })),
+                ),
+            )
+            .await
+            .expect("plan-review must return without waiting for environment readiness");
+            assert_eq!(status, StatusCode::OK, "{response}");
+            assert_eq!(response["reviewRecorded"], true, "{response}");
+            assert_eq!(response["review"]["status"], "OWNER_APPROVED", "{response}");
+            assert_eq!(response["environmentBlocked"], false, "{response}");
+            assert_eq!(
+                build_calls.load(Ordering::SeqCst),
+                1,
+                "only one environment build may run for the exact plan/spec"
+            );
+            assert_eq!(environment_review_call_count(&calls), 1);
+            assert!(
+                fixture.app.db.campaigns().await.unwrap().is_empty(),
+                "the Campaign must not start before the environment is frozen"
+            );
+            assert_ne!(
+                fixture
+                    .app
+                    .db
+                    .latest_environment_plan(&intake_id)
+                    .await
+                    .unwrap()
+                    .status,
+                "FROZEN"
+            );
+
+            release_build.add_permits(1);
+            tokio::time::timeout(std::time::Duration::from_secs(15), competitor)
+                .await
+                .expect("competing environment preparation must finish")
+                .expect("competitor join")
+                .expect("competing environment preparation reuses the frozen env");
+            tokio::time::timeout(std::time::Duration::from_secs(15), autopilot)
+                .await
+                .expect("autopilot must finish after environment readiness")
+                .expect("autopilot join")
+                .expect("autopilot succeeds");
+            assert_eq!(
+                fixture
+                    .app
+                    .db
+                    .latest_environment_plan(&intake_id)
+                    .await
+                    .unwrap()
+                    .status,
+                "FROZEN"
+            );
+            assert_eq!(build_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(environment_review_call_count(&calls), 1);
+            assert_eq!(
+                fixture.app.db.campaigns().await.unwrap().len(),
+                1,
+                "the approved request starts exactly one Campaign after env readiness"
             );
 
             app.db.close().await;
