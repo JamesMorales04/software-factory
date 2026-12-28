@@ -14726,17 +14726,8 @@ async fn agentic_projection_for_request(
     let participant_record = app.db.agentic_participant_plan(&record.id).await.ok();
     let effective_lane =
         effective_planning_lane_for_request(app, &record.id, context.planning_lane).await?;
-    let planning_policy = app
-        .db
-        .project_config(&record.project_id)
-        .await
-        .map(|config| config.planning)
-        .unwrap_or_default();
-    let reviewer_plan = factory_native::planning::route::required_reviewers_for(
-        effective_lane,
-        context.assurance(),
-        &planning_policy,
-    );
+    let reviewer_plan =
+        frozen_reviewer_plan_for_request(app, record, effective_lane, context.assurance()).await?;
     let participant_source = participant_record
         .as_ref()
         .map(|record| ParticipantPlanSource {
@@ -17499,12 +17490,15 @@ async fn repair_planning_artifacts(
     revision: u32,
     missing: &[&'static str],
 ) -> Result<(), Response> {
-    use factory_native::planning::route::required_reviewers_for;
+    use factory_native::planning::route::required_reviewers_for_profile;
     use factory_native::planning::{DocumentationPlan, StackDecision};
 
     let config = app
         .db
         .project_config(&record.project_id)
+        .await
+        .map_err(api_error)?;
+    let profile_review_policy = frozen_review_policy_for_request(app, record)
         .await
         .map_err(api_error)?;
     let repository = std::path::PathBuf::from(&config.repository);
@@ -17680,7 +17674,12 @@ async fn repair_planning_artifacts(
                 missing,
             )
         })?;
-        let reviewer_plan = required_reviewers_for(lane, context.assurance(), &config.planning);
+        let reviewer_plan = required_reviewers_for_profile(
+            lane,
+            context.assurance(),
+            &config.planning,
+            &profile_review_policy,
+        );
         reviewer_plan
             .validate()
             .map_err(|error| api_error(Error::Validation(error)))?;
@@ -17751,13 +17750,16 @@ async fn persist_planning_plan(
     precompiled_stack: Option<CompiledStackDecision>,
 ) -> Result<Value, Response> {
     use factory_native::planning::route::{
-        openspec_required_for, required_artifacts_for, required_reviewers_for,
+        openspec_required_for, required_artifacts_for, required_reviewers_for_profile,
     };
 
     let lane = context.planning_lane;
     let config = app
         .db
         .project_config(&record.project_id)
+        .await
+        .map_err(api_error)?;
+    let profile_review_policy = frozen_review_policy_for_request(app, record)
         .await
         .map_err(api_error)?;
     let repository = PathBuf::from(&config.repository);
@@ -17814,7 +17816,12 @@ async fn persist_planning_plan(
         }
         Err(PlanningCompileFailure::Internal(error)) => return Err(api_error(error)),
     };
-    let reviewer_plan = required_reviewers_for(lane, context.assurance(), &config.planning);
+    let reviewer_plan = required_reviewers_for_profile(
+        lane,
+        context.assurance(),
+        &config.planning,
+        &profile_review_policy,
+    );
     reviewer_plan
         .validate()
         .map_err(|error| api_error(Error::Validation(error)))?;
@@ -18335,14 +18342,23 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
         }))
         .into_response();
     }
-    let planning_config = match app.db.project_config(&record.project_id).await {
+    let config = match app.db.project_config(&record.project_id).await {
         Ok(config) => config,
         Err(error) => return api_error(error),
     };
-    let reviewer_plan = factory_native::planning::route::required_reviewers_for(
+    let profile = match app
+        .db
+        .execution_profile_revision(&record.profile_id, &record.profile_revision_id)
+        .await
+    {
+        Ok(profile) => profile,
+        Err(error) => return api_error(error),
+    };
+    let reviewer_plan = factory_native::planning::route::required_reviewers_for_profile(
         context.planning_lane,
         context.assurance(),
-        &planning_config.planning,
+        &config.planning,
+        &profile.content.review_policy,
     );
     if let Err(message) = app.reviewer_identities.validate_plan(&reviewer_plan) {
         return agentic_conflict("REVIEWER_INDEPENDENCE_REQUIRED", &message);
@@ -18357,26 +18373,41 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
         Err(Error::NotFound) => {}
         Err(error) => return api_error(error),
     }
-    let config = match app.db.project_config(&record.project_id).await {
-        Ok(config) => config,
-        Err(error) => return api_error(error),
-    };
-    let profile = match app
-        .db
-        .execution_profile_revision(&record.profile_id, &record.profile_revision_id)
-        .await
-    {
-        Ok(profile) => profile,
-        Err(error) => return api_error(error),
-    };
     let conversation =
         load_lead_conversation_context(&app, &record.lead_request_id, Some(&record.id))
             .await
             .map_err(|error| error.to_string())
             .unwrap_or_default();
+    let semantic_triage = context.semantic.as_ref().map(|(_, model)| model);
+    let mut review_floor = factory_native::planning::route::ReviewFloorInput::new(
+        context.planning_lane,
+        context.assurance(),
+        context.risk,
+    );
+    review_floor.public_contract = context.signals.public_contract
+        || semantic_triage.is_some_and(|model| model.public_contract);
+    review_floor.data_or_schema =
+        context.signals.data_or_schema || semantic_triage.is_some_and(|model| model.data_or_schema);
+    review_floor.security_boundary = context.signals.security_boundary
+        || semantic_triage.is_some_and(|model| model.security_boundary);
+    review_floor.project_policy = profile.content.review_policy.clone();
+    review_floor
+        .quality_profile_tags
+        .extend(config.quality_profile.required_tags.iter().cloned());
+    let effective_review_floor =
+        factory_native::planning::route::deterministic_review_floor(&review_floor);
+    let review_floor_json = serde_json::json!({
+        "requiredSpecializations": effective_review_floor
+            .required_specializations
+            .iter()
+            .map(|specialization| specialization.as_str())
+            .collect::<Vec<_>>(),
+        "minimumMode": effective_review_floor.minimum_mode.as_str(),
+    });
     let mut planner_context = serde_json::json!({
         "role": "planner",
-        "action": "work-graph",        "objective": record.objective,
+        "action": "work-graph",
+        "objective": record.objective,
         "route": context.triage.route,
         "assurance": context.assurance(),
         "risk": format!("{:?}", context.risk),
@@ -18398,6 +18429,8 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
             "risks": proposal.risks,
         })),
         "planningPolicy": config.planning,
+        "reviewPolicy": profile.content.review_policy,
+        "reviewFloor": review_floor_json,
         "limits": {
             "maxUnits": factory_native::agentic::MAX_WORK_GRAPH_UNITS,
             "maxPathsPerUnit": factory_native::agentic::MAX_UNIT_PATHS,
@@ -18418,22 +18451,6 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
         Err(response) => return *response,
     };
     let schema_sha256 = bundle.schema_sha256.clone();
-    let semantic_triage = context.semantic.as_ref().map(|(_, model)| model);
-    let mut review_floor = factory_native::planning::route::ReviewFloorInput::new(
-        context.planning_lane,
-        context.assurance(),
-        context.risk,
-    );
-    review_floor.public_contract = context.signals.public_contract
-        || semantic_triage.is_some_and(|model| model.public_contract);
-    review_floor.data_or_schema =
-        context.signals.data_or_schema || semantic_triage.is_some_and(|model| model.data_or_schema);
-    review_floor.security_boundary = context.signals.security_boundary
-        || semantic_triage.is_some_and(|model| model.security_boundary);
-    review_floor.project_policy = profile.content.review_policy.clone();
-    review_floor
-        .quality_profile_tags
-        .extend(config.quality_profile.required_tags.iter().cloned());
     let max_plan_attempts = config
         .planning
         .max_plan_repair_attempts
@@ -19566,6 +19583,49 @@ async fn effective_planning_lane_for_request(
     Ok(effective_planning_lane(frozen, fallback))
 }
 
+/// The request's frozen execution-profile review policy. Planning and
+/// readiness never resolve the profile head; a request pins the exact
+/// immutable revision chosen when it was created.
+async fn frozen_review_policy_for_request(
+    app: &App,
+    record: &factory_native::db::IntakeRequestRecord,
+) -> Result<factory_native::execution_profile::ReviewPolicy, Error> {
+    Ok(app
+        .db
+        .execution_profile_revision(&record.profile_id, &record.profile_revision_id)
+        .await?
+        .content
+        .review_policy)
+}
+
+/// The complete reviewer plan for one request: lane/assurance deterministic
+/// floor, validated project planning policy and the frozen profile
+/// `reviewPolicy` specializations. Every planning, readiness and projection
+/// path uses this same composition so the frozen PLAN, DOD, participant plan
+/// and Gate floor cannot disagree.
+async fn frozen_reviewer_plan_for_request(
+    app: &App,
+    record: &factory_native::db::IntakeRequestRecord,
+    lane: factory_native::planning::PlanningLane,
+    assurance: factory_native::agentic::Assurance,
+) -> Result<factory_native::planning::ReviewerPlan, Error> {
+    let planning_policy = app
+        .db
+        .project_config(&record.project_id)
+        .await
+        .map(|config| config.planning)
+        .unwrap_or_default();
+    let review_policy = frozen_review_policy_for_request(app, record).await?;
+    Ok(
+        factory_native::planning::route::required_reviewers_for_profile(
+            lane,
+            assurance,
+            &planning_policy,
+            &review_policy,
+        ),
+    )
+}
+
 async fn planning_readiness(
     app: &App,
     request_id: &str,
@@ -19577,20 +19637,28 @@ async fn planning_readiness(
     use factory_native::planning::route::PlanningArtifactKind;
     let assurance = context.assurance();
     let intake_record = app.db.intake_request(request_id).await.ok();
-    let planning_policy = match &intake_record {
-        Some(record) => app
-            .db
-            .project_config(&record.project_id)
-            .await
-            .map(|config| config.planning)
-            .unwrap_or_default(),
-        None => factory_native::planning::route::PlanningWorkflowPolicy::default(),
+    let (planning_policy, profile_review_policy) = match &intake_record {
+        Some(record) => {
+            let planning = app
+                .db
+                .project_config(&record.project_id)
+                .await
+                .map(|config| config.planning)
+                .unwrap_or_default();
+            let review_policy = frozen_review_policy_for_request(app, record).await?;
+            (planning, review_policy)
+        }
+        None => (
+            factory_native::planning::route::PlanningWorkflowPolicy::default(),
+            factory_native::execution_profile::ReviewPolicy::default(),
+        ),
     };
     if context.triage.route == ChangeRoute::NoAgent {
-        let reviewer_plan = factory_native::planning::route::required_reviewers_for(
+        let reviewer_plan = factory_native::planning::route::required_reviewers_for_profile(
             context.planning_lane,
             assurance,
             &planning_policy,
+            &profile_review_policy,
         );
         return Ok(PlanningReadiness {
             lane: planning_lane_code(context.planning_lane),
@@ -19631,8 +19699,12 @@ async fn planning_readiness(
         plan_artifact.as_ref().and_then(frozen_planning_lane),
         context.planning_lane,
     );
-    let reviewer_plan =
-        factory_native::planning::route::required_reviewers_for(lane, assurance, &planning_policy);
+    let reviewer_plan = factory_native::planning::route::required_reviewers_for_profile(
+        lane,
+        assurance,
+        &planning_policy,
+        &profile_review_policy,
+    );
     let lane_code = planning_lane_code(lane);
     let required_artifacts =
         factory_native::planning::route::required_artifacts_for(lane, &planning_policy);
@@ -21401,10 +21473,11 @@ async fn deterministic_participant_plan(
             code: "PROJECT_CONFIG_UNAVAILABLE",
             message: "the Project configuration is unavailable".into(),
         })?;
-    let reviewer_plan = factory_native::planning::route::required_reviewers_for(
+    let reviewer_plan = factory_native::planning::route::required_reviewers_for_profile(
         lane,
         context.assurance(),
         &planning_config.planning,
+        &profile.content.review_policy,
     );
     let overrides = app
         .db
@@ -24789,17 +24862,11 @@ async fn agentic_portfolio(State(app): State<Arc<App>>) -> Response {
             Ok(lane) => lane,
             Err(error) => return api_error(error),
         };
-        let planning_policy = app
-            .db
-            .project_config(&record.project_id)
-            .await
-            .map(|config| config.planning)
-            .unwrap_or_default();
-        let reviewer_plan = factory_native::planning::route::required_reviewers_for(
-            lane,
-            assurance,
-            &planning_policy,
-        );
+        let reviewer_plan =
+            match frozen_reviewer_plan_for_request(&app, &record, lane, assurance).await {
+                Ok(plan) => plan,
+                Err(error) => return api_error(error),
+            };
         let participant_source = participant_record
             .as_ref()
             .map(|record| ParticipantPlanSource {
@@ -40479,6 +40546,16 @@ mod tests {
             key: &str,
             assess: bool,
         ) -> (Fixture, Arc<Mutex<Vec<Value>>>) {
+            structured_lead_fixture_with_profile(behavior, key, assess, profile_content()).await
+        }
+
+        #[cfg(feature = "test-support")]
+        async fn structured_lead_fixture_with_profile(
+            behavior: StructuredLeadUpstreamBehavior,
+            key: &str,
+            assess: bool,
+            profile_content: factory_native::execution_profile::ExecutionProfileContent,
+        ) -> (Fixture, Arc<Mutex<Vec<Value>>>) {
             unsafe { std::env::set_var("FACTORY_ALLOW_TEST_UPSTREAM", "1") };
             let master_key = structured_lead_master_key();
             let (url, calls) = structured_lead_upstream(behavior).await;
@@ -40488,7 +40565,7 @@ mod tests {
                 Some(&master_key),
                 &url,
                 &url,
-                profile_content(),
+                profile_content,
                 Some(std::env::temp_dir()),
             )
             .await;
@@ -40602,6 +40679,40 @@ mod tests {
                 assumptions: Vec::new(),
                 risks: Vec::new(),
                 review_plan: planner_review_plan_model(),
+            })
+            .unwrap()
+        }
+
+        #[cfg(feature = "test-support")]
+        fn planner_model_content_omitting(
+            omitted: factory_native::agent_roles::ReviewerSpecialization,
+        ) -> String {
+            let review_plan = factory_native::planning::ReviewPlan {
+                required_specializations: factory_native::agent_roles::ReviewerSpecialization::ALL
+                    .into_iter()
+                    .filter(|specialization| *specialization != omitted)
+                    .map(
+                        |specialization| factory_native::planning::ReviewPlanSpecialization {
+                            specialization,
+                            rationale: format!("review {}", specialization.as_str()),
+                            evidence_refs: vec!["fixture:spec:1".into()],
+                        },
+                    )
+                    .collect(),
+                requested_mode: factory_native::execution_profile::ReviewMode::Independent,
+            };
+            serde_json::to_string(&factory_native::agentic::PlannerWorkGraphModel {
+                units: vec![factory_native::agentic::PlannedWorkUnit {
+                    id: "endpoint".into(),
+                    title: "Implement the bounded endpoint".into(),
+                    objective: "Add the bounded endpoint.".into(),
+                    depends_on: Vec::new(),
+                    paths: vec!["src/api.rs".into()],
+                    acceptance: vec!["The endpoint returns a bounded response.".into()],
+                }],
+                assumptions: Vec::new(),
+                risks: Vec::new(),
+                review_plan,
             })
             .unwrap()
         }
@@ -40804,6 +40915,293 @@ mod tests {
                     .unwrap()
                     .iter()
                     .any(|artifact| artifact.kind == "PLAN")
+            );
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn profile_review_policy_roles_reach_frozen_plan_participant_and_readiness() {
+            use factory_native::agent_roles::ReviewerSpecialization;
+            use factory_native::execution_profile::ReviewMode;
+            use factory_native::planning::ReviewerRole;
+
+            let mut content = profile_content();
+            content.review_policy = ReviewPolicy {
+                minimum_mode: ReviewMode::Independent,
+                required_specializations: ReviewerSpecialization::ALL.to_vec(),
+            };
+            let (fixture, calls) = structured_lead_fixture_with_profile(
+                StructuredLeadUpstreamBehavior::Sequence(vec![
+                    StructuredLeadUpstreamReply::Content(planner_model_content()),
+                ]),
+                "planner-profile-review-policy-all",
+                true,
+                content.clone(),
+            )
+            .await;
+            let intake_id = fixture_intake_id(&fixture).await;
+            let request = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            assert_eq!(request.profile_revision_id, fixture.profile.revision_id);
+            // The profile head may move to a weaker policy after the request;
+            // planning, participant compilation and readiness must keep the
+            // exact revision frozen on the request.
+            let mut weaker = content.clone();
+            weaker.name = "Balanced newer".into();
+            weaker.review_policy = ReviewPolicy::default();
+            let updated = fixture
+                .app
+                .db
+                .update_execution_profile(
+                    &fixture.profile.id,
+                    fixture.profile.revision,
+                    &weaker,
+                    "owner",
+                )
+                .await
+                .unwrap();
+            assert_ne!(updated.revision_id, request.profile_revision_id);
+
+            let (status, planned) = send(
+                &fixture.router,
+                "POST",
+                &format!("/agentic/requests/{intake_id}/plan"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{planned}");
+            assert_eq!(calls.lock().unwrap().len(), 1, "one Planner call");
+
+            let expected_roles = ReviewerSpecialization::ALL
+                .into_iter()
+                .map(ReviewerRole::from)
+                .collect::<std::collections::BTreeSet<_>>();
+            let plan_artifact = fixture
+                .app
+                .db
+                .latest_planning_artifact(&intake_id, "PLAN")
+                .await
+                .unwrap();
+            let bundle: Value = serde_json::from_str(&plan_artifact.content_json).unwrap();
+            let reviewer_plan: factory_native::planning::ReviewerPlan =
+                serde_json::from_value(bundle["reviewerPlan"].clone()).unwrap();
+            reviewer_plan.validate().unwrap();
+            assert_eq!(reviewer_plan.required.len(), 6, "{reviewer_plan:?}");
+            assert_eq!(
+                reviewer_plan
+                    .required
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>(),
+                expected_roles
+            );
+            assert_eq!(reviewer_plan.roles, reviewer_plan.required);
+
+            let dod_artifact = fixture
+                .app
+                .db
+                .planning_artifact(&intake_id, "DOD", plan_artifact.revision)
+                .await
+                .unwrap();
+            let dod: factory_native::planning::DefinitionOfDone =
+                serde_json::from_str(&dod_artifact.content_json).unwrap();
+            assert_eq!(dod.reviewer_plan, reviewer_plan);
+
+            let participant_record = fixture
+                .app
+                .db
+                .agentic_participant_plan(&intake_id)
+                .await
+                .unwrap();
+            let participant_plan: factory_native::agentic::ParticipantPlan =
+                serde_json::from_str(&participant_record.plan_json).unwrap();
+            assert_eq!(participant_plan.reviewer_count, 6);
+            assert_eq!(participant_plan.reviewer_roles, reviewer_plan.required);
+            assert_eq!(participant_plan.reviewer_assignments.len(), 6);
+            assert_eq!(
+                participant_plan
+                    .reviewer_assignments
+                    .iter()
+                    .map(|assignment| assignment.role)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                expected_roles
+            );
+            assert_eq!(
+                planned["planning"]["participantPlan"]["ready"].as_bool(),
+                Some(true),
+                "{planned}"
+            );
+            assert_eq!(
+                planned["planning"]["participantPlan"]["requiredReviewerCount"],
+                6
+            );
+            assert_eq!(planned["planning"]["ready"], json!(true), "{planned}");
+
+            let context = agentic_triage_context(&fixture.app, &request)
+                .await
+                .unwrap();
+            let mut floor_input = factory_native::planning::route::ReviewFloorInput::new(
+                context.planning_lane,
+                context.assurance(),
+                context.risk,
+            );
+            floor_input.project_policy = content.review_policy.clone();
+            let floor = factory_native::planning::route::deterministic_review_floor(&floor_input);
+            let floor_roles = floor
+                .required_specializations
+                .iter()
+                .map(|specialization| ReviewerRole::from(*specialization))
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(floor_roles, expected_roles);
+            let gate_error =
+                factory_native::agent_runtime::review_fleet::validate_review_gate_receipts(
+                    &floor,
+                    &reviewer_plan,
+                    &[],
+                    None,
+                    "implementer",
+                )
+                .unwrap_err();
+            assert_ne!(gate_error.code(), "REVIEW_PLAN_INCOMPLETE");
+
+            let readiness =
+                planning_readiness(&fixture.app, &intake_id, plan_artifact.revision, &context)
+                    .await
+                    .unwrap();
+            assert!(
+                readiness.participant_plan.ready,
+                "{:?}",
+                readiness.participant_plan.problems
+            );
+            assert_eq!(readiness.participant_plan.required_reviewer_count, 6);
+            let detail = intake_request_value(&fixture.app, &request, true)
+                .await
+                .unwrap();
+            assert_eq!(detail["participantPlan"]["ready"], json!(true), "{detail}");
+            assert_eq!(detail["participantPlan"]["requiredReviewerCount"], 6);
+
+            let (status, projection) = send(
+                &fixture.router,
+                "GET",
+                &format!("/agentic/requests/{intake_id}"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{projection}");
+            assert_eq!(projection["participantState"], "PLANNED", "{projection}");
+            assert_eq!(projection["reviewerEvidence"]["requiredReviewerCount"], 6);
+            assert_eq!(
+                projection["reviewerEvidence"]["requiredRoles"],
+                json!(participant_plan.reviewer_roles),
+                "{projection}"
+            );
+            let (status, portfolio) =
+                send(&fixture.router, "GET", "/agentic/portfolio", None).await;
+            assert_eq!(status, StatusCode::OK, "{portfolio}");
+            let entry = portfolio
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["id"] == json!(intake_id))
+                .expect("portfolio entry");
+            assert_eq!(entry["participantState"], "PLANNED", "{entry}");
+
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn planner_review_floor_requires_and_persists_profile_extra_specialization() {
+            use factory_native::agent_roles::ReviewerSpecialization;
+            use factory_native::execution_profile::ReviewMode;
+            use factory_native::planning::ReviewerRole;
+
+            let mut content = profile_content();
+            content.review_policy = ReviewPolicy {
+                minimum_mode: ReviewMode::Independent,
+                required_specializations: vec![ReviewerSpecialization::Operability],
+            };
+            let (fixture, calls) = structured_lead_fixture_with_profile(
+                StructuredLeadUpstreamBehavior::Sequence(vec![
+                    StructuredLeadUpstreamReply::Content(planner_model_content_omitting(
+                        ReviewerSpecialization::Operability,
+                    )),
+                    StructuredLeadUpstreamReply::Content(planner_model_content()),
+                ]),
+                "planner-profile-review-policy-extra",
+                true,
+                content,
+            )
+            .await;
+            let intake_id = fixture_intake_id(&fixture).await;
+            let (status, planned) = send(
+                &fixture.router,
+                "POST",
+                &format!("/agentic/requests/{intake_id}/plan"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{planned}");
+            {
+                let calls = calls.lock().unwrap();
+                assert_eq!(
+                    calls.len(),
+                    2,
+                    "the floor rejects the incomplete reviewPlan once"
+                );
+                let repair_prompt = calls[1]["messages"][1]["content"].as_str().unwrap();
+                assert!(
+                    repair_prompt.contains("REVIEW_PLAN_INCOMPLETE")
+                        && repair_prompt.contains("mandatory specialization operability"),
+                    "{repair_prompt}"
+                );
+            }
+            let plan_artifact = fixture
+                .app
+                .db
+                .latest_planning_artifact(&intake_id, "PLAN")
+                .await
+                .unwrap();
+            let bundle: Value = serde_json::from_str(&plan_artifact.content_json).unwrap();
+            let reviewer_plan: factory_native::planning::ReviewerPlan =
+                serde_json::from_value(bundle["reviewerPlan"].clone()).unwrap();
+            assert!(
+                reviewer_plan.required.contains(&ReviewerRole::Operability),
+                "{reviewer_plan:?}"
+            );
+            assert_eq!(
+                reviewer_plan
+                    .required
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                reviewer_plan.required.len(),
+                "the profile addition must not duplicate a role"
+            );
+            let participant_record = fixture
+                .app
+                .db
+                .agentic_participant_plan(&intake_id)
+                .await
+                .unwrap();
+            let participant_plan: factory_native::agentic::ParticipantPlan =
+                serde_json::from_str(&participant_record.plan_json).unwrap();
+            assert_eq!(participant_plan.reviewer_roles, reviewer_plan.required);
+            assert!(
+                participant_plan
+                    .reviewer_roles
+                    .contains(&ReviewerRole::Operability)
+            );
+            assert_eq!(
+                planned["planning"]["participantPlan"]["ready"].as_bool(),
+                Some(true),
+                "{planned}"
             );
 
             fixture.app.db.close().await;

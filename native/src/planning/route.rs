@@ -178,6 +178,15 @@ pub fn required_reviewers(lane: PlanningLane, assurance: Assurance) -> ReviewerP
     required_reviewers_for(lane, assurance, &PlanningWorkflowPolicy::default())
 }
 
+fn add_required_reviewer_role(plan: &mut ReviewerPlan, role: ReviewerRole) {
+    if !plan.required.contains(&role) {
+        plan.required.push(role);
+    }
+    if !plan.roles.contains(&role) {
+        plan.roles.push(role);
+    }
+}
+
 /// Deterministic reviewer plan plus validated project policy additions. Core's
 /// independent-principal authority and lane/assurance floors remain intact.
 pub fn required_reviewers_for(
@@ -185,14 +194,33 @@ pub fn required_reviewers_for(
     assurance: Assurance,
     policy: &PlanningWorkflowPolicy,
 ) -> ReviewerPlan {
+    required_reviewers_for_profile(lane, assurance, policy, &ReviewPolicy::default())
+}
+
+/// Deterministic reviewer plan plus validated project policy and frozen
+/// execution-profile `reviewPolicy` additions. Profile specializations can only
+/// harden the lane/assurance floor; the mode constraint is enforced separately
+/// by [`ReviewFloorInput`] / the Gate floor. Roles are de-duplicated and
+/// profile additions use a stable sorted order.
+pub fn required_reviewers_for_profile(
+    lane: PlanningLane,
+    assurance: Assurance,
+    policy: &PlanningWorkflowPolicy,
+    review_policy: &ReviewPolicy,
+) -> ReviewerPlan {
     let mut plan = ReviewerPlan::for_lane(lane, assurance >= Assurance::Elevated);
     for role in &policy.required_reviewers {
-        if !plan.required.contains(role) {
-            plan.required.push(*role);
-        }
-        if !plan.roles.contains(role) {
-            plan.roles.push(*role);
-        }
+        add_required_reviewer_role(&mut plan, *role);
+    }
+    let mut profile_roles = review_policy
+        .required_specializations
+        .iter()
+        .map(|specialization| ReviewerRole::from(*specialization))
+        .collect::<Vec<_>>();
+    profile_roles.sort();
+    profile_roles.dedup();
+    for role in profile_roles {
+        add_required_reviewer_role(&mut plan, role);
     }
     plan
 }
@@ -595,6 +623,55 @@ mod tests {
             direct.required,
             vec![ReviewerRole::Functional, ReviewerRole::CodeQuality]
         );
+    }
+
+    #[test]
+    fn profile_review_policy_hardens_required_reviewers_without_duplicates() {
+        use crate::agent_roles::ReviewerSpecialization;
+        use crate::execution_profile::ReviewPolicy;
+
+        let default_profile = required_reviewers_for_profile(
+            PlanningLane::Direct,
+            Assurance::None,
+            &PlanningWorkflowPolicy::default(),
+            &ReviewPolicy::default(),
+        );
+        assert_eq!(
+            default_profile,
+            required_reviewers(PlanningLane::Direct, Assurance::None)
+        );
+
+        let project_policy = PlanningWorkflowPolicy {
+            required_reviewers: vec![ReviewerRole::Testing],
+            ..PlanningWorkflowPolicy::default()
+        };
+        let profile_policy = ReviewPolicy {
+            minimum_mode: crate::execution_profile::ReviewMode::Independent,
+            required_specializations: vec![
+                ReviewerSpecialization::Operability,
+                ReviewerSpecialization::Functional,
+                ReviewerSpecialization::Security,
+                ReviewerSpecialization::Security,
+            ],
+        };
+        let plan = required_reviewers_for_profile(
+            PlanningLane::Direct,
+            Assurance::None,
+            &project_policy,
+            &profile_policy,
+        );
+        plan.validate().unwrap();
+        assert_eq!(
+            plan.required,
+            vec![
+                ReviewerRole::Functional,
+                ReviewerRole::CodeQuality,
+                ReviewerRole::Testing,
+                ReviewerRole::Security,
+                ReviewerRole::Operability,
+            ]
+        );
+        assert_eq!(plan.roles, plan.required);
     }
 
     fn full_plan_entries() -> Vec<crate::planning::ReviewPlanSpecialization> {
