@@ -24983,7 +24983,14 @@ async fn agentic_portfolio(State(app): State<Arc<App>>) -> Response {
         let reviewer_plan =
             match frozen_reviewer_plan_for_request(&app, &record, lane, assurance).await {
                 Ok(plan) => plan,
-                Err(error) => return api_error(error),
+                Err(error) => {
+                    tracing::warn!(
+                        request_id = %record.id,
+                        %error,
+                        "skipping portfolio request whose frozen execution profile is unavailable"
+                    );
+                    continue;
+                }
             };
         let participant_source = participant_record
             .as_ref()
