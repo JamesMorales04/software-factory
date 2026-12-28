@@ -512,6 +512,74 @@ impl Database {
         Ok(())
     }
 
+    /// Test-support only: seed one undecided candidate with an executed
+    /// verifier PASS in the fixture Campaign for canonical review tests.
+    pub async fn seed_canonical_review_candidate_fixture(&self) -> Result<String, Error> {
+        let now = Utc::now().to_rfc3339();
+        let action_spec_sha256 = "a".repeat(64);
+        let commit_sha = "b".repeat(40);
+        let tree_sha = "c".repeat(40);
+        let run_id = format!("run-{}", Uuid::new_v4());
+        let attempt_id = format!("attempt-{}", Uuid::new_v4());
+        let candidate_id = format!("candidate-{}", Uuid::new_v4());
+        sqlx::query::query(
+            "INSERT INTO runs(id,campaign_id,status,created_at)
+             VALUES (?1,'campaign-1','RUNNING',?2)",
+        )
+        .bind(&run_id)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO attempts(id,run_id,status,created_at,sandbox_ready)
+             VALUES (?1,?2,'COMPLETED',?3,1)",
+        )
+        .bind(&attempt_id)
+        .bind(&run_id)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO candidates
+             (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,
+              integration,lineage_json)
+             VALUES (?1,?2,?3,?4,?5,'implementer-review',?6,0,'[]')",
+        )
+        .bind(&candidate_id)
+        .bind(&attempt_id)
+        .bind(&action_spec_sha256)
+        .bind(&commit_sha)
+        .bind(&tree_sha)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO campaign_review_requirements
+             (campaign_id,reviewer_count,required_roles_json,required_assignments_json,created_at)
+             VALUES ('campaign-1',1,'[\"FUNCTIONAL\"]',?1,?2)",
+        )
+        .bind(
+            r#"[{"role":"FUNCTIONAL","principalId":"reviewer-process:FUNCTIONAL","provider":"fake-provider","model":"reviewer-model"}]"#,
+        )
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO quality_receipts
+             (receipt_id,candidate_id,role,principal_id,action_spec_sha256,commit_sha,tree_sha,
+              result,evidence,received_at)
+             VALUES ('verifier-terminal',?1,'verifier','verifier-1',?2,?3,?4,'PASS','EXECUTED',?5)",
+        )
+        .bind(&candidate_id)
+        .bind(&action_spec_sha256)
+        .bind(&commit_sha)
+        .bind(&tree_sha)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(candidate_id)
+    }
+
     /// Test-support only: insert one pending owner-required supervision
     /// proposal against the active supervisor session. It does not call a model
     /// and is only for HTTP authorization/CSRF tests.

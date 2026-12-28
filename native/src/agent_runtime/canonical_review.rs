@@ -86,6 +86,14 @@ pub async fn review_candidate<P: AgentProvider>(
     if let Some(gate) = database.gate_for_candidate(candidate_id).await? {
         return Ok(Some(gate));
     }
+    match database
+        .candidate_campaign_allows_canonical_review(candidate_id)
+        .await?
+    {
+        Some(true) => {}
+        Some(false) => return Ok(None),
+        None => return Err(DatabaseError::NotFound.into()),
+    }
     let inspection = database.candidate_inspection(candidate_id).await?;
     let receipts = database.quality_receipts(candidate_id).await?;
     let Some(verifier) = receipts.iter().find(|receipt| {
@@ -679,4 +687,45 @@ async fn ensure_handoff_running(
         "existing review handoff {handoff_id} is in terminal state {}",
         state.as_str()
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_runtime::provider::FakeAgentProvider;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    async fn terminal_fixture(prefix: &str) -> (PathBuf, Database, String) {
+        let path = std::env::temp_dir().join(format!("{prefix}-{}.sqlite", Uuid::new_v4()));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_campaign_wiring_fixture().await.unwrap();
+        let candidate_id = db.seed_canonical_review_candidate_fixture().await.unwrap();
+        (path, db, candidate_id)
+    }
+
+    #[tokio::test]
+    async fn review_candidate_skips_terminal_campaign_without_provider_call() {
+        let (path, db, candidate_id) = terminal_fixture("factory-canonical-terminal-review").await;
+        assert_eq!(
+            db.candidate_campaign_allows_canonical_review(&candidate_id)
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        let provider = FakeAgentProvider::new();
+        for status in ["CANCELLED", "FAILED", "COMPLETED", "BLOCKED_AUTHORIZATION"] {
+            db.set_agent_campaign_status_fixture(status).await.unwrap();
+            match review_candidate(&db, &provider, &candidate_id, "core").await {
+                Ok(None) => {}
+                other => panic!("{status} Campaign must be skipped cleanly, got {other:?}"),
+            }
+            assert!(
+                provider.calls().is_empty(),
+                "{status} Campaign must not dispatch reviewer provider calls"
+            );
+        }
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
 }

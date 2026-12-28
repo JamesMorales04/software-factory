@@ -978,32 +978,83 @@ impl Database {
         row.map(|(campaign_id,)| campaign_id).ok_or(Error::NotFound)
     }
 
+    /// SQL predicate for Campaigns eligible for canonical review. The Campaign
+    /// alias is `c`. Only an active `AUTHORIZED` Campaign is eligible: raw
+    /// terminal/blocked states and terminal effective states (including an
+    /// already accepted/completed Gate) are excluded, and a linked Lead request
+    /// that is withdrawn or no longer `RUNNING` fails closed while the Campaign
+    /// status still says `AUTHORIZED`.
+    fn canonical_review_campaign_eligibility_sql() -> String {
+        format!(
+            "c.status = 'AUTHORIZED'
+             AND ({}) NOT IN ('CANCELLED','FAILED','COMPLETED','ACCEPTED','REJECTED')
+             AND NOT EXISTS (
+                 SELECT 1 FROM lead_requests lr
+                 WHERE lr.action_id = c.action_id
+                   AND (
+                       lr.state <> 'RUNNING'
+                       OR EXISTS (
+                           SELECT 1 FROM lead_withdrawals lw WHERE lw.request_id = lr.id
+                       )
+                   )
+             )",
+            super::lifecycle::CAMPAIGN_EFFECTIVE_STATUS_SQL
+        )
+    }
+
+    /// Whether the candidate belongs to a Campaign that may still enter the
+    /// canonical review queue. `None` means the candidate does not exist.
+    pub async fn candidate_campaign_allows_canonical_review(
+        &self,
+        candidate_id: &str,
+    ) -> Result<Option<bool>, Error> {
+        let eligibility = Self::canonical_review_campaign_eligibility_sql();
+        let sql = format!(
+            "SELECT CASE WHEN ({eligibility}) THEN 1 ELSE 0 END
+             FROM candidates cd
+             JOIN attempts a ON a.id=cd.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             JOIN campaigns c ON c.id=r.campaign_id
+             WHERE cd.id=?1"
+        );
+        let row: Option<(i64,)> = sqlx::query_as::query_as(&sql)
+            .bind(candidate_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|(allowed,)| allowed == 1))
+    }
+
     /// Candidates that have an executed verifier PASS, have not received a
     /// Gate decision, and belong to a Campaign with a frozen canonical reviewer
     /// plan. The Core review driver drives these through the canonical reviewer
     /// role sessions; legacy roleless reviewer candidates stay on the old path.
+    /// Terminal/withdrawn Campaigns are never returned.
     pub async fn candidates_awaiting_canonical_review(
         &self,
         limit: u32,
     ) -> Result<Vec<String>, Error> {
         let limit = i64::from(limit.clamp(1, 32));
-        let rows: Vec<(String,)> = sqlx::query_as::query_as(
-            "SELECT DISTINCT c.id
-             FROM candidates c
-             JOIN attempts a ON a.id=c.attempt_id
+        let eligibility = Self::canonical_review_campaign_eligibility_sql();
+        let sql = format!(
+            "SELECT DISTINCT cd.id
+             FROM candidates cd
+             JOIN attempts a ON a.id=cd.attempt_id
              JOIN runs r ON r.id=a.run_id
-             JOIN quality_receipts vr ON vr.candidate_id=c.id
+             JOIN campaigns c ON c.id=r.campaign_id
+             JOIN quality_receipts vr ON vr.candidate_id=cd.id
                   AND vr.role='verifier' AND vr.result='PASS'
              JOIN campaign_review_requirements rr ON rr.campaign_id=r.campaign_id
-             WHERE NOT EXISTS (SELECT 1 FROM gate_decisions g WHERE g.candidate_id=c.id)
+             WHERE NOT EXISTS (SELECT 1 FROM gate_decisions g WHERE g.candidate_id=cd.id)
+               AND {eligibility}
                AND rr.required_roles_json IS NOT NULL
                AND trim(rr.required_roles_json) NOT IN ('', '[]')
-             ORDER BY c.created_at ASC, c.id ASC
-             LIMIT ?1",
-        )
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
+             ORDER BY cd.created_at ASC, cd.id ASC
+             LIMIT ?1"
+        );
+        let rows: Vec<(String,)> = sqlx::query_as::query_as(&sql)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
@@ -4744,5 +4795,188 @@ mod tests {
             .unwrap();
         assert!(!pending.contains(&fixture.candidate_id));
         fixture.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn canonical_review_queue_excludes_terminal_and_withdrawn_campaigns() {
+        let fixture = fixture("factory-quality-canonical-terminal").await;
+        set_reviewer_requirement(
+            &fixture,
+            r#"["FUNCTIONAL"]"#,
+            r#"[{"role":"FUNCTIONAL","principalId":"reviewer-process:FUNCTIONAL","provider":"fake-provider","model":"reviewer-model"}]"#,
+        )
+        .await;
+        let ingested = fixture
+            .db
+            .record_quality_receipt(
+                &fixture.candidate_id,
+                QualityRole::Verifier,
+                &verifier_receipt(&fixture, "verifier-canonical-terminal", "verifier-1"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            ingested.gate.is_none(),
+            "an active canonical campaign without reviewer evidence must stay undecided"
+        );
+        let candidate_id = fixture.candidate_id.clone();
+        assert_eq!(
+            fixture
+                .db
+                .candidate_campaign_allows_canonical_review(&candidate_id)
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            fixture
+                .db
+                .candidates_awaiting_canonical_review(8)
+                .await
+                .unwrap(),
+            vec![candidate_id.clone()]
+        );
+
+        // Eligibility is durable across a Core restart.
+        fixture.db.close().await;
+        let reopened = Database::open(&fixture.path).await.unwrap();
+        assert_eq!(
+            reopened
+                .candidates_awaiting_canonical_review(8)
+                .await
+                .unwrap(),
+            vec![candidate_id.clone()]
+        );
+
+        for status in [
+            "CANCELLED",
+            "FAILED",
+            "COMPLETED",
+            "BLOCKED_AUTHORIZATION",
+            "ACCEPTED",
+            "REJECTED",
+        ] {
+            sqlx::query::query("UPDATE campaigns SET status=?1 WHERE id='campaign-1'")
+                .bind(status)
+                .execute(&reopened.pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                reopened
+                    .candidate_campaign_allows_canonical_review(&candidate_id)
+                    .await
+                    .unwrap(),
+                Some(false),
+                "Campaign status {status} must be ineligible"
+            );
+            assert!(
+                reopened
+                    .candidates_awaiting_canonical_review(8)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "Campaign status {status} must not enter the canonical review queue"
+            );
+        }
+
+        sqlx::query::query("UPDATE campaigns SET status='AUTHORIZED' WHERE id='campaign-1'")
+            .execute(&reopened.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened
+                .candidates_awaiting_canonical_review(8)
+                .await
+                .unwrap(),
+            vec![candidate_id.clone()]
+        );
+
+        // A withdrawn or non-running Lead request fails closed even while the
+        // raw Campaign status is still AUTHORIZED.
+        let now = Utc::now().to_rfc3339();
+        sqlx::query::query(
+            "INSERT INTO standing_delegations
+             (id,principal_id,audit_id,project_id,revision,content_hash,content_json,created_at)
+             VALUES ('canonical-queue-delegation','owner','audit','project-1',1,'hash','{}',?1)",
+        )
+        .bind(&now)
+        .execute(&reopened.pool)
+        .await
+        .unwrap();
+        sqlx::query::query(
+            "INSERT INTO lead_requests
+             (id,project_id,action_id,delegation_id,objective,request_hash,
+              project_config_hash,state,created_at,updated_at)
+             VALUES ('canonical-queue-lead','project-1','action-1','canonical-queue-delegation',
+                     'objective','hash','hash','RUNNING',?1,?1)",
+        )
+        .bind(&now)
+        .execute(&reopened.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            reopened
+                .candidate_campaign_allows_canonical_review(&candidate_id)
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        sqlx::query::query(
+            "UPDATE lead_requests SET state='BLOCKED' WHERE id='canonical-queue-lead'",
+        )
+        .execute(&reopened.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            reopened
+                .candidate_campaign_allows_canonical_review(&candidate_id)
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        assert!(
+            reopened
+                .candidates_awaiting_canonical_review(8)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        sqlx::query::query(
+            "UPDATE lead_requests SET state='RUNNING' WHERE id='canonical-queue-lead'",
+        )
+        .execute(&reopened.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            reopened
+                .candidate_campaign_allows_canonical_review(&candidate_id)
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        sqlx::query::query(
+            "INSERT INTO lead_withdrawals
+             (request_id,principal_id,principal_label,reason,created_at)
+             VALUES ('canonical-queue-lead','owner','Owner','withdrawn',?1)",
+        )
+        .bind(&now)
+        .execute(&reopened.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            reopened
+                .candidate_campaign_allows_canonical_review(&candidate_id)
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        assert!(
+            reopened
+                .candidates_awaiting_canonical_review(8)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        reopened.close().await;
     }
 }

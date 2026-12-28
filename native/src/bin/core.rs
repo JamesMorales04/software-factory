@@ -26719,6 +26719,22 @@ async fn drive_canonical_reviews(app: Arc<App>) {
             continue;
         };
         for candidate_id in candidates {
+            match app
+                .db
+                .candidate_campaign_allows_canonical_review(&candidate_id)
+                .await
+            {
+                Ok(Some(true)) => {}
+                Ok(Some(false)) | Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        candidate_id = %candidate_id,
+                        %error,
+                        "canonical review driver could not revalidate Campaign eligibility"
+                    );
+                    continue;
+                }
+            }
             if let Err(error) = factory_native::agent_runtime::canonical_review::review_candidate(
                 &app.db,
                 &provider,
