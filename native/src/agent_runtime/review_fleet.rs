@@ -1282,6 +1282,203 @@ pub async fn validate_receipt_for_handoff(
     Ok(receipt)
 }
 
+/// Validate a combined receipt against the exact frozen handoff and DB
+/// session. Called by Core before it persists a VALID combined role verdict.
+pub async fn validate_combined_receipt_for_handoff(
+    database: &Database,
+    handoff: &AgentHandoffRecord,
+    session: &AgentSession,
+    output_json: &str,
+) -> Result<CombinedReviewReceipt, ReviewFleetError> {
+    let receipt: CombinedReviewReceipt =
+        output_contracts::decode_typed("reviewer", "combined-review", output_json.as_bytes())
+            .map_err(|error| ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_INVALID",
+                detail: error.to_string(),
+            })?;
+    let envelope = &handoff.envelope;
+    if receipt.schema != REVIEW_COMBINED_RECEIPT_SCHEMA {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_INVALID",
+            detail: "the combined review receipt schema is not exact".into(),
+        });
+    }
+    if envelope.task != HandoffTask::Review
+        || envelope.expected_schema != REVIEW_COMBINED_RECEIPT_SCHEMA
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_NOT_ASSIGNED",
+            detail: "the handoff is not a combined review receipt assignment".into(),
+        });
+    }
+    if session.role != "reviewer" || envelope.to_role != "reviewer" {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
+            detail: "combined review requires the canonical reviewer session".into(),
+        });
+    }
+    if receipt.reviewer_session_id != session.session_id
+        || envelope.to_session_id.as_deref() != Some(session.session_id.as_str())
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_SESSION_MISMATCH",
+            detail: "the combined receipt session does not match the assigned reviewer session"
+                .into(),
+        });
+    }
+    if receipt.reviewer_principal_id != session.principal_id {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_PRINCIPAL_MISMATCH",
+            detail: "the combined receipt principal does not match the assigned reviewer principal"
+                .into(),
+        });
+    }
+    if receipt.campaign_id != envelope.campaign_id || receipt.operation_id != envelope.operation_id
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_NOT_ASSIGNED",
+            detail: "the combined receipt campaign or operation does not match the handoff".into(),
+        });
+    }
+    let target = ReviewTarget::from_handoff(envelope)?;
+    if receipt.candidate_sha != target.candidate_sha
+        || receipt.spec_revision != target.spec_revision
+        || receipt.work_graph_revision != target.work_graph_revision
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_CANDIDATE_MISMATCH",
+            detail: "the combined receipt target does not match the frozen handoff".into(),
+        });
+    }
+    let declared = envelope
+        .inputs
+        .get("reviewSpecializations")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(ReviewerRole::parse)
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    let actual = receipt
+        .specializations
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    if declared.is_empty() || receipt.specializations.len() != actual.len() || actual != declared {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_PLAN_INCOMPLETE",
+            detail: "the combined receipt specializations do not match the frozen handoff".into(),
+        });
+    }
+    if let Some(reviewer_role) = envelope.constraints.reviewer_role.as_deref()
+        && let Some(role) = ReviewerRole::parse(reviewer_role)
+        && !actual.contains(&role)
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
+            detail: "the combined receipt omits the handoff reviewer specialization".into(),
+        });
+    }
+    let (bundle_sha256, executed_refs) = review_bundle_binding(envelope)?;
+    if receipt.bundle_sha256 != bundle_sha256 {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_BUNDLE_MISMATCH",
+            detail: "the combined receipt bundle digest does not match the frozen handoff".into(),
+        });
+    }
+    let handoff_evidence = envelope
+        .evidence_refs
+        .iter()
+        .map(|reference| (reference.r#ref.as_str(), reference.sha256.as_str()))
+        .collect::<BTreeSet<_>>();
+    for reference in &receipt.evidence_refs {
+        if !handoff_evidence.contains(&(reference.reference.as_str(), reference.sha256.as_str())) {
+            return Err(ReviewFleetError::ReceiptRejected {
+                code: "REVIEW_RECEIPT_EVIDENCE_MISMATCH",
+                detail: "combined receipt evidence is not in the frozen handoff".into(),
+            });
+        }
+    }
+    for finding in &receipt.findings {
+        for reference in &finding.evidence_refs {
+            if !handoff_evidence
+                .contains(&(reference.reference.as_str(), reference.sha256.as_str()))
+            {
+                return Err(ReviewFleetError::ReceiptRejected {
+                    code: "REVIEW_RECEIPT_EVIDENCE_MISMATCH",
+                    detail: "combined finding evidence is not in the frozen handoff".into(),
+                });
+            }
+        }
+    }
+    if receipt.result == ReviewResult::Pass
+        && !receipt.evidence_refs.iter().any(|reference| {
+            executed_refs.contains(&(reference.reference.clone(), reference.sha256.clone()))
+        })
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_EVIDENCE_MISMATCH",
+            detail: "a PASS combined receipt requires an executed evidence reference".into(),
+        });
+    }
+    let view = database.agent_role_view(&session.role).await?;
+    if !view.definition.is_reviewer
+        || !view.definition.read_only
+        || view.definition.writes_artifacts
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROLE_MISMATCH",
+            detail: "the combined reviewer session role is not a read-only reviewer".into(),
+        });
+    }
+    let route = ExecutableAgentRoute::from_view(&view, &session.role)?;
+    if !session_route_matches(session, &view, &route) {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROUTE_MISMATCH",
+            detail: "the combined reviewer session does not use the verified effective route"
+                .into(),
+        });
+    }
+    if receipt.route != review_route_evidence(&route) {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_RECEIPT_ROUTE_MISMATCH",
+            detail: "the combined receipt route does not match the verified reviewer route".into(),
+        });
+    }
+    if let Some(detail) = database
+        .agent_review_author_conflict(
+            &envelope.campaign_id,
+            &session.session_id,
+            &session.identity_id,
+            &session.principal_id,
+        )
+        .await?
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_SELF_REVIEW_FORBIDDEN",
+            detail,
+        });
+    }
+    if let Some(detail) = database
+        .agent_review_active_lease(
+            &envelope.campaign_id,
+            &session.session_id,
+            &session.identity_id,
+            &session.principal_id,
+        )
+        .await?
+    {
+        return Err(ReviewFleetError::ReceiptRejected {
+            code: "REVIEW_LEASE_CONFLICT",
+            detail,
+        });
+    }
+    Ok(receipt)
+}
+
 /// Compile the required fleet from the frozen plan and Core-owned staffing.
 /// Missing, duplicate, remapped, unverified or self-reviewing roles fail closed
 /// with `REVIEWER_INDEPENDENCE_REQUIRED`; no provider call is made here.
@@ -2405,6 +2602,49 @@ pub fn review_handoff(
     bundle: &ReviewBundle,
     ttl: Duration,
 ) -> Result<HandoffEnvelope, ReviewFleetError> {
+    let mode = if member.specializations.len() > 1 {
+        ReviewMode::Combined
+    } else {
+        ReviewMode::Independent
+    };
+    review_handoff_for_mode(
+        handoff_id,
+        correlation_id,
+        idempotency_key,
+        lead,
+        member,
+        target,
+        risk,
+        assurance,
+        allowed_paths,
+        forbidden_paths,
+        max_output_bytes,
+        bundle,
+        ttl,
+        mode,
+    )
+}
+
+/// Mode-explicit review handoff builder. COMBINED mode with a single required
+/// specialization still needs the combined handoff schema, which cannot be
+/// inferred from the specialization count alone.
+#[allow(clippy::too_many_arguments)]
+pub fn review_handoff_for_mode(
+    handoff_id: &str,
+    correlation_id: &str,
+    idempotency_key: &str,
+    lead: &AgentSession,
+    member: &ReviewFleetMember,
+    target: &ReviewTarget,
+    risk: crate::lead::RiskClass,
+    assurance: crate::agentic::Assurance,
+    allowed_paths: Vec<String>,
+    forbidden_paths: Vec<String>,
+    max_output_bytes: u32,
+    bundle: &ReviewBundle,
+    ttl: Duration,
+    mode: ReviewMode,
+) -> Result<HandoffEnvelope, ReviewFleetError> {
     target.validate()?;
     bundle.validate(target)?;
     if lead.role != "lead" {
@@ -2440,7 +2680,12 @@ pub fn review_handoff(
             });
         }
     }
-    let combined = member.specializations.len() > 1;
+    let combined = mode == ReviewMode::Combined;
+    if combined && member.specializations.is_empty() {
+        return Err(ReviewFleetError::IndependenceRequired(
+            "COMBINED review requires at least one specialization".into(),
+        ));
+    }
     let expected_schema = if combined {
         REVIEW_COMBINED_RECEIPT_SCHEMA
     } else {

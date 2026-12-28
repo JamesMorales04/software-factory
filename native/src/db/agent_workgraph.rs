@@ -821,6 +821,7 @@ impl Database {
             risks: Vec::new(),
             topological_order: vec!["unit-v3-e2e".into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
         self.freeze_agent_work_graph("campaign-v3-e2e", 1, &graph, "owner")
             .await?;
@@ -1221,6 +1222,7 @@ mod tests {
             risks: Vec::new(),
             topological_order,
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
         db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
             .await
@@ -1642,6 +1644,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec![unit_id.into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
         db.freeze_agent_work_graph(campaign_id, 1, &graph, "owner")
             .await
@@ -3370,6 +3373,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec!["unit-a".into(), "unit-b".into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
         db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
             .await
@@ -3512,6 +3516,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec!["unit-new".into()],
             graph_sha256: "e".repeat(64),
+            review_plan: None,
         };
         db.freeze_agent_work_graph("campaign-1", 2, &newer, "owner")
             .await
@@ -3614,6 +3619,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec!["unit-a".into(), "unit-b".into(), "unit-c".into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
         db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
             .await
@@ -3677,6 +3683,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec!["unit-a".into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
         db.freeze_agent_work_graph("campaign-1", 1, &graph, "owner")
             .await

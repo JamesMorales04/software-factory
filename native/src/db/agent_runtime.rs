@@ -4206,6 +4206,19 @@ impl Database {
                     .map_err(|error| {
                         Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {error}"))
                     })?;
+                } else if schema
+                    == crate::agent_runtime::review_fleet::REVIEW_COMBINED_RECEIPT_SCHEMA
+                {
+                    crate::agent_runtime::review_fleet::validate_combined_receipt_for_handoff(
+                        self,
+                        &handoff,
+                        &session,
+                        output_json,
+                    )
+                    .await
+                    .map_err(|error| {
+                        Error::Forbidden(format!("HANDOFF_OUTPUT_INVALID: {error}"))
+                    })?;
                 }
                 let graph_units = if schema == "factory.spec_draft.v1" {
                     let revision = handoff

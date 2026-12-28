@@ -213,6 +213,25 @@ impl ReviewerIdentitySet {
         provider: &str,
         model: &str,
     ) -> Result<Vec<ReviewerIdentityAssignment>, String> {
+        self.assignments_for_plan_with_mode(
+            plan,
+            crate::execution_profile::ReviewMode::Independent,
+            provider,
+            model,
+        )
+    }
+
+    /// Compile one frozen assignment per required specialization. INDEPENDENT
+    /// mode requires a distinct principal per role. COMBINED mode uses one
+    /// reviewer process/principal for a single combined session and receipt,
+    /// so every required role is bound to that same principal.
+    pub fn assignments_for_plan_with_mode(
+        &self,
+        plan: &ReviewerPlan,
+        mode: crate::execution_profile::ReviewMode,
+        provider: &str,
+        model: &str,
+    ) -> Result<Vec<ReviewerIdentityAssignment>, String> {
         self.validate_plan(plan)?;
         let base = self
             .identities
@@ -225,6 +244,18 @@ impl ReviewerIdentitySet {
             .find(|identity| identity.role.is_none())
             .map(|identity| identity.principal_id.clone())
             .unwrap_or(base);
+        if mode == crate::execution_profile::ReviewMode::Combined {
+            return Ok(plan
+                .required
+                .iter()
+                .map(|role| ReviewerIdentityAssignment {
+                    role: *role,
+                    principal_id: principal.clone(),
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                })
+                .collect());
+        }
         let mut principals = self.role_principals();
         for role in &plan.required {
             principals.entry(*role).or_insert_with(|| {

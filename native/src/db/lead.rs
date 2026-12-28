@@ -10773,6 +10773,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec!["graph-unit".into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
 
         let units = start_work_units(&proposal, Some(&graph)).expect("graph units");

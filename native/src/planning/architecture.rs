@@ -221,6 +221,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec!["calculator".into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         }
     }
 
@@ -286,6 +287,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec!["bounded-endpoint".into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
         let plan = build_architecture_plan(&objective, &graph, &StackProfile::default());
         plan.validate().unwrap();
@@ -316,6 +318,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec!["unicode-unit".into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
         let plan = build_architecture_plan("Build it.", &graph, &StackProfile::default());
         plan.validate().unwrap();
@@ -352,6 +355,7 @@ mod tests {
             risks: Vec::new(),
             topological_order: vec!["long-text".into()],
             graph_sha256: "a".repeat(64),
+            review_plan: None,
         };
         let plan = build_architecture_plan("Implement it.", &graph, &StackProfile::default());
         plan.validate().unwrap();

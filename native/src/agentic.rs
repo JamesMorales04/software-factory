@@ -1217,6 +1217,12 @@ pub struct ValidatedWorkGraph {
     pub risks: Vec<String>,
     pub topological_order: Vec<String>,
     pub graph_sha256: String,
+    /// The Planner's validated `reviewPlan`; persisted with the frozen graph so
+    /// canonical review can select COMBINED/INDEPENDENT and exact required
+    /// specializations without re-invoking the Planner. Absent on historical
+    /// graphs, which therefore fall back to INDEPENDENT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_plan: Option<crate::planning::ReviewPlan>,
 }
 
 /// High technical representation ceilings, never productivity caps.
@@ -1617,6 +1623,7 @@ pub fn validate_work_graph(
         risks: model.risks.clone(),
         topological_order,
         graph_sha256: sha256_hex(&canonical),
+        review_plan: None,
     })
 }
 

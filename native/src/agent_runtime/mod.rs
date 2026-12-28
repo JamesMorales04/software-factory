@@ -704,7 +704,7 @@ impl AgentRuntime {
                 return Err(AgentRuntimeError::ReviewPlan { code, detail });
             }
             let model = output.graph();
-            let graph = match validate_work_graph(&model, &allowed_paths) {
+            let mut graph = match validate_work_graph(&model, &allowed_paths) {
                 Ok(graph) => graph,
                 Err(detail) => {
                     self.record_usage(
@@ -766,6 +766,7 @@ impl AgentRuntime {
             }
             self.record_usage(route, context, "plan", "COMPLETED", &response, &metadata)
                 .await?;
+            graph.review_plan = Some(review_plan.clone());
             return Ok(PlannerRun {
                 model: output,
                 graph,
@@ -1431,6 +1432,14 @@ pub fn validate_output_for_schema(
     match schema {
         "factory.review_receipt.v1" => {
             review_fleet::validate_receipt_shape(output_json).map_err(|error| error.to_string())?;
+        }
+        crate::agent_runtime::review_fleet::REVIEW_COMBINED_RECEIPT_SCHEMA => {
+            output_contracts::decode_typed::<crate::output_contracts::CombinedReviewReceipt>(
+                "reviewer",
+                "combined-review",
+                output_json.as_bytes(),
+            )
+            .map_err(|error| error.to_string())?;
         }
         "factory.triage_decision.v1" => {
             let model: AgenticTriageModel =

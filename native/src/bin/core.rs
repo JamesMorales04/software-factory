@@ -14736,12 +14736,13 @@ async fn agentic_projection_for_request(
             plan_json: &record.plan_json,
         });
     let graph_sha = graph.as_ref().map(|graph| graph.graph_sha256.as_str());
-    let readiness = assess_participant_plan(
+    let readiness = assess_participant_plan_for_mode(
         context.triage.route,
         context.assurance(),
         &reviewer_plan,
         participant_source,
         graph_sha,
+        review_mode_from_work_graph(graph.as_ref()),
     );
     let participants = if readiness.ready {
         participant_record.as_ref().and_then(|record| {
@@ -17741,6 +17742,34 @@ async fn repair_planning_artifacts(
     Ok(())
 }
 
+/// Build the deterministic review-floor input from Core-owned Triaged context
+/// and the frozen execution profile/project configuration. Used identically by
+/// Planner validation and deterministic participant compilation so a COMBINED
+/// reviewPlan is only accepted when the same floor allows it.
+fn planning_review_floor_input(
+    context: &AgenticTriageContext,
+    project_config: &factory_native::lead::ProjectConfig,
+    review_policy: &factory_native::execution_profile::ReviewPolicy,
+) -> factory_native::planning::route::ReviewFloorInput {
+    let semantic_triage = context.semantic.as_ref().map(|(_, model)| model);
+    let mut review_floor = factory_native::planning::route::ReviewFloorInput::new(
+        context.planning_lane,
+        context.assurance(),
+        context.risk,
+    );
+    review_floor.public_contract = context.signals.public_contract
+        || semantic_triage.is_some_and(|model| model.public_contract);
+    review_floor.data_or_schema =
+        context.signals.data_or_schema || semantic_triage.is_some_and(|model| model.data_or_schema);
+    review_floor.security_boundary = context.signals.security_boundary
+        || semantic_triage.is_some_and(|model| model.security_boundary);
+    review_floor.project_policy = review_policy.clone();
+    review_floor
+        .quality_profile_tags
+        .extend(project_config.quality_profile.required_tags.iter().cloned());
+    review_floor
+}
+
 async fn persist_planning_plan(
     app: &App,
     record: &factory_native::db::IntakeRequestRecord,
@@ -17875,7 +17904,7 @@ async fn persist_planning_plan(
             .map_err(api_error)?;
     }
     let now = chrono::Utc::now().to_rfc3339();
-    let plan_bundle = json!({
+    let mut plan_bundle = json!({
         "schemaVersion": factory_native::planning::SCHEMA_VERSION,
         "requestId": record.id,
         "lane": planning_lane_code(lane),
@@ -17893,6 +17922,10 @@ async fn persist_planning_plan(
         "environmentProposal": stack.environment_proposal,
         "createdAt": now,
     });
+    if let Some(review_plan) = &graph.review_plan {
+        plan_bundle["reviewPlan"] = serde_json::to_value(review_plan)
+            .map_err(|_| api_error(Error::Invalid("review plan encoding")))?;
+    }
     let plan_record = app
         .db
         .save_planning_artifact(&record.id, "PLAN", revision, &plan_bundle.to_string())
@@ -18235,7 +18268,10 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
                 &model,
                 &config.allowed_paths,
             ) {
-                Ok(graph) => graph,
+                Ok(mut graph) => {
+                    graph.review_plan = stored_graph.review_plan.clone();
+                    graph
+                }
                 Err(_) => {
                     return planning_work_graph_conflict(
                         "the stored WorkGraph does not validate against the current Project scope; the plan cannot be repaired deterministically",
@@ -18451,6 +18487,8 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
         Err(response) => return *response,
     };
     let schema_sha256 = bundle.schema_sha256.clone();
+    let review_floor =
+        planning_review_floor_input(&context, &config, &profile.content.review_policy);
     let max_plan_attempts = config
         .planning
         .max_plan_repair_attempts
@@ -18494,7 +18532,10 @@ async fn plan_agentic_request_inner(app: Arc<App>, id: String) -> Response {
                         &model.graph(),
                         &config.allowed_paths,
                     ) {
-                        Ok(graph) => break (graph, result),
+                        Ok(mut graph) => {
+                            graph.review_plan = Some(model.review_plan.clone());
+                            break (graph, result);
+                        }
                         Err(error) => PlannerWorkGraphFailure::graph_invalid(error),
                     }
                 }
@@ -19326,7 +19367,49 @@ fn assess_participant_plan(
     source: Option<ParticipantPlanSource<'_>>,
     work_graph_sha256: Option<&str>,
 ) -> ParticipantPlanReadiness {
+    assess_participant_plan_for_mode(
+        route,
+        assurance,
+        reviewer_plan,
+        source,
+        work_graph_sha256,
+        factory_native::execution_profile::ReviewMode::Independent,
+    )
+}
+
+fn review_mode_from_plan_artifact(
+    artifact: Option<&factory_native::db::PlanningArtifactRecord>,
+) -> factory_native::execution_profile::ReviewMode {
+    use factory_native::execution_profile::ReviewMode;
+    artifact
+        .and_then(|artifact| serde_json::from_str::<serde_json::Value>(&artifact.content_json).ok())
+        .and_then(|bundle| bundle.get("reviewPlan").cloned())
+        .and_then(|value| {
+            serde_json::from_value::<factory_native::planning::ReviewPlan>(value).ok()
+        })
+        .map(|plan| plan.requested_mode)
+        .unwrap_or(ReviewMode::Independent)
+}
+
+fn review_mode_from_work_graph(
+    graph: Option<&factory_native::agentic::ValidatedWorkGraph>,
+) -> factory_native::execution_profile::ReviewMode {
+    graph
+        .and_then(|graph| graph.review_plan.as_ref())
+        .map(|plan| plan.requested_mode)
+        .unwrap_or(factory_native::execution_profile::ReviewMode::Independent)
+}
+
+fn assess_participant_plan_for_mode(
+    route: factory_native::agentic::ChangeRoute,
+    assurance: factory_native::agentic::Assurance,
+    reviewer_plan: &factory_native::planning::ReviewerPlan,
+    source: Option<ParticipantPlanSource<'_>>,
+    work_graph_sha256: Option<&str>,
+    review_mode: factory_native::execution_profile::ReviewMode,
+) -> ParticipantPlanReadiness {
     use factory_native::agentic::ChangeRoute;
+    use factory_native::execution_profile::ReviewMode;
     use factory_native::planning::ReviewerRole;
     let required = route != ChangeRoute::NoAgent;
     let required_roles = reviewer_plan.required.clone();
@@ -19480,12 +19563,20 @@ fn assess_participant_plan(
                 ),
             );
         }
-        if !principals.insert(assignment.principal_id.as_str()) {
+        if !principals.insert(assignment.principal_id.as_str())
+            && review_mode != ReviewMode::Combined
+        {
             readiness_problem(
                 &mut readiness.problems,
                 "participant plan reviewer principals are not independent",
             );
         }
+    }
+    if review_mode == ReviewMode::Combined && principals.len() != 1 {
+        readiness_problem(
+            &mut readiness.problems,
+            "a COMBINED participant plan must bind every reviewer role to one frozen principal",
+        );
     }
     readiness.unexpected_roles = unexpected_roles.into_iter().collect();
     readiness.missing_assignments = required_set.difference(&assigned_roles).copied().collect();
@@ -19756,7 +19847,7 @@ async fn planning_readiness(
         Err(Error::NotFound) => None,
         Err(error) => return Err(error),
     };
-    let mut participant_plan = assess_participant_plan(
+    let mut participant_plan = assess_participant_plan_for_mode(
         context.triage.route,
         assurance,
         &reviewer_plan,
@@ -19768,6 +19859,7 @@ async fn planning_readiness(
                 plan_json: &record.plan_json,
             }),
         work_graph_sha256.as_deref(),
+        review_mode_from_plan_artifact(plan_artifact.as_ref()),
     );
     if let Some(artifact) = plan_artifact {
         let frozen_reviewer_plan =
@@ -21069,7 +21161,10 @@ async fn recompile_agentic_plan(
         risks: stored_graph.risks.clone(),
     };
     let graph = match validate_work_graph(&model, &config.allowed_paths) {
-        Ok(graph) => graph,
+        Ok(mut graph) => {
+            graph.review_plan = stored_graph.review_plan.clone();
+            graph
+        }
         Err(_) => {
             return agentic_conflict(
                 "PLAN_RECOMPILE_GRAPH_INVALID",
@@ -21484,10 +21579,24 @@ async fn deterministic_participant_plan(
         .agent_reviewer_route_overrides()
         .await
         .unwrap_or_default();
+    let review_floor =
+        planning_review_floor_input(&context, &planning_config, &profile.content.review_policy);
+    let review_mode = match graph.review_plan.as_ref() {
+        Some(plan)
+            if plan.requested_mode == factory_native::execution_profile::ReviewMode::Combined
+                && factory_native::planning::route::deterministic_review_floor(&review_floor)
+                    .minimum_mode
+                    == factory_native::execution_profile::ReviewMode::Combined =>
+        {
+            factory_native::execution_profile::ReviewMode::Combined
+        }
+        _ => factory_native::execution_profile::ReviewMode::Independent,
+    };
     let mut reviewer_assignments = app
         .reviewer_identities
-        .assignments_for_plan(
+        .assignments_for_plan_with_mode(
             &reviewer_plan,
+            review_mode,
             &reviewer_view.effective_route.provider,
             &reviewer_view.effective_route.model,
         )
@@ -24845,12 +24954,21 @@ async fn agentic_portfolio(State(app): State<Arc<App>>) -> Response {
         // The portfolio reports persisted, validated units; an unplanned
         // request stays at zero instead of a synthesized unit.
         let participant_record = app.db.agentic_participant_plan(&record.id).await.ok();
-        let graph_sha = app
-            .db
-            .agentic_work_graph(&record.id)
-            .await
-            .ok()
-            .map(|graph| graph.graph_sha256);
+        let stored_work_graph = app.db.agentic_work_graph(&record.id).await.ok();
+        let graph_sha = stored_work_graph
+            .as_ref()
+            .map(|graph| graph.graph_sha256.as_str());
+        let review_mode = review_mode_from_work_graph(
+            stored_work_graph
+                .as_ref()
+                .and_then(|record| {
+                    serde_json::from_str::<factory_native::agentic::ValidatedWorkGraph>(
+                        &record.graph_json,
+                    )
+                    .ok()
+                })
+                .as_ref(),
+        );
         let assurance = context.assurance();
         let lane = match effective_planning_lane_for_request(
             &app,
@@ -24874,12 +24992,13 @@ async fn agentic_portfolio(State(app): State<Arc<App>>) -> Response {
                 graph_sha256: record.graph_sha256.as_deref(),
                 plan_json: &record.plan_json,
             });
-        let readiness = assess_participant_plan(
+        let readiness = assess_participant_plan_for_mode(
             context.triage.route,
             assurance,
             &reviewer_plan,
             participant_source,
-            graph_sha.as_deref(),
+            graph_sha,
+            review_mode,
         );
         let participant_state = readiness.work_graph_state;
         let work_units = if readiness.ready {
@@ -25712,7 +25831,7 @@ async fn stored_planning_graph(
         }
     })?;
     let config = app.db.project_config(&record.project_id).await?;
-    let validated = validate_work_graph(
+    let mut validated = validate_work_graph(
         &WorkGraphModel {
             units: graph.units.clone(),
             assumptions: graph.assumptions.clone(),
@@ -25724,6 +25843,7 @@ async fn stored_planning_graph(
         code: "WORK_GRAPH_REQUIRED",
         message: "the stored WorkGraph does not validate against the current Project scope".into(),
     })?;
+    validated.review_plan = graph.review_plan.clone();
     let order =
         serde_json::from_str::<Vec<String>>(&stored.topological_order_json).map_err(|_| {
             Error::IntakeConflict {
@@ -45776,6 +45896,7 @@ mod tests {
                 risks: Vec::new(),
                 topological_order: vec!["calculator".into()],
                 graph_sha256: "a".repeat(64),
+                review_plan: None,
             };
             let architecture = factory_native::planning::architecture::build_architecture_plan(
                 &record.objective,

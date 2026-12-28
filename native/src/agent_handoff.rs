@@ -855,7 +855,12 @@ impl HandoffEnvelope {
             .task
             .expected_schema(&self.to_role)
             .ok_or(HandoffError::SchemaUnsupported)?;
-        if self.expected_schema != expected {
+        // A COMBINED canonical review uses the single reviewer role but a
+        // combined receipt schema instead of one receipt per specialization.
+        let combined_review = self.task == HandoffTask::Review
+            && self.to_role == "reviewer"
+            && self.expected_schema == "factory.combined_review_receipt.v1";
+        if self.expected_schema != expected && !combined_review {
             return Err(HandoffError::SchemaUnsupported);
         }
         Ok(())
