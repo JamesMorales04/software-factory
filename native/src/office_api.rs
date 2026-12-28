@@ -8450,7 +8450,7 @@ pub struct OpenSpecArtifactHash {
     pub sha256: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct OpenSpecManifest {
     #[ts(type = "string")]
     pub changeId: String,
@@ -8470,7 +8470,7 @@ pub struct OpenSpecRenderedFile {
     pub content: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct OpenSpecReadModel {
     #[ts(type = "string")]
     pub requestId: String,
@@ -8494,7 +8494,7 @@ pub struct OpenSpecReadModel {
     pub files: Vec<Box<OpenSpecRenderedFile>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct OpenSpecArchiveRequest {
     #[ts(type = "string")]
     pub changeId: String,
@@ -8504,7 +8504,7 @@ pub struct OpenSpecArchiveRequest {
     pub artifactContentSha256: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct OpenSpecArchiveOutcome {
     #[ts(type = "string")]
     pub requestId: String,
