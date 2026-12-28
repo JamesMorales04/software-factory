@@ -805,6 +805,20 @@ export type PlanningArtifactKind = "SPEC" | "STACK" | "ARCHITECTURE" | "DOCUMENT
 
 export type PlanningWorkflowPolicy = { openspecRequired?: boolean, requiredArtifacts?: PlanningArtifactKind[], requiredReviewers?: ReviewerRole[], maxPlanRepairAttempts?: number | null, };
 
+export type OpenSpecProjectionHashes = { proposalSha256: string, specsSha256: string, designSha256: string, tasksSha256: string, };
+
+export type OpenSpecArtifactHash = { path: string, sha256: string, };
+
+export type OpenSpecManifest = { changeId: string, revision: number, artifacts: OpenSpecArtifactHash[], };
+
+export type OpenSpecRenderedFile = { path: string, sha256: string, content: string, };
+
+export type OpenSpecReadModel = { requestId: string, changeId: string, changePath: string, revision: number, validated: boolean, archived: boolean, artifactContentSha256: string, hashes: OpenSpecProjectionHashes, manifest: OpenSpecManifest, files: OpenSpecRenderedFile[], };
+
+export type OpenSpecArchiveRequest = { changeId: string, revision: number, artifactContentSha256: string, };
+
+export type OpenSpecArchiveOutcome = { requestId: string, changeId: string, revision: number, archivePath: string, archived: boolean, alreadyArchived: boolean, artifactContentSha256: string, hashes: OpenSpecProjectionHashes, };
+
 export type ProjectEnvironmentConfig = { dynamicTools: DynamicToolsConfig, };
 
 export type ProviderFundingStatusView = { provider: string, scope?: string, requestScoped?: boolean, kind?: string, route?: string, configured?: boolean, enabled?: boolean, model?: string, settingsRevision?: number, authenticationClass?: string, coreVerifiable?: boolean, admissible?: boolean, entitlement?: string, extraUsage?: string, balanceFallback?: string, noChargeRoute?: string, quota?: {state: string; reason: string;}, missingEvidence?: string[], note?: string, };

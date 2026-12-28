@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   repairCampaign: vi.fn(),
   getRequestTrace: vi.fn(),
   getAgenticSpec: vi.fn(),
+  getAgenticOpenSpec: vi.fn(),
+  archiveAgenticOpenSpec: vi.fn(),
   getIntakeFundingReadiness: vi.fn(),
   getPlanSummary: vi.fn(),
   savePlanSummary: vi.fn(),
@@ -280,6 +282,16 @@ describe("RequestWorkspace", () => {
       frozen: null,
       draft: null,
     });
+    mocks.getAgenticOpenSpec
+      .mockReset()
+      .mockRejectedValue(
+        new CoreApiError(
+          404,
+          "no OpenSpec projection exists for this request",
+          { code: "OPENSPEC_NOT_FOUND" },
+        ),
+      );
+    mocks.archiveAgenticOpenSpec.mockReset();
     mocks.getIntakeFundingReadiness
       .mockReset()
       .mockRejectedValue(new CoreApiError(404, "not found"));

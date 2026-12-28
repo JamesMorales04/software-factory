@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { RequestAutonomyExceptions } from "../components/office/AutonomyExceptions";
 import { LinkedIssues } from "../components/office/LinkedIssues";
+import { OpenSpecPanel } from "../components/office/OpenSpecPanel";
 import { PlanConsistencyPanel } from "../components/office/PlanConsistencyPanel";
 import { RequestAutonomyDecisions } from "../components/office/RequestAutonomyDecisions";
 import { RequestPlanReview } from "../components/office/RequestPlanReview";
@@ -1160,6 +1161,7 @@ export function RequestWorkspace() {
             offline={offline}
             onRun={() => void runConsistencyReview()}
           />
+          <OpenSpecPanel requestId={data.id} />
           <RequestAutonomyDecisions
             exceptions={data.autonomyExceptions ?? []}
             onChanged={() => void load(true)}

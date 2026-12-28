@@ -159,6 +159,92 @@ describe("Project policy API contract", () => {
     expect(result).toEqual(config);
   });
 
+  it("sends the full planning workflow policy with expectedRevision", async () => {
+    let sent: unknown = null;
+    const config = {
+      projectId: "project-1",
+      revision: 4,
+      configHash: "e".repeat(64),
+      repository: "/projects/project-1",
+      baseCommit: "b".repeat(40),
+      allowedPaths: ["."],
+      excludedPaths: ["generated"],
+      capabilities: ["repository-edit"],
+      qualityProfile: {
+        requiredKinds: ["build", "test"],
+        requiredTags: [],
+      },
+      licensePolicy: {
+        allowed: ["MIT"],
+        denied: [],
+        allowUnfree: false,
+      },
+      planning: {
+        openspecRequired: true,
+        requiredArtifacts: ["OPEN_SPEC", "DOD"],
+        requiredReviewers: ["FUNCTIONAL", "SECURITY", "OPERABILITY"],
+        maxPlanRepairAttempts: 3,
+      },
+      active: true,
+      updatedAt: "2026-12-22T12:00:00Z",
+    };
+    server.use(
+      http.put("*/core-api/projects/:id/config", async ({ request }) => {
+        sent = await request.json();
+        return HttpResponse.json(config);
+      }),
+    );
+    const result = await coreApi.updateProjectConfig("project-1", {
+      expectedRevision: 3,
+      allowedPaths: ["."],
+      excludedPaths: ["generated"],
+      capabilities: ["repository-edit"],
+      qualityProfile: {
+        requiredKinds: ["build", "test"],
+        requiredTags: [],
+      },
+      licensePolicy: {
+        allowed: ["MIT"],
+        denied: [],
+        allowUnfree: false,
+      },
+      documentationBaseline: "none",
+      platforms: [],
+      planning: {
+        openspecRequired: true,
+        requiredArtifacts: ["OPEN_SPEC", "DOD"],
+        requiredReviewers: ["FUNCTIONAL", "SECURITY", "OPERABILITY"],
+        maxPlanRepairAttempts: 3,
+      },
+      active: true,
+    });
+    expect(sent).toEqual({
+      expectedRevision: 3,
+      allowedPaths: ["."],
+      excludedPaths: ["generated"],
+      capabilities: ["repository-edit"],
+      qualityProfile: {
+        requiredKinds: ["build", "test"],
+        requiredTags: [],
+      },
+      licensePolicy: {
+        allowed: ["MIT"],
+        denied: [],
+        allowUnfree: false,
+      },
+      documentationBaseline: "none",
+      platforms: [],
+      planning: {
+        openspecRequired: true,
+        requiredArtifacts: ["OPEN_SPEC", "DOD"],
+        requiredReviewers: ["FUNCTIONAL", "SECURITY", "OPERABILITY"],
+        maxPlanRepairAttempts: 3,
+      },
+      active: true,
+    });
+    expect(result).toEqual(config);
+  });
+
   it("decodes a project config with object qualityProfile and licensePolicy", async () => {
     const config = {
       projectId: "project-1",
@@ -189,6 +275,121 @@ describe("Project policy API contract", () => {
     await expect(coreApi.getProjectConfig("project-1")).resolves.toEqual(
       config,
     );
+  });
+});
+
+describe("OpenSpec projection API contract", () => {
+  const projection = {
+    requestId: "request-1",
+    changeId: "add-export",
+    changePath: "openspec/changes/add-export",
+    revision: 2,
+    validated: true,
+    archived: false,
+    artifactContentSha256: "a".repeat(64),
+    hashes: {
+      proposalSha256: "b".repeat(64),
+      specsSha256: "c".repeat(64),
+      designSha256: "d".repeat(64),
+      tasksSha256: "e".repeat(64),
+    },
+    manifest: {
+      changeId: "add-export",
+      revision: 2,
+      artifacts: [{ path: "proposal.md", sha256: "b".repeat(64) }],
+    },
+    files: [
+      {
+        path: "proposal.md",
+        sha256: "b".repeat(64),
+        content: "# Proposal\n",
+      },
+    ],
+  };
+
+  it("decodes the read model and sends the exact archive binding", async () => {
+    let archiveBody: unknown = null;
+    server.use(
+      http.get("*/core-api/agentic/requests/:id/openspec", () =>
+        HttpResponse.json(projection),
+      ),
+      http.post(
+        "*/core-api/agentic/requests/:id/openspec/archive",
+        async ({ request }) => {
+          archiveBody = await request.json();
+          return HttpResponse.json({
+            requestId: "request-1",
+            changeId: "add-export",
+            revision: 2,
+            archivePath: "openspec/changes/archive/add-export",
+            archived: true,
+            alreadyArchived: false,
+            artifactContentSha256: "a".repeat(64),
+            hashes: projection.hashes,
+          });
+        },
+      ),
+    );
+
+    await expect(coreApi.getAgenticOpenSpec("request-1")).resolves.toEqual(
+      projection,
+    );
+    const outcome = await coreApi.archiveAgenticOpenSpec("request-1", {
+      changeId: "add-export",
+      revision: 2,
+      artifactContentSha256: "a".repeat(64),
+    });
+    expect(archiveBody).toEqual({
+      changeId: "add-export",
+      revision: 2,
+      artifactContentSha256: "a".repeat(64),
+    });
+    expect(outcome).toMatchObject({
+      archived: true,
+      alreadyArchived: false,
+      archivePath: "openspec/changes/archive/add-export",
+    });
+  });
+
+  it("surfaces typed OpenSpec not-found and archive conflict errors", async () => {
+    server.use(
+      http.get("*/core-api/agentic/requests/:id/openspec", () =>
+        HttpResponse.json(
+          {
+            error: "no OpenSpec projection exists for this request",
+            code: "OPENSPEC_NOT_FOUND",
+          },
+          { status: 404 },
+        ),
+      ),
+      http.post("*/core-api/agentic/requests/:id/openspec/archive", () =>
+        HttpResponse.json(
+          {
+            error:
+              "the archive request does not bind the latest validated projection",
+            code: "OPENSPEC_ARCHIVE_STALE",
+          },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    await expect(coreApi.getAgenticOpenSpec("request-1")).rejects.toMatchObject(
+      {
+        status: 404,
+        code: "OPENSPEC_NOT_FOUND",
+      },
+    );
+    await expect(
+      coreApi.archiveAgenticOpenSpec("request-1", {
+        changeId: "add-export",
+        revision: 2,
+        artifactContentSha256: "a".repeat(64),
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "OPENSPEC_ARCHIVE_STALE",
+    });
   });
 });
 

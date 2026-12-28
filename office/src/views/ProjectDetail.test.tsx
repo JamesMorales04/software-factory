@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -418,13 +418,173 @@ describe("ProjectDetail", () => {
         },
         documentationBaseline: "none",
         platforms: [],
-        planning: {},
+        planning: {
+          openspecRequired: false,
+          requiredArtifacts: [],
+          requiredReviewers: [],
+          maxPlanRepairAttempts: null,
+        },
         active: true,
       }),
     );
     expect(
       await screen.findByText("Project configuration saved."),
     ).toBeTruthy();
+  });
+
+  it("saves the exact planning policy with canonical roles and preserves unedited fields", async () => {
+    const planningSummary: ProjectSummary = {
+      ...summary,
+      config: {
+        ...summary.config,
+        revision: 3,
+        configHash: "e".repeat(64),
+        planning: {
+          openspecRequired: false,
+          requiredArtifacts: ["DOD"],
+          requiredReviewers: ["FUNCTIONAL"],
+          maxPlanRepairAttempts: null,
+        },
+      },
+    };
+    mocks.getProjectSummary.mockResolvedValue(planningSummary);
+    mocks.updateProjectConfig.mockResolvedValue({
+      projectId: "project-1",
+      revision: 4,
+      configHash: "f".repeat(64),
+      repository: "/projects/project-abc",
+      baseCommit: summary.project.base_commit,
+      allowedPaths: ["."],
+      excludedPaths: ["generated"],
+      capabilities: ["repository-edit"],
+      qualityProfile: {
+        requiredKinds: ["build", "test", "functional", "negative"],
+        requiredTags: [],
+      },
+      licensePolicy: {
+        allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+        denied: [],
+        allowUnfree: false,
+      },
+      documentationBaseline: "none",
+      platforms: [],
+      planning: {
+        openspecRequired: true,
+        requiredArtifacts: ["DOD", "OPEN_SPEC"],
+        requiredReviewers: ["FUNCTIONAL", "SECURITY"],
+        maxPlanRepairAttempts: 2,
+      },
+      active: true,
+      updatedAt: "2026-10-28T12:10:00Z",
+    });
+    const user = userEvent.setup();
+    renderDetail();
+
+    await screen.findByRole("heading", { name: "Widgets" });
+    const openspecRequired = screen.getByRole("checkbox", {
+      name: "Require OpenSpec",
+    }) as HTMLInputElement;
+    expect(openspecRequired.checked).toBe(false);
+    await user.click(openspecRequired);
+
+    const reviewers = screen.getByRole("group", {
+      name: "Additional required reviewers",
+    });
+    const functional = within(reviewers).getByRole("checkbox", {
+      name: /Functional/,
+    }) as HTMLInputElement;
+    expect(functional.checked).toBe(true);
+    await user.click(
+      within(reviewers).getByRole("checkbox", { name: /Security/ }),
+    );
+    expect(
+      (
+        within(reviewers).getByRole("checkbox", {
+          name: /Operability/,
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false);
+
+    const artifacts = screen.getByRole("group", {
+      name: "Additional required artifacts",
+    });
+    expect(
+      (
+        within(artifacts).getByRole("checkbox", {
+          name: /Definition of Done|DOD/,
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    await user.click(
+      within(artifacts).getByRole("checkbox", { name: /OpenSpec/ }),
+    );
+
+    const maxAttempts = screen.getByLabelText(
+      "Max Planner repair attempts",
+    ) as HTMLInputElement;
+    expect(maxAttempts.value).toBe("");
+    await user.type(maxAttempts, "2");
+
+    await user.click(
+      screen.getByRole("button", { name: "Save configuration" }),
+    );
+
+    await waitFor(() =>
+      expect(mocks.updateProjectConfig).toHaveBeenCalledWith("project-1", {
+        expectedRevision: 3,
+        allowedPaths: ["."],
+        excludedPaths: ["generated"],
+        capabilities: ["repository-edit"],
+        qualityProfile: {
+          requiredKinds: ["build", "test", "functional", "negative"],
+          requiredTags: [],
+        },
+        licensePolicy: {
+          allowed: ["MIT", "Apache-2.0", "BSD-3-Clause"],
+          denied: [],
+          allowUnfree: false,
+        },
+        documentationBaseline: "none",
+        platforms: [],
+        planning: {
+          openspecRequired: true,
+          requiredArtifacts: ["DOD", "OPEN_SPEC"],
+          requiredReviewers: ["FUNCTIONAL", "SECURITY"],
+          maxPlanRepairAttempts: 2,
+        },
+        active: true,
+      }),
+    );
+    expect(
+      await screen.findByText("Project configuration saved."),
+    ).toBeTruthy();
+    expect(screen.getByText("OpenSpec required: Yes")).toBeTruthy();
+    expect(
+      screen.getByText("Required reviewers: FUNCTIONAL, SECURITY"),
+    ).toBeTruthy();
+    expect(screen.getByText("Required artifacts: DOD, OPEN_SPEC")).toBeTruthy();
+    expect(screen.getByText("Max Planner repair attempts: 2")).toBeTruthy();
+  });
+
+  it("rejects a non-positive Planner repair attempt bound without saving", async () => {
+    const user = userEvent.setup();
+    renderDetail();
+
+    await screen.findByRole("heading", { name: "Widgets" });
+    const maxAttempts = screen.getByLabelText(
+      "Max Planner repair attempts",
+    ) as HTMLInputElement;
+    await user.type(maxAttempts, "0");
+    await user.click(
+      screen.getByRole("button", { name: "Save configuration" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Enter a positive whole number of attempts, or leave empty for the default.",
+      ),
+    ).toBeTruthy();
+    expect(mocks.updateProjectConfig).not.toHaveBeenCalled();
   });
 
   it("edits open capability, quality, license and allow-all tokens", async () => {
@@ -515,7 +675,12 @@ describe("ProjectDetail", () => {
         },
         documentationBaseline: "none",
         platforms: [],
-        planning: {},
+        planning: {
+          openspecRequired: false,
+          requiredArtifacts: [],
+          requiredReviewers: [],
+          maxPlanRepairAttempts: null,
+        },
         active: false,
       }),
     );

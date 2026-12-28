@@ -17,13 +17,15 @@ import {
   type AutonomyCharter,
   coreApi,
   type DocumentationBaseline,
+  type PlanningArtifactKind,
   type ProjectConfig,
   type ProjectDiscoveryRecord,
   type ProjectSummary,
   type ProjectSyncStatus,
+  type ReviewerRole,
 } from "../coreApi";
 import { shortId } from "../format";
-import { useI18n } from "../i18n";
+import { type MessageKey, useI18n } from "../i18n";
 import { errorText, isNotFound } from "../lib/errors";
 
 const INACTIVE_CAMPAIGN_STATUSES = new Set([
@@ -50,8 +52,40 @@ type ProjectConfigSource = Pick<
   | "licensePolicy"
   | "documentationBaseline"
   | "platforms"
+  | "planning"
   | "active"
 >;
+
+const REVIEWER_ROLES: readonly ReviewerRole[] = [
+  "FUNCTIONAL",
+  "ARCHITECTURE",
+  "CODE_QUALITY",
+  "SECURITY",
+  "TESTING",
+  "OPERABILITY",
+];
+
+const PLANNING_ARTIFACT_KINDS: readonly PlanningArtifactKind[] = [
+  "SPEC",
+  "STACK",
+  "ARCHITECTURE",
+  "DOCUMENTATION",
+  "SKILLS",
+  "WORK_GRAPH",
+  "DOD",
+  "OPEN_SPEC",
+];
+
+const PLANNING_ARTIFACT_KEYS: Record<PlanningArtifactKind, MessageKey> = {
+  SPEC: "projects.detail.artifactKind.SPEC",
+  STACK: "projects.detail.artifactKind.STACK",
+  ARCHITECTURE: "projects.detail.artifactKind.ARCHITECTURE",
+  DOCUMENTATION: "projects.detail.artifactKind.DOCUMENTATION",
+  SKILLS: "projects.detail.artifactKind.SKILLS",
+  WORK_GRAPH: "projects.detail.artifactKind.WORK_GRAPH",
+  DOD: "projects.detail.artifactKind.DOD",
+  OPEN_SPEC: "projects.detail.artifactKind.OPEN_SPEC",
+};
 
 interface ProjectConfigForm {
   allowedPaths: string;
@@ -64,6 +98,10 @@ interface ProjectConfigForm {
   allowUnfree: boolean;
   documentationBaseline: string;
   platforms: string;
+  openspecRequired: boolean;
+  requiredReviewers: ReviewerRole[];
+  requiredArtifacts: PlanningArtifactKind[];
+  maxPlanRepairAttempts: string;
   active: boolean;
 }
 
@@ -101,6 +139,26 @@ function parseList(value: string): string[] {
     .filter(Boolean);
 }
 
+function toggleList<T>(list: T[], value: T): T[] {
+  return list.includes(value)
+    ? list.filter((item) => item !== value)
+    : [...list, value];
+}
+
+function parseMaxPlanRepairAttempts(value: string): {
+  value: number | null;
+  valid: boolean;
+} {
+  const trimmed = value.trim();
+  if (trimmed === "") return { value: null, valid: true };
+  if (!/^[0-9]+$/.test(trimmed)) return { value: null, valid: false };
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 4_294_967_295) {
+    return { value: null, valid: false };
+  }
+  return { value: parsed, valid: true };
+}
+
 function formFromConfig(config: ProjectConfigSource): ProjectConfigForm {
   return {
     allowedPaths: listText(config.allowedPaths),
@@ -113,6 +171,14 @@ function formFromConfig(config: ProjectConfigSource): ProjectConfigForm {
     allowUnfree: config.licensePolicy.allowUnfree,
     documentationBaseline: baselineText(config.documentationBaseline),
     platforms: listText(config.platforms ?? []),
+    openspecRequired: config.planning?.openspecRequired ?? false,
+    requiredReviewers: [...(config.planning?.requiredReviewers ?? [])],
+    requiredArtifacts: [...(config.planning?.requiredArtifacts ?? [])],
+    maxPlanRepairAttempts:
+      config.planning?.maxPlanRepairAttempts === null ||
+      config.planning?.maxPlanRepairAttempts === undefined
+        ? ""
+        : String(config.planning.maxPlanRepairAttempts),
     active: config.active,
   };
 }
@@ -128,6 +194,10 @@ const EMPTY_CONFIG_FORM: ProjectConfigForm = {
   allowUnfree: false,
   documentationBaseline: "none",
   platforms: "",
+  openspecRequired: false,
+  requiredReviewers: [],
+  requiredArtifacts: [],
+  maxPlanRepairAttempts: "",
   active: true,
 };
 
@@ -147,6 +217,9 @@ export function ProjectDetail() {
   const [configForm, setConfigForm] =
     useState<ProjectConfigForm>(EMPTY_CONFIG_FORM);
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [maxPlanRepairAttemptsError, setMaxPlanRepairAttemptsError] = useState<
+    string | null
+  >(null);
   const [charter, setCharter] = useState<AutonomyCharter | null>(null);
   const [charterError, setCharterError] = useState<string | null>(null);
   const [savingCharter, setSavingCharter] = useState(false);
@@ -331,6 +404,16 @@ export function ProjectDetail() {
 
   async function savePolicy() {
     if (!summary) return;
+    const maxAttempts = parseMaxPlanRepairAttempts(
+      configForm.maxPlanRepairAttempts,
+    );
+    if (!maxAttempts.valid) {
+      setMaxPlanRepairAttemptsError(
+        t("projects.detail.maxPlanRepairAttemptsError"),
+      );
+      return;
+    }
+    setMaxPlanRepairAttemptsError(null);
     setSavingPolicy(true);
     setError(null);
     setNotice(null);
@@ -351,7 +434,12 @@ export function ProjectDetail() {
         },
         documentationBaseline: parseBaseline(configForm.documentationBaseline),
         platforms: parseList(configForm.platforms),
-        planning: summary.config.planning ?? {},
+        planning: {
+          openspecRequired: configForm.openspecRequired,
+          requiredArtifacts: configForm.requiredArtifacts,
+          requiredReviewers: configForm.requiredReviewers,
+          maxPlanRepairAttempts: maxAttempts.value,
+        },
         active: configForm.active,
       });
       setSummary({
@@ -407,6 +495,9 @@ export function ProjectDetail() {
 
   const project = summary.project;
   const binding = summary.github.binding;
+  const planningPolicy = summary.config.planning;
+  const planningReviewers = planningPolicy?.requiredReviewers ?? [];
+  const planningArtifacts = planningPolicy?.requiredArtifacts ?? [];
   const activeCampaigns = summary.campaigns.active.filter(
     (campaign) => !INACTIVE_CAMPAIGN_STATUSES.has(campaign.effectiveStatus),
   );
@@ -799,9 +890,45 @@ export function ProjectDetail() {
                   : t("projects.detail.summaryUnfreeDenied")}
               </div>
             </dd>
+            <dt>{t("projects.detail.planningPolicy")}</dt>
+            <dd>
+              <div>
+                {t("projects.detail.planningSummaryOpenSpec", {
+                  value: planningPolicy?.openspecRequired
+                    ? t("common.yes")
+                    : t("common.no"),
+                })}
+              </div>
+              <div>
+                {t("projects.detail.planningSummaryReviewers", {
+                  value:
+                    planningReviewers.length > 0
+                      ? planningReviewers.join(", ")
+                      : t("projects.detail.summaryNone"),
+                })}
+              </div>
+              <div>
+                {t("projects.detail.planningSummaryArtifacts", {
+                  value:
+                    planningArtifacts.length > 0
+                      ? planningArtifacts.join(", ")
+                      : t("projects.detail.summaryNone"),
+                })}
+              </div>
+              <div>
+                {t("projects.detail.planningSummaryMaxRepair", {
+                  value:
+                    planningPolicy?.maxPlanRepairAttempts === null ||
+                    planningPolicy?.maxPlanRepairAttempts === undefined
+                      ? t("projects.detail.planningSummaryNoCap")
+                      : String(planningPolicy?.maxPlanRepairAttempts),
+                })}
+              </div>
+            </dd>
           </dl>
           <form
             className="project-config-form"
+            noValidate
             onSubmit={(event) => {
               event.preventDefault();
               void savePolicy();
@@ -928,6 +1055,105 @@ export function ProjectDetail() {
                     allowUnfree: event.target.checked,
                   }))
                 }
+              />
+            </fieldset>
+            <fieldset className="project-config-planning">
+              <legend>{t("projects.detail.planningPolicy")}</legend>
+              <p className="muted">{t("projects.detail.planningPolicyHelp")}</p>
+              <div className="project-config-checks">
+                <Checkbox
+                  label={t("projects.detail.openspecRequired")}
+                  checked={configForm.openspecRequired}
+                  onChange={(event) =>
+                    setConfigForm((current) => ({
+                      ...current,
+                      openspecRequired: event.target.checked,
+                    }))
+                  }
+                />
+                <p className="muted">
+                  {t("projects.detail.openspecRequiredHelp")}
+                </p>
+              </div>
+              <fieldset className="project-config-options">
+                <legend className="project-config-options-label">
+                  {t("projects.detail.requiredReviewers")}
+                </legend>
+                <div className="project-config-options-grid">
+                  {REVIEWER_ROLES.map((role) => (
+                    <Checkbox
+                      key={role}
+                      label={
+                        <>
+                          {t(`director.reviewerRole.${role}` as MessageKey)}{" "}
+                          <code>{role}</code>
+                        </>
+                      }
+                      checked={configForm.requiredReviewers.includes(role)}
+                      onChange={() =>
+                        setConfigForm((current) => ({
+                          ...current,
+                          requiredReviewers: toggleList(
+                            current.requiredReviewers,
+                            role,
+                          ),
+                        }))
+                      }
+                    />
+                  ))}
+                </div>
+                <p className="muted">
+                  {t("projects.detail.requiredReviewersHelp")}
+                </p>
+              </fieldset>
+              <fieldset className="project-config-options">
+                <legend className="project-config-options-label">
+                  {t("projects.detail.requiredArtifacts")}
+                </legend>
+                <div className="project-config-options-grid">
+                  {PLANNING_ARTIFACT_KINDS.map((kind) => (
+                    <Checkbox
+                      key={kind}
+                      label={
+                        <>
+                          {t(PLANNING_ARTIFACT_KEYS[kind])} <code>{kind}</code>
+                        </>
+                      }
+                      checked={configForm.requiredArtifacts.includes(kind)}
+                      onChange={() =>
+                        setConfigForm((current) => ({
+                          ...current,
+                          requiredArtifacts: toggleList(
+                            current.requiredArtifacts,
+                            kind,
+                          ),
+                        }))
+                      }
+                    />
+                  ))}
+                </div>
+                <p className="muted">
+                  {t("projects.detail.requiredArtifactsHelp")}
+                </p>
+              </fieldset>
+              <Input
+                type="number"
+                min={1}
+                step={1}
+                label={t("projects.detail.maxPlanRepairAttempts")}
+                value={configForm.maxPlanRepairAttempts}
+                onChange={(event) => {
+                  setMaxPlanRepairAttemptsError(null);
+                  setConfigForm((current) => ({
+                    ...current,
+                    maxPlanRepairAttempts: event.target.value,
+                  }));
+                }}
+                placeholder={t(
+                  "projects.detail.maxPlanRepairAttemptsPlaceholder",
+                )}
+                help={t("projects.detail.maxPlanRepairAttemptsHelp")}
+                error={maxPlanRepairAttemptsError}
               />
             </fieldset>
             <div className="project-config-checks">

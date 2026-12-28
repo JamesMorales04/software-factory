@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   getAgenticPlanning: vi.fn(),
   reviewAgenticPlan: vi.fn(),
   getAgenticSpec: vi.fn(),
+  getAgenticOpenSpec: vi.fn(),
+  archiveAgenticOpenSpec: vi.fn(),
   authorAgenticSpec: vi.fn(),
   freezeAgenticSpec: vi.fn(),
   getAgenticKnowledge: vi.fn(),
@@ -433,6 +435,16 @@ describe("Director", () => {
       },
     });
     mocks.getAgenticSpec.mockReset().mockResolvedValue(emptySpec);
+    mocks.getAgenticOpenSpec
+      .mockReset()
+      .mockRejectedValue(
+        new CoreApiError(
+          404,
+          "no OpenSpec projection exists for this request",
+          { code: "OPENSPEC_NOT_FOUND" },
+        ),
+      );
+    mocks.archiveAgenticOpenSpec.mockReset();
     mocks.authorAgenticSpec.mockReset();
     mocks.freezeAgenticSpec.mockReset();
     mocks.getAgenticKnowledge.mockReset().mockResolvedValue({

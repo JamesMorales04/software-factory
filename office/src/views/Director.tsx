@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { DirectorTableRegion } from "../components/office/DirectorTableRegion";
+import { OpenSpecPanel } from "../components/office/OpenSpecPanel";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Input, Textarea } from "../components/ui/Field";
@@ -1879,6 +1880,8 @@ export function Director() {
                     </>
                   )}
                 </Panel>
+
+                <OpenSpecPanel requestId={activeId} />
 
                 <KnowledgePanel requestId={detail.request.id} />
 

@@ -213,6 +213,9 @@ import type {
   NewProjectRequest,
   ObservabilityStatus,
   OfficeOverview,
+  OpenSpecArchiveOutcome,
+  OpenSpecArchiveRequest,
+  OpenSpecReadModel,
   ParticipantFilters,
   ParticipantPage,
   PlanConsistencyReview,
@@ -925,6 +928,18 @@ export const coreApi = {
   getAgenticSpec: (id: string) =>
     request<AgenticSpecDetail>(
       `/agentic/requests/${encodeURIComponent(id)}/spec`,
+    ),
+  getAgenticOpenSpec: (id: string) =>
+    request<OpenSpecReadModel>(
+      `/agentic/requests/${encodeURIComponent(id)}/openspec`,
+    ),
+  archiveAgenticOpenSpec: (id: string, input: OpenSpecArchiveRequest) =>
+    request<OpenSpecArchiveOutcome>(
+      `/agentic/requests/${encodeURIComponent(id)}/openspec/archive`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
     ),
   authorAgenticSpec: (id: string) =>
     request<{

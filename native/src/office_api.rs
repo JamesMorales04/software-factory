@@ -8430,6 +8430,100 @@ pub struct PlanningWorkflowPolicy {
     pub maxPlanRepairAttempts: Option<serde_json::Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenSpecProjectionHashes {
+    #[ts(type = "string")]
+    pub proposalSha256: String,
+    #[ts(type = "string")]
+    pub specsSha256: String,
+    #[ts(type = "string")]
+    pub designSha256: String,
+    #[ts(type = "string")]
+    pub tasksSha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenSpecArtifactHash {
+    #[ts(type = "string")]
+    pub path: String,
+    #[ts(type = "string")]
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenSpecManifest {
+    #[ts(type = "string")]
+    pub changeId: String,
+    #[ts(type = "number")]
+    pub revision: f64,
+    #[ts(type = "OpenSpecArtifactHash[]")]
+    pub artifacts: Vec<Box<OpenSpecArtifactHash>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenSpecRenderedFile {
+    #[ts(type = "string")]
+    pub path: String,
+    #[ts(type = "string")]
+    pub sha256: String,
+    #[ts(type = "string")]
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenSpecReadModel {
+    #[ts(type = "string")]
+    pub requestId: String,
+    #[ts(type = "string")]
+    pub changeId: String,
+    #[ts(type = "string")]
+    pub changePath: String,
+    #[ts(type = "number")]
+    pub revision: f64,
+    #[ts(type = "boolean")]
+    pub validated: bool,
+    #[ts(type = "boolean")]
+    pub archived: bool,
+    #[ts(type = "string")]
+    pub artifactContentSha256: String,
+    #[ts(type = "OpenSpecProjectionHashes")]
+    pub hashes: Box<OpenSpecProjectionHashes>,
+    #[ts(type = "OpenSpecManifest")]
+    pub manifest: Box<OpenSpecManifest>,
+    #[ts(type = "OpenSpecRenderedFile[]")]
+    pub files: Vec<Box<OpenSpecRenderedFile>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenSpecArchiveRequest {
+    #[ts(type = "string")]
+    pub changeId: String,
+    #[ts(type = "number")]
+    pub revision: f64,
+    #[ts(type = "string")]
+    pub artifactContentSha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenSpecArchiveOutcome {
+    #[ts(type = "string")]
+    pub requestId: String,
+    #[ts(type = "string")]
+    pub changeId: String,
+    #[ts(type = "number")]
+    pub revision: f64,
+    #[ts(type = "string")]
+    pub archivePath: String,
+    #[ts(type = "boolean")]
+    pub archived: bool,
+    #[ts(type = "boolean")]
+    pub alreadyArchived: bool,
+    #[ts(type = "string")]
+    pub artifactContentSha256: String,
+    #[ts(type = "OpenSpecProjectionHashes")]
+    pub hashes: Box<OpenSpecProjectionHashes>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ProjectEnvironmentConfig {
     #[ts(type = "DynamicToolsConfig")]
@@ -9836,6 +9930,27 @@ mod bindings {
         output.push_str("\n\n");
         output.push_str("export ");
         output.push_str(&<PlanningWorkflowPolicy as TS>::decl(&cfg));
+        output.push_str("\n\n");
+        output.push_str("export ");
+        output.push_str(&<OpenSpecProjectionHashes as TS>::decl(&cfg));
+        output.push_str("\n\n");
+        output.push_str("export ");
+        output.push_str(&<OpenSpecArtifactHash as TS>::decl(&cfg));
+        output.push_str("\n\n");
+        output.push_str("export ");
+        output.push_str(&<OpenSpecManifest as TS>::decl(&cfg));
+        output.push_str("\n\n");
+        output.push_str("export ");
+        output.push_str(&<OpenSpecRenderedFile as TS>::decl(&cfg));
+        output.push_str("\n\n");
+        output.push_str("export ");
+        output.push_str(&<OpenSpecReadModel as TS>::decl(&cfg));
+        output.push_str("\n\n");
+        output.push_str("export ");
+        output.push_str(&<OpenSpecArchiveRequest as TS>::decl(&cfg));
+        output.push_str("\n\n");
+        output.push_str("export ");
+        output.push_str(&<OpenSpecArchiveOutcome as TS>::decl(&cfg));
         output.push_str("\n\n");
         output.push_str("export ");
         output.push_str(&<ProjectEnvironmentConfig as TS>::decl(&cfg));

@@ -261,6 +261,39 @@ describe("generated Office DTO drift gate against Rust", () => {
     );
   });
 
+  it("keeps OpenSpec projection DTOs aligned with native OpenSpec read/archive models", () => {
+    const openspecRust = read("native/src/openspec.rs");
+    const generated = read("office/src/generated/officeApi.ts");
+    const inlineFields = (typeName: string): string[] => {
+      const match = new RegExp(`export type ${typeName} = ([^;]+);`).exec(
+        generated,
+      );
+      if (!match) throw new Error(`missing generated type ${typeName}`);
+      return [...match[1].matchAll(/(?:^|[{,]\s*)([A-Za-z0-9_]+)\??\s*:/g)].map(
+        (field) => field[1],
+      );
+    };
+    for (const [structName, tsName, rename] of [
+      ["OpenSpecProjectionHashes", "OpenSpecProjectionHashes", "camelCase"],
+      ["OpenSpecArtifactHash", "OpenSpecArtifactHash", "camelCase"],
+      ["OpenSpecManifest", "OpenSpecManifest", "camelCase"],
+      ["OpenSpecRenderedFile", "OpenSpecRenderedFile", "camelCase"],
+      ["OpenSpecReadModel", "OpenSpecReadModel", "camelCase"],
+      ["OpenSpecArchiveOutcome", "OpenSpecArchiveOutcome", "camelCase"],
+    ] as const) {
+      expectSameFields(
+        inlineFields(tsName),
+        rustStructFields(openspecRust, structName, rename),
+        `${tsName} fields`,
+      );
+    }
+    expectSameFields(
+      inlineFields("OpenSpecArchiveRequest"),
+      rustStructFields(coreRust, "OpenSpecArchiveInput", "camelCase"),
+      "OpenSpecArchiveRequest fields",
+    );
+  });
+
   it("keeps provider extra-usage DTOs aligned with Core projection keys", () => {
     const body = functionBody(coreRust, "async fn provider_extra_usage_state(");
     const outer = jsonObjectAfter(body, "Ok(json!(");

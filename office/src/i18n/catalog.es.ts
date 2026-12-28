@@ -1562,6 +1562,40 @@ export const es: Catalog = {
   "projects.detail.summaryLicenseDenied": "Denegadas: {value}",
   "projects.detail.summaryUnfreeAllowed": "Paquetes unfree permitidos",
   "projects.detail.summaryUnfreeDenied": "Paquetes unfree denegados",
+  "projects.detail.planningPolicy": "Política de flujo de planificación",
+  "projects.detail.planningPolicyHelp":
+    "Política del proyecto validada por Core. Solo puede añadir artefactos o revisores deterministas, exigir OpenSpec o acotar los intentos de reparación del Planner; los mínimos de cada carril y la autoridad de revisión del plan en Core nunca se debilitan.",
+  "projects.detail.openspecRequired": "Exigir OpenSpec",
+  "projects.detail.openspecRequiredHelp":
+    "Hace obligatoria una proyección de cambio OpenSpec para los carriles de planificación FORMAL_SPEC y DELEGATED.",
+  "projects.detail.requiredReviewers": "Revisores requeridos adicionales",
+  "projects.detail.requiredReviewersHelp":
+    "Añade roles de revisor deterministas sobre el mínimo del carril y la garantía; Core rechaza duplicados.",
+  "projects.detail.requiredArtifacts": "Artefactos requeridos adicionales",
+  "projects.detail.requiredArtifactsHelp":
+    "Añade artefactos de planificación deterministas sobre el mínimo del carril; Core rechaza duplicados.",
+  "projects.detail.maxPlanRepairAttempts":
+    "Máximo de intentos de reparación del Planner",
+  "projects.detail.maxPlanRepairAttemptsPlaceholder":
+    "Por defecto (sin tope de producto)",
+  "projects.detail.maxPlanRepairAttemptsHelp":
+    "Número entero positivo opcional. Déjalo vacío para no tener tope de producto; la política de estancamiento por evidencia sigue aplicándose.",
+  "projects.detail.maxPlanRepairAttemptsError":
+    "Introduce un número entero positivo de intentos o déjalo vacío para usar el valor por defecto.",
+  "projects.detail.planningSummaryOpenSpec": "OpenSpec requerido: {value}",
+  "projects.detail.planningSummaryReviewers": "Revisores requeridos: {value}",
+  "projects.detail.planningSummaryArtifacts": "Artefactos requeridos: {value}",
+  "projects.detail.planningSummaryMaxRepair":
+    "Máximo de intentos de reparación del Planner: {value}",
+  "projects.detail.planningSummaryNoCap": "Sin tope de producto",
+  "projects.detail.artifactKind.SPEC": "Especificación",
+  "projects.detail.artifactKind.STACK": "Stack",
+  "projects.detail.artifactKind.ARCHITECTURE": "Arquitectura",
+  "projects.detail.artifactKind.DOCUMENTATION": "Documentación",
+  "projects.detail.artifactKind.SKILLS": "Habilidades",
+  "projects.detail.artifactKind.WORK_GRAPH": "WorkGraph",
+  "projects.detail.artifactKind.DOD": "Definición de terminado",
+  "projects.detail.artifactKind.OPEN_SPEC": "OpenSpec",
   "projects.count": "{count} proyectos",
   "projects.countOne": "{count} proyecto",
   "projects.openIssues": "Integración con GitHub",
@@ -4886,6 +4920,41 @@ export const es: Catalog = {
   "request.consistency.category.DOCUMENTATION": "Documentación",
   "request.consistency.category.DEPENDENCY": "Dependencia",
   "request.consistency.category.OTHER": "Otro",
+  "openspec.title": "Proyección OpenSpec",
+  "openspec.description":
+    "Proyección de cambio OpenSpec de solo lectura informada por Core para esta solicitud. Los estados de validación y archivo provienen de Core; Office no ejecuta la validación ni la infiere.",
+  "openspec.loading": "Cargando la proyección OpenSpec…",
+  "openspec.refresh": "Actualizar proyección",
+  "openspec.empty":
+    "Aún no se ha generado una proyección OpenSpec para esta solicitud.",
+  "openspec.error.load": "No se pudo cargar la proyección OpenSpec.",
+  "openspec.error.action": "Falló la acción sobre la proyección OpenSpec.",
+  "openspec.changeId": "Cambio",
+  "openspec.changePath": "Ruta de la proyección",
+  "openspec.revision": "Revisión",
+  "openspec.validated": "Validación",
+  "openspec.validatedYes": "Validada",
+  "openspec.validatedNo": "No validada",
+  "openspec.archived": "Archivo",
+  "openspec.archivedYes": "Archivada",
+  "openspec.archivedNo": "No archivada",
+  "openspec.artifactDigest": "SHA-256 del contenido del artefacto",
+  "openspec.proposalSha": "SHA-256 de la propuesta",
+  "openspec.specsSha": "SHA-256 de las especificaciones",
+  "openspec.designSha": "SHA-256 del diseño",
+  "openspec.tasksSha": "SHA-256 de las tareas",
+  "openspec.manifest": "Artefactos del manifiesto",
+  "openspec.files": "Archivos renderizados",
+  "openspec.notValidated":
+    "Esta proyección aún no está validada. Solo Core puede validarla (por ejemplo, mediante el trabajo openspec-validate de Compose); el archivo permanece deshabilitado hasta que Core informe validada.",
+  "openspec.archiveConfirm":
+    "Confirmo archivar esta revisión exacta del cambio OpenSpec",
+  "openspec.archive": "Archivar proyección",
+  "openspec.archiving": "Archivando proyección…",
+  "openspec.archiveSuccess": "Proyección OpenSpec archivada en {path}.",
+  "openspec.archiveAlready": "La proyección OpenSpec ya estaba archivada.",
+  "openspec.archivedNotice":
+    "Esta proyección OpenSpec está archivada y es inmutable.",
   "autonomy.kind.RESERVED_ACTION": "Acción reservada",
   "autonomy.kind.EXTERNAL_EFFECT": "Efecto externo",
   "autonomy.kind.OVER_BUDGET": "Sobre presupuesto",

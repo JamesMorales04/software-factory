@@ -266,6 +266,44 @@
   font-weight: 600;
 }
 
+.project-config-planning {
+  grid-column: 1 / -1;
+}
+
+.project-config-planning > p {
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
+.project-config-form fieldset.project-config-options {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.project-config-options-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.project-config-options-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-4);
+}
+
+.project-config-options-grid code {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.project-config-options p {
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
 .project-config-checks {
   display: grid;
   align-content: start;
@@ -308,6 +346,10 @@
 
 @media (max-width: 640px) {
   .project-config-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .project-config-options-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
