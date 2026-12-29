@@ -28,7 +28,12 @@ only compiled read-only tools.
    `negative` cases. Core derives stable requirement and assertion identities.
    Every requirement `statement` MUST contain at least one uppercase RFC 2119
    normative keyword (`MUST` or `SHALL`); lowercase "must" is rejected by Core
-   validation and fails strict OpenSpec validation.
+   validation and fails strict OpenSpec validation. Keep every requirement and
+   acceptance/negative case testable against the frozen public API signatures
+   and declared types: do not invent inputs that cannot be represented by the
+   frozen API (for example, negative percentages when the public parameter is
+   an unsigned integer) unless the frozen objective explicitly authorizes an
+   API change.
 3. Ground `statement`, `assumptions` and `risks` in frozen facts and include
    exact evidence refs/hashes inline in those text fields where helpful; the
    schema has no separate evidence field.
