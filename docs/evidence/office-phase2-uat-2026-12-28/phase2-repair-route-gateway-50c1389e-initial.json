@@ -1,0 +1,96 @@
+{
+  "assertions": {
+    "repair_route_ui": "PASS",
+    "plan_review_ui": "PASS",
+    "autonomy_exception_ui": "PASS",
+    "repair_route_new_request_created": "PASS",
+    "tool_policy_mcp_owner_ui": "PASS",
+    "tool_pack_ui": "PASS",
+    "prepare_runtime_ui": "PASS",
+    "tool_request_owner_pending_ui": "PASS",
+    "owner_request_approve_ui": "PASS",
+    "worker_started": "PASS",
+    "worker_mcp_gateway_allowed": "FAIL",
+    "no_page_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-new-request-created-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-new-request-created-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-tool-pack-configured-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-tool-pack-configured-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-tool-request-pending-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-tool-request-pending-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-owner-grant-approved-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-owner-grant-approved-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-route-final-request-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-route-final-request-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-route-final-runtime-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-route-final-runtime-390.png"
+  ],
+  "schema": "factory.phase2-repair-route-gateway.v1",
+  "oldRequestId": "62fa9e6e-9ec6-4a9f-9976-dd05045e4531",
+  "oldCampaignId": "6da11306-0f8e-457a-8e26-8635c46d6625",
+  "newRequestId": "50c1389e-51c0-4538-a3d0-ed817cebaf66",
+  "repairResponse": {
+    "baseCommit": "174ab0d4bcbc4ef4650bfc6e6d5a3e3485a287a8",
+    "candidateId": "28007140-3882-4eb9-bc73-e4bbef6c679a",
+    "grantDelegationId": "4334f47a-52ac-4d3b-825d-7b97a9ee15ba",
+    "mode": "AUTONOMOUS",
+    "profileId": "c81544ba-1e72-4846-bfeb-7590ef637d41",
+    "projectId": "21fef9be-351d-4dfb-8b67-381af8079418",
+    "replayed": false,
+    "requestId": "50c1389e-51c0-4538-a3d0-ed817cebaf66"
+  },
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "bodyText": "Skip to main content\nSF\nFactory\nOFFICE\nNew request\nRequests\nDirector\nDecisions\nCampaigns\nProjects\nIssues\nSpecs\nSkills\nLicenses\nTool grants\nOwner charter\nAgent Office\nActivity & telemetry\nSettings\nOwner\nLocal access\nRequest\nCore healthy\nSearch\nK\nDisplay language\nEN\nES\nRepair the rejected candidate 174ab0d4bcbc4ef4650bfc6e6d5a3e3485a287a8. Resolve these findings and preserve the frozen objective, allowed paths and quality policy: review requires changes. The repair base is the candidate, not the Project base commit. Add regression coverage for every fixed behavior. Operator context: Use the MCP gateway tool context7.query-docs with arguments {\"libraryId\":\"/fixture/pricing-rs\",\"query\":\"apply_discount integer rounding\"} before editing. Resolve the recorded negative-percentage testability finding without breaking the frozen public API, and add regression coverage for the fixed behavior..\n\nOperator request, Core-derived assessment and the exact plan and authority state behind execution.\n\nRequest 50c1389e\n/\nProject pricing-rs\n/\nProfile UAT Independent Six r2\n/\nUpdated Dec 29, 2026, 11:57 AM\nPlan ready\nBack to Home\n\nAutonomous plan and review are approved; Core is preparing the environment and starting the Campaign.\n\nLinked issues\nThis request did not select a GitHub issue, so there is no delivery mapping.\n\nFrozen at request creation. State and delivery receipts come from Core; a merge is the only fact that can complete an issue.\n\nFunding readiness\nADMITTED_FOR_REQUEST\n\nCore-owned, request-scoped admission evidence. This is not provider-issued entitlement and does not authorize dispatch by itself.\n\nThe existing Core scope-admission guard is satisfied for this exact request. Provider-issued evidence is still not verified.\n\nScope\nRequest-scoped (intake and Lead identity present)\nIntake request\n50c1389e-51c0-4538-a3d0-ed817cebaf66\nLead request\n78d272a0-6630-4236-b804-5da5263b6056\nRoute\nopencode-go/deepseek-v4.1-flash\nProvider-issued evidence\nNOT VERIFIED\nCore scope guard\nSatisfied for this exact scope\nRecorded admission\nAdmission\n25c4e9fd-f9b2-4fff-96eb-8c0012680081\nState\nACTIVE\nRoute\nopencode-go/deepseek-v4.1-flash\nSettings revision\n1\nValid until\nDec 30, 2026, 11:57 AM\nExtra Usage assumption\nDISABLED\nConfirmed by\nlocal-owner:persisted-owner-declaration\nCampaign\nnot set\n\nOwner confirms Extra Usage is OFF for OpenCode Go at this exact endpoint and credential.\n\nReceipt hash: 11ebd5947cd9c506f063c4787f48e209534b6d2b7712984179fa1ee8d3e7081a\n\nOwner Extra Usage declarations\nDeclaration\tRole\tProvider\tModel\tSettings revision\n7cf7a02a-8cb5-4284-8329-0cd3992c7952\tlead\topencode-go\tdeepseek-v4.1-flash\t1\n7cf7a02a-8cb5-4284-8329-0cd3992c7952\timplementer\topencode-go\tdeepseek-v4.1-flash\t1\n7cf7a02a-8cb5-4284-8329-0cd3992c7952\treviewer\topencode-go\tdeepseek-v4.1-flash\t1\nAdmitted routes\nRole\tProvider\tModel\tSettings revision\tTransport\tValid\nlead\topencode-go\tdeepseek-v4.1-flash\t1\topenai-chat-completions\ttrue\nimplementer\topencode-go\tdeepseek-v4.1-flash\t1\topenai-chat-completions\ttrue\nreviewer\topencode-go\tdeepseek-v4.1-flash\t1\topenai-chat-completions\ttrue\nMissing or blocking evidence\n\nNo blocking evidence is missing for this exact admission.\n\nProvenance\nPROVIDER_SETTINGS\nREQUEST_SCOPED_SUBSCRIPTION_ADMISSION\nOWNER_EXTRA_USAGE_ASSUMPTION\nOWNER_ASSUMPTION_NOT_PROVIDER_EVIDENCE\nCORE_SCOPE_ADMISSION_GUARD\n\nRecovery: No recovery is required for this bounded admission. Provider dispatch still requires Core's dispatch guard and remains outside this projection.\n\nRequest-scoped readiness is derived from the durable Owner-confirmed admission and current provider settings. Core does not treat an API key, a provider Console observation or this projection as provider-issued no-overage evidence. requestScopedAdmissible mirrors the existing Core scope-admission guard and never bypasses it.\n\nNext step\nCore-owned operation\n\nThe Lead is assessing, planning and starting this request under your execution policy. You can cancel the request at any time; no per-request approval is req",
+  "campaignId": "323eceae-cc1d-43d0-9afc-709c6beb4527",
+  "newCampaignId": "323eceae-cc1d-43d0-9afc-709c6beb4527",
+  "policyRevision": 5,
+  "toolPackConfigured": true,
+  "attempts": [
+    {
+      "unitId": "repair-negative-discount",
+      "attemptId": "1c135541-bc69-4907-b847-7156754c3470",
+      "status": "RUNNING"
+    }
+  ],
+  "runtimePrepared": true,
+  "ownerRequestId": "owner-request-c45fcf82-d7b7-46fa-94e7-4a360cdc49b9",
+  "grantId": "grant-4ac91193-dbb8-4bcf-aa6e-265257509ede",
+  "ownerRequestApproved": true,
+  "gatewayCall": null,
+  "gatewayStatus": {
+    "enabled": true,
+    "maxCallsPerMinute": 120,
+    "recentCalls": [],
+    "servers": [
+      {
+        "id": "context7",
+        "transport": "http"
+      }
+    ],
+    "tools": [
+      {
+        "hint": "{\"libraryName\": string, \"query\": string}",
+        "id": "context7.resolve-library-id",
+        "readOnly": true,
+        "server": "context7"
+      },
+      {
+        "hint": "{\"libraryId\": \"/org/project\", \"query\": string}",
+        "id": "context7.query-docs",
+        "readOnly": true,
+        "server": "context7"
+      }
+    ]
+  },
+  "finalRequestState": "FAILED",
+  "finalCampaignStatus": "FAILED",
+  "finalCandidates": [],
+  "result": "PARTIAL"
+}

@@ -1,0 +1,114 @@
+{
+  "assertions": {
+    "new_request_ui": "PASS",
+    "plan_review_ui": "PASS",
+    "autonomy_exception_ui": "PASS",
+    "new_request_campaign_created": "PASS",
+    "tool_pack_ui": "PASS",
+    "prepare_runtime_ui": "PASS",
+    "tool_request_owner_pending_ui": "PASS",
+    "owner_request_approve_ui": "PASS",
+    "worker_started": "PASS",
+    "worker_mcp_gateway_allowed": "PASS",
+    "no_page_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-created-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-created-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-tool-pack-configured-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-tool-pack-configured-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-tool-request-pending-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-tool-request-pending-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-owner-grant-approved-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-owner-grant-approved-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-final-request-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-final-request-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-final-runtime-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-mcp-formal-request-final-runtime-390.png"
+  ],
+  "schema": "factory.phase2-mcp-formal-request-gateway.v1",
+  "projectId": "21fef9be-351d-4dfb-8b67-381af8079418",
+  "profileId": "c81544ba-1e72-4846-bfeb-7590ef637d41",
+  "newRequestId": "e87584b9-422b-4fac-9ddb-02d3cfa5dbbc",
+  "campaignId": "7a520118-68aa-4341-a389-e6fc470a5508",
+  "toolPackConfigured": true,
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "attempts": [
+    {
+      "unitId": "wu-001-docs-mcp-lookup",
+      "attemptId": "b6f8ab8f-e4f3-4d30-a16f-eacfa115aca1",
+      "status": "RUNNING"
+    }
+  ],
+  "runtimePrepared": true,
+  "ownerRequestId": "owner-request-3cd7a131-2f3d-42c1-8b94-3e54e88648bc",
+  "grantId": "grant-707463ec-aebb-47da-8f90-60ee724eea5c",
+  "ownerRequestApproved": true,
+  "gatewayCall": {
+    "argsSha256": "46050a225a15071db5b1fc5605892a82b22c7255e840a2a66ec1a50dae150289",
+    "attemptId": "b6f8ab8f-e4f3-4d30-a16f-eacfa115aca1",
+    "callId": "4c2ff3d3-7707-4ae2-90a4-46630ca5fe16",
+    "createdAt": "2026-12-29T19:35:21.208913692+00:00",
+    "decision": "ALLOW",
+    "durationMs": 70,
+    "error": null,
+    "generation": 1,
+    "responseBytes": 343,
+    "role": "IMPLEMENTER",
+    "tool": "context7.query-docs",
+    "workerId": "compose-worker"
+  },
+  "gatewayStatus": {
+    "enabled": true,
+    "maxCallsPerMinute": 120,
+    "recentCalls": [
+      {
+        "argsSha256": "46050a225a15071db5b1fc5605892a82b22c7255e840a2a66ec1a50dae150289",
+        "attemptId": "b6f8ab8f-e4f3-4d30-a16f-eacfa115aca1",
+        "callId": "4c2ff3d3-7707-4ae2-90a4-46630ca5fe16",
+        "createdAt": "2026-12-29T19:35:21.208913692+00:00",
+        "decision": "ALLOW",
+        "durationMs": 70,
+        "error": null,
+        "generation": 1,
+        "responseBytes": 343,
+        "role": "IMPLEMENTER",
+        "tool": "context7.query-docs",
+        "workerId": "compose-worker"
+      }
+    ],
+    "servers": [
+      {
+        "id": "context7",
+        "transport": "http"
+      }
+    ],
+    "tools": [
+      {
+        "hint": "{\"libraryName\": string, \"query\": string}",
+        "id": "context7.resolve-library-id",
+        "readOnly": true,
+        "server": "context7"
+      },
+      {
+        "hint": "{\"libraryId\": \"/org/project\", \"query\": string}",
+        "id": "context7.query-docs",
+        "readOnly": true,
+        "server": "context7"
+      }
+    ]
+  },
+  "finalRequestState": "EXECUTING",
+  "finalCampaignStatus": "AUTHORIZED",
+  "finalCandidates": [],
+  "result": "PASS"
+}

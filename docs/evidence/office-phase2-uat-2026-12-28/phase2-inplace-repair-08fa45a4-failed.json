@@ -1,0 +1,37 @@
+{
+  "assertions": {
+    "in_place_repair_ui": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-inplace-repair-scheduled-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-inplace-repair-scheduled-390.png"
+  ],
+  "schema": "factory.phase2-inplace-repair.v1",
+  "requestId": "fed5a8dd-eb17-4bb5-a767-9eb1ed5e4200",
+  "campaignId": "08fa45a4-8a92-41bf-99af-f54fc348e545",
+  "rejectedCandidateId": "ab186a1a-8e9e-4d7e-81b4-0465c0b533b4",
+  "rejectedCommit": "35d768dc72228430e37e01869568258515a96ebe",
+  "repairPacketId": "repair-packet-b07e0d16-07f0-4d0d-9a6f-b6d83f361578",
+  "attemptId": "4491c859-06aa-46b8-aeec-923ff3e444ca",
+  "runId": "7eea02bc-8e47-4169-9f71-b1b08eee2a5a",
+  "repairResponse": {
+    "attemptId": "4491c859-06aa-46b8-aeec-923ff3e444ca",
+    "baseCommit": "35d768dc72228430e37e01869568258515a96ebe",
+    "candidateId": "ab186a1a-8e9e-4d7e-81b4-0465c0b533b4",
+    "grantDelegationId": "",
+    "mode": "IN_PLACE",
+    "profileId": "",
+    "projectId": "21fef9be-351d-4dfb-8b67-381af8079418",
+    "repairPacketId": "repair-packet-b07e0d16-07f0-4d0d-9a6f-b6d83f361578",
+    "replayed": false,
+    "requestId": "fed5a8dd-eb17-4bb5-a767-9eb1ed5e4200",
+    "runId": "7eea02bc-8e47-4169-9f71-b1b08eee2a5a"
+  },
+  "error": "page.evaluate: Target page, context or browser has been closed\n    at core (/tmp/opencode/uat-2026-12-24/scripts/phase2_lib.mjs:29:15)\n    at apiGet (/tmp/opencode/uat-2026-12-24/scripts/flow_inplace_repair.mjs:34:24)\n    at /tmp/opencode/uat-2026-12-24/scripts/flow_inplace_repair.mjs:73:30",
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "pageErrors": [],
+  "failedRequests": []
+}

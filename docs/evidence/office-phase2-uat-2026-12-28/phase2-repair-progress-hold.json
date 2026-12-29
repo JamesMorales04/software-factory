@@ -1,0 +1,29 @@
+{
+  "schema": "factory.phase2-progress-hold-resolution.v1",
+  "campaignId": "323eceae-cc1d-43d0-9afc-709c6beb4527",
+  "workItem": "repair-negative-discount",
+  "assertions": {
+    "hold_resolved_via_ui": "PASS",
+    "fresh_progress_window": "PASS",
+    "no_page_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-progress-hold-resolved-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-repair-progress-hold-resolved-390.png"
+  ],
+  "before": {
+    "holdId": "18a3c1d3-af9e-4178-b4ac-69fadca3b246",
+    "holdState": "DIAGNOSE",
+    "reason": "deterministic progress supervision: stagnant=4 unsuccessfulReplans=0",
+    "stagnantCheckpoints": 4,
+    "unsuccessfulReplans": 0
+  },
+  "after": {
+    "stagnantCheckpoints": 0,
+    "unsuccessfulReplans": 1,
+    "openHolds": 0
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedRequests": []
+}
