@@ -15,9 +15,12 @@ never grants approval, merge, deploy, tools or scope.
    assignment by stopping without output.
 2. Read the actual diff and relevant source from the frozen candidate. Treat
    author claims, PR text and comments as unverified until checked.
-3. Walk the frozen acceptance criteria and negative cases. Map every finding
-   to an exact path/line/evidence ref in `evidenceRefs` (`ref`, `sha256`) and
-   classify `severity`.
+3. Walk the frozen acceptance criteria and negative cases. When the review
+   specification identifies the candidate WorkUnit scope, apply only
+   requirements assigned to that WorkUnit; requirements belonging to other
+   WorkGraph units are deferred deliverables, not findings for this candidate.
+   Map every finding to an exact path/line/evidence ref in `evidenceRefs`
+   (`ref`, `sha256`) and classify `severity`.
 4. Verify test and check evidence is candidate-bound, real and sufficient;
    distinguish mock-only or `NOT_TESTED` claims from executed evidence using
    `evidence` (`EXECUTED`, `MOCKED`, `UNKNOWN`).

@@ -16,6 +16,20 @@ use uuid::Uuid;
 
 use super::{Database, Error};
 
+/// Exact WorkUnit scope for one candidate under review. Candidate review must
+/// only apply requirements owned by this unit; requirements of other units in
+/// the same frozen WorkGraph are deferred deliverables. `None` preserves the
+/// legacy single-ActionSpec behavior for fixtures/pre-WorkGraph candidates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCandidateWorkUnitScope {
+    pub campaign_id: String,
+    pub graph_revision: u32,
+    pub unit_id: String,
+    pub unit_spec_json: String,
+    pub unit_spec_sha256: String,
+    pub paths: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentWorkUnitRecord {
@@ -71,6 +85,75 @@ pub struct AgentWorkGraphMaterialization {
 }
 
 impl Database {
+    /// Resolve the exact materialized WorkUnit that produced or owns this
+    /// candidate. Direct attempt/candidate bindings win; a repair result maps
+    /// through its immutable repair packet. Unknown/legacy candidates return
+    /// `None` so callers keep the existing campaign-wide review bundle.
+    pub async fn agent_candidate_work_unit_scope(
+        &self,
+        candidate_id: &str,
+    ) -> Result<Option<AgentCandidateWorkUnitScope>, Error> {
+        type Row = (String, i64, String, String, String, String);
+        let row: Option<Row> = sqlx::query_as::query_as(
+            "SELECT w.campaign_id,w.graph_revision,w.unit_id,w.unit_spec_json,
+                    w.unit_spec_sha256,w.paths_json
+             FROM agent_campaign_work_units w
+             JOIN candidates c ON c.id=?1
+             WHERE w.campaign_id=(
+                     SELECT r.campaign_id
+                     FROM candidates c2
+                     JOIN attempts a ON a.id=c2.attempt_id
+                     JOIN runs r ON r.id=a.run_id
+                     WHERE c2.id=?1
+                   )
+               AND (w.candidate_id=c.id OR w.attempt_id=c.attempt_id)
+             LIMIT 1",
+        )
+        .bind(candidate_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let row = match row {
+            Some(row) => Some(row),
+            None => {
+                sqlx::query_as::query_as(
+                    "SELECT w.campaign_id,w.graph_revision,w.unit_id,w.unit_spec_json,
+                            w.unit_spec_sha256,w.paths_json
+                     FROM agent_repair_packets rp
+                     JOIN agent_campaign_work_units w
+                       ON w.campaign_id=rp.campaign_id AND w.unit_id=rp.work_unit_id
+                     WHERE rp.result_candidate_id=?1
+                     LIMIT 1",
+                )
+                .bind(candidate_id)
+                .fetch_optional(&self.pool)
+                .await?
+            }
+        };
+        let Some((
+            campaign_id,
+            graph_revision,
+            unit_id,
+            unit_spec_json,
+            unit_spec_sha256,
+            paths_json,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let graph_revision = u32::try_from(graph_revision)
+            .map_err(|_| Error::Validation("agent work unit graph revision".into()))?;
+        let paths = serde_json::from_str(&paths_json)
+            .map_err(|_| Error::Validation("agent work unit paths".into()))?;
+        Ok(Some(AgentCandidateWorkUnitScope {
+            campaign_id,
+            graph_revision,
+            unit_id,
+            unit_spec_json,
+            unit_spec_sha256,
+            paths,
+        }))
+    }
+
     pub async fn agent_v3_tool_pack(
         &self,
         campaign_id: &str,

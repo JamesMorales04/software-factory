@@ -26,7 +26,9 @@ evidence refs. Base + all required specialization skills are appended.
    `OPERABILITY`); reject incomplete/insufficient plans by
    stopping without output.
 2. Review actual diff/evidence applying the base protocol and every required
-   specialization skill.
+   specialization skill. If the review specification names a WorkUnit scope,
+   scope findings to that unit's requirements; requirements assigned to other
+   WorkGraph units are deferred and out of scope.
 3. Aggregate findings across specializations in `findings` with canonical
    `severity`, `status`, `message`, `id` and `evidenceRefs`, and ensure each
    required specialization is covered explicitly. `PASS` requires zero `OPEN`

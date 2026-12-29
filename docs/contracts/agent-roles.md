@@ -737,7 +737,7 @@ rejected.
 | `assurance` | enum | yes | `NONE`, `STANDARD`, `ELEVATED`, `CRITICAL`; read-only echo of the exact Core-frozen value; a mismatch is rejected |
 | `tool_pack_revision` | string | yes | exact compiled pack revision derived from §6 |
 | `read_only` | boolean | yes | must agree with the role |
-| `work_unit_id` | ID/null | conditional | required for implementer/repairer |
+| `work_unit_id` | ID/null | conditional | required for implementer/repairer; bound for reviewer handoffs when the candidate belongs to a materialized WorkGraph unit |
 | `candidate_sha` | string/null | conditional | required for repair/review of a candidate |
 | `repair_packet_id` | ID/null | conditional | required for repair |
 | `spec_revision` | integer/null | conditional | exact frozen revision |

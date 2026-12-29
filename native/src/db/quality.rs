@@ -876,6 +876,54 @@ impl Database {
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
+    /// Decode the current canonical reviewer role verdicts for one candidate
+    /// into the read-only Office projection. Combined receipts expand to one
+    /// entry per covered specialization while retaining one receipt identity.
+    pub async fn canonical_reviewer_evidence_view(
+        &self,
+        campaign_id: &str,
+        candidate_id: &str,
+    ) -> Result<CanonicalReviewerEvidenceView, Error> {
+        let mut connection = self.pool.acquire().await?;
+        let candidate = load_candidate(&mut connection, candidate_id).await?;
+        let Some(evidence) =
+            load_canonical_review_evidence(&mut connection, campaign_id, &candidate).await?
+        else {
+            return Ok(CanonicalReviewerEvidenceView::default());
+        };
+        let mut receipts = Vec::new();
+        for entry in evidence.receipts {
+            receipts.push(CanonicalReviewerEvidenceReceipt {
+                receipt_id: entry.verdict_id,
+                principal_id: entry.receipt.reviewer_principal_id,
+                role: Some(entry.receipt.reviewer_role.as_str().to_owned()),
+                result: entry.receipt.result.as_str().to_owned(),
+                evidence: entry.receipt.evidence.as_str().to_owned(),
+            });
+        }
+        if let Some(combined) = evidence.combined {
+            for role in combined.receipt.specializations {
+                receipts.push(CanonicalReviewerEvidenceReceipt {
+                    receipt_id: combined.verdict_id.clone(),
+                    principal_id: combined.receipt.reviewer_principal_id.clone(),
+                    role: Some(role.as_str().to_owned()),
+                    result: combined.receipt.result.as_str().to_owned(),
+                    evidence: combined.receipt.evidence.as_str().to_owned(),
+                });
+            }
+        }
+        let independent_reviewer_count = receipts
+            .iter()
+            .filter(|receipt| receipt.result == "PASS")
+            .map(|receipt| receipt.principal_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        Ok(CanonicalReviewerEvidenceView {
+            receipts,
+            independent_reviewer_count,
+        })
+    }
+
     pub async fn candidate(&self, id: &str) -> Result<CandidateRecord, Error> {
         let mut connection = self.pool.acquire().await?;
         load_candidate(&mut connection, id).await
@@ -2309,6 +2357,21 @@ impl CanonicalReviewEvidence {
         }
         ids
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalReviewerEvidenceReceipt {
+    pub receipt_id: String,
+    pub principal_id: String,
+    pub role: Option<String>,
+    pub result: String,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CanonicalReviewerEvidenceView {
+    pub receipts: Vec<CanonicalReviewerEvidenceReceipt>,
+    pub independent_reviewer_count: usize,
 }
 
 fn canonical_receipt_error(detail: impl Into<String>) -> Error {

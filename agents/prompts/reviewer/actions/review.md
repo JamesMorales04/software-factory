@@ -26,7 +26,9 @@ principal and evidence refs. The selected specialization skill(s) are appended.
 2. Read actual diff and relevant files/evidence; apply base and specialization
    review protocols.
 3. Validate acceptance criteria, negative cases, tests/evidence and authority
-   boundaries for the specialization.
+   boundaries for the specialization. If the review specification names a
+   WorkUnit scope, scope findings to that unit's requirements; requirements
+   assigned to other WorkGraph units are deferred and out of scope.
 4. Produce canonical `findings` with `severity`, `status`, `message` and
    `evidenceRefs`. `PASS` requires zero `OPEN` findings (omit observations or
    mark them `RESOLVED`/`REFUTED`); `CHANGES_REQUESTED` requires at least one

@@ -1353,7 +1353,8 @@ pub use agent_tools::{
     AgentToolAttemptContext, AgentToolGatewayAuthorization, PreparedAttemptTools,
 };
 pub use agent_workgraph::{
-    AgentV3ToolPack, AgentV3ToolPackWrite, AgentWorkGraphMaterialization, AgentWorkUnitRecord,
+    AgentCandidateWorkUnitScope, AgentV3ToolPack, AgentV3ToolPackWrite,
+    AgentWorkGraphMaterialization, AgentWorkUnitRecord,
 };
 mod authorization;
 pub use authorization::{
@@ -1501,6 +1502,7 @@ pub use planning::{
 #[cfg(feature = "test-support")]
 pub use wave12_fixture::TRACE_RETRY_REQUEST as WAVE12_TRACE_RETRY_REQUEST;
 mod quality;
+pub use quality::{CanonicalReviewerEvidenceReceipt, CanonicalReviewerEvidenceView};
 mod tool_gateway;
 mod upgrade_subscription_turn_cost;
 mod wave0_contracts;

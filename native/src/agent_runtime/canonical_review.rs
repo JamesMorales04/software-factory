@@ -66,6 +66,60 @@ struct PlannedReviewer {
     session: AgentSession,
 }
 
+/// Scope the frozen specification shown to reviewers to the candidate's exact
+/// WorkUnit. Requirements with a different `workUnitId` belong to other units
+/// in the same WorkGraph and must not block this candidate; requirements without
+/// a `workUnitId` remain applicable. The full campaign spec revision/digest is
+/// unchanged; only the review bundle text is scoped (and bound by its digest).
+fn scope_review_spec_text(
+    spec_text: &str,
+    scope: Option<&crate::db::AgentCandidateWorkUnitScope>,
+) -> Result<String, CanonicalReviewError> {
+    let Some(scope) = scope else {
+        return Ok(spec_text.to_owned());
+    };
+    let mut spec: serde_json::Value = serde_json::from_str(spec_text).map_err(|_| {
+        CanonicalReviewError::Invalid("frozen review specification JSON is invalid".into())
+    })?;
+    let Some(object) = spec.as_object_mut() else {
+        return Err(CanonicalReviewError::Invalid(
+            "frozen review specification must be a JSON object".into(),
+        ));
+    };
+    if let Some(requirements) = object
+        .get_mut("requirements")
+        .and_then(|value| value.as_array_mut())
+    {
+        requirements.retain(|requirement| {
+            match requirement
+                .get("workUnitId")
+                .and_then(|value| value.as_str())
+            {
+                Some(unit_id) => unit_id == scope.unit_id,
+                None => true,
+            }
+        });
+    }
+    let unit_spec: serde_json::Value =
+        serde_json::from_str(&scope.unit_spec_json).map_err(|_| {
+            CanonicalReviewError::Invalid("frozen WorkUnit specification JSON is invalid".into())
+        })?;
+    object.insert(
+        "workUnitScope".into(),
+        serde_json::json!({
+            "workUnitId": &scope.unit_id,
+            "workGraphRevision": scope.graph_revision,
+            "unitSpecSha256": &scope.unit_spec_sha256,
+            "objective": unit_spec.get("objective").cloned().unwrap_or(serde_json::Value::Null),
+            "allowedPaths": &scope.paths,
+            "reviewScope": "Only requirements assigned to this WorkUnit are acceptance criteria for this candidate. Requirements assigned to other WorkGraph units are deferred to those units.",
+        }),
+    );
+    serde_json::to_string(&spec).map_err(|_| {
+        CanonicalReviewError::Invalid("scoped review specification JSON is not encodable".into())
+    })
+}
+
 /// Drive the canonical review fleet for one candidate when its executed
 /// verifier receipt is present and the frozen plan requires reviewer roles.
 ///
@@ -212,11 +266,31 @@ pub async fn review_candidate<P: AgentProvider>(
     let graph = database
         .agent_frozen_work_graph(&campaign_id, work_graph_revision)
         .await?;
-    let (spec_revision, spec_text) = match database.agent_campaign_spec(&campaign_id).await {
-        Ok(spec) => (spec.revision, spec.spec_json),
-        Err(DatabaseError::NotFound) => {
-            (plan_artifact.revision, plan_artifact.content_json.clone())
+    let work_unit = database
+        .agent_candidate_work_unit_scope(candidate_id)
+        .await?;
+    if let Some(scope) = &work_unit {
+        if scope.campaign_id != campaign_id {
+            return Err(CanonicalReviewError::Invalid(
+                "candidate WorkUnit belongs to another Campaign".into(),
+            ));
         }
+        if scope.graph_revision != work_graph_revision {
+            return Err(CanonicalReviewError::Invalid(
+                "candidate WorkUnit binding does not match the latest frozen WorkGraph revision"
+                    .into(),
+            ));
+        }
+    }
+    let (spec_revision, spec_text) = match database.agent_campaign_spec(&campaign_id).await {
+        Ok(spec) => (
+            spec.revision,
+            scope_review_spec_text(&spec.spec_json, work_unit.as_ref())?,
+        ),
+        Err(DatabaseError::NotFound) => (
+            plan_artifact.revision,
+            scope_review_spec_text(&plan_artifact.content_json, work_unit.as_ref())?,
+        ),
         Err(error) => return Err(error.into()),
     };
     let work_graph_text = serde_json::to_string(&graph)
@@ -664,6 +738,7 @@ pub async fn review_candidate<P: AgentProvider>(
                     &bundle,
                     Duration::from_secs(u64::from(scheduler.handoff_ttl_seconds.max(1))),
                     frozen.mode,
+                    work_unit.as_ref().map(|scope| scope.unit_id.as_str()),
                 )?;
                 let admission = runtime.admit_handoff(&envelope).await?;
                 let admitted_id = admission.receipt.handoff_id;
@@ -1775,6 +1850,160 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(role_count, 2);
+    }
+
+    #[tokio::test]
+    async fn review_bundle_is_scoped_to_the_candidate_work_unit_and_projects_reviewer_evidence() {
+        let fixture = fixture(
+            PlanningLane::Direct,
+            "R0",
+            ReviewPolicy {
+                minimum_mode: ReviewMode::Independent,
+                required_specializations: Vec::new(),
+            },
+            None,
+            &[
+                (ReviewerRole::Functional, "reviewer-functional-process"),
+                (ReviewerRole::CodeQuality, "reviewer-code-quality-process"),
+            ],
+        )
+        .await;
+        let (attempt_id, run_id, campaign_id): (String, String, String) = sqlx::query_as::query_as(
+            "SELECT c.attempt_id,r.id,r.campaign_id
+             FROM candidates c
+             JOIN attempts a ON a.id=c.attempt_id
+             JOIN runs r ON r.id=a.run_id
+             WHERE c.id=?1",
+        )
+        .bind(&fixture.candidate_id)
+        .fetch_one(fixture.db.test_pool())
+        .await
+        .unwrap();
+        let spec_json = json!({
+            "revision": 1,
+            "summary": "two-unit formal specification",
+            "requirements": [
+                {
+                    "id": "REQ-001",
+                    "workUnitId": "core-unit",
+                    "statement": "change seed.txt",
+                    "assertions": [{
+                        "id": "ASR-001",
+                        "kind": "ACCEPTANCE",
+                        "statement": "seed.txt changes",
+                        "checkId": "CHK-001"
+                    }]
+                },
+                {
+                    "id": "REQ-002",
+                    "workUnitId": "docs-unit",
+                    "statement": "write documentation",
+                    "assertions": [{
+                        "id": "ASR-002",
+                        "kind": "ACCEPTANCE",
+                        "statement": "docs exist",
+                        "checkId": "CHK-002"
+                    }]
+                }
+            ],
+            "assumptions": [],
+            "risks": [],
+            "specSha256": "a".repeat(64),
+        })
+        .to_string();
+        let spec_sha = crate::hashing::sha256_hex(&spec_json);
+        sqlx::query::query(
+            "INSERT INTO agent_campaign_specs
+             (campaign_id,revision,graph_revision,spec_json,spec_sha256,created_by,created_at)
+             VALUES (?1,1,1,?2,?3,'owner','2026-12-29T00:00:00Z')",
+        )
+        .bind(&campaign_id)
+        .bind(&spec_json)
+        .bind(&spec_sha)
+        .execute(fixture.db.test_pool())
+        .await
+        .unwrap();
+        let unit_spec_json = json!({
+            "schema_version": 1,
+            "objective": "change seed.txt in core-unit",
+            "allowed_paths": ["seed.txt"],
+            "excluded_paths": [],
+            "checks": [],
+        })
+        .to_string();
+        let unit_spec_sha = crate::hashing::sha256_hex(&unit_spec_json);
+        sqlx::query::query(
+            "INSERT INTO agent_campaign_work_units
+             (campaign_id,graph_revision,unit_id,sequence,status,spec_revision,
+              spec_sha256,unit_spec_json,unit_spec_sha256,paths_json,depends_on_json,
+              run_id,attempt_id,candidate_id,created_at,updated_at)
+             VALUES (?1,1,'core-unit',0,'RUNNING',1,?2,?3,?4,'[\"seed.txt\"]','[]',
+                     ?5,?6,?7,'2026-12-29T00:00:00Z','2026-12-29T00:00:00Z')",
+        )
+        .bind(&campaign_id)
+        .bind(&spec_sha)
+        .bind(&unit_spec_json)
+        .bind(&unit_spec_sha)
+        .bind(&run_id)
+        .bind(&attempt_id)
+        .bind(&fixture.candidate_id)
+        .execute(fixture.db.test_pool())
+        .await
+        .unwrap();
+
+        let provider = DynamicReviewProvider::default();
+        let gate = review_candidate(&fixture.db, &provider, &fixture.candidate_id, "core")
+            .await
+            .unwrap()
+            .expect("unit-scoped review decides the Gate");
+        assert_eq!(gate.outcome, GateOutcome::Accepted, "{:?}", gate.reasons);
+        let requests = provider.calls.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            let context = context_from_prompt(&request.system_prompt);
+            let scoped_spec: serde_json::Value =
+                serde_json::from_str(context["reviewBundle"]["spec"].as_str().unwrap()).unwrap();
+            let requirements = scoped_spec["requirements"].as_array().unwrap();
+            assert_eq!(requirements.len(), 1, "{scoped_spec}");
+            assert_eq!(requirements[0]["id"], "REQ-001");
+            assert_eq!(scoped_spec["workUnitScope"]["workUnitId"], "core-unit");
+            assert_eq!(context["constraints"]["work_unit_id"], "core-unit");
+            assert_eq!(context["handoffInputs"]["workUnitId"], "core-unit");
+            assert!(
+                context["scopeNote"]
+                    .as_str()
+                    .unwrap()
+                    .contains("other WorkGraph units")
+            );
+        }
+        let evidence = fixture
+            .db
+            .canonical_reviewer_evidence_view(&campaign_id, &fixture.candidate_id)
+            .await
+            .unwrap();
+        assert_eq!(evidence.receipts.len(), 2);
+        assert!(
+            evidence
+                .receipts
+                .iter()
+                .all(|receipt| receipt.result == "PASS" && receipt.evidence == "EXECUTED")
+        );
+        assert_eq!(evidence.independent_reviewer_count, 2);
+        assert!(
+            evidence
+                .receipts
+                .iter()
+                .any(|receipt| receipt.role.as_deref() == Some("FUNCTIONAL"))
+        );
+        assert!(
+            evidence
+                .receipts
+                .iter()
+                .any(|receipt| receipt.role.as_deref() == Some("CODE_QUALITY"))
+        );
+        drop(requests);
+        fixture.db.close().await;
+        let _ = std::fs::remove_dir_all(&fixture.root);
     }
 
     use crate::agent_runtime::provider::FakeAgentProvider;

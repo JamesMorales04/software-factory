@@ -73,7 +73,11 @@ constraint and the bundle evidence; it does not invent them.
 
 Review cannot be an ID-only prompt. `run_reviewer` requires a
 `ReviewBundleSource` read-only Core port. The bundle contains the exact candidate
-SHA/tree, diff, specification, WorkGraph and evidence content. If the port
+SHA/tree, diff, specification, WorkGraph and evidence content. When the candidate
+belongs to a materialized WorkGraph unit, the specification text is scoped to
+that unit's requirements (with an explicit `workUnitScope`) and the review
+handoff binds `constraints.work_unit_id`; requirements of other units remain in
+the WorkGraph but are out of scope for that candidate. If the port
 cannot return a bundle, the runtime fails closed with
 `REVIEW_BUNDLE_UNAVAILABLE` before any provider call. The bundle digest is
 frozen into the handoff inputs; the receipt echoes it and Core revalidates it.

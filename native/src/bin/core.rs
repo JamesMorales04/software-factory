@@ -14780,38 +14780,63 @@ async fn agentic_projection_for_request(
             )
         })
         .unwrap_or_else(|| (0, Vec::new(), Vec::new()));
-    let reviewer_receipts = match record.campaign_id.as_deref() {
+    let (reviewer_receipt_view, independent_reviewer_count) = match record.campaign_id.as_deref() {
         Some(campaign_id) => match app.db.latest_candidate_for_campaign(campaign_id).await {
-            Ok(candidate) => app
-                .db
-                .quality_receipts(&candidate.id)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|receipt| receipt.role == QualityRole::Reviewer)
-                .collect::<Vec<_>>(),
-            Err(_) => Vec::new(),
+            Ok(candidate) => {
+                let canonical = app
+                    .db
+                    .canonical_reviewer_evidence_view(campaign_id, &candidate.id)
+                    .await
+                    .unwrap_or_default();
+                if !canonical.receipts.is_empty() {
+                    let view = canonical
+                        .receipts
+                        .iter()
+                        .map(|receipt| {
+                            json!({
+                                "receiptId": receipt.receipt_id,
+                                "principalId": receipt.principal_id,
+                                "role": receipt.role,
+                                "result": receipt.result,
+                                "evidence": receipt.evidence,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    (view, canonical.independent_reviewer_count)
+                } else {
+                    let legacy_reviewer = app
+                        .db
+                        .quality_receipts(&candidate.id)
+                        .await
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|receipt| receipt.role == QualityRole::Reviewer)
+                        .collect::<Vec<_>>();
+                    let count = legacy_reviewer
+                        .iter()
+                        .filter(|receipt| receipt.result == ReceiptResult::Pass)
+                        .map(|receipt| receipt.principal_id.as_str())
+                        .collect::<BTreeSet<_>>()
+                        .len();
+                    let view = legacy_reviewer
+                        .iter()
+                        .map(|receipt| {
+                            json!({
+                                "receiptId": receipt.receipt_id,
+                                "principalId": receipt.principal_id,
+                                "role": receipt.reviewer_role.map(|role| role.as_str()),
+                                "result": receipt.result.as_str(),
+                                "evidence": receipt.evidence.as_str(),
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    (view, count)
+                }
+            }
+            Err(_) => (Vec::new(), 0),
         },
-        None => Vec::new(),
+        None => (Vec::new(), 0),
     };
-    let independent_reviewer_count = reviewer_receipts
-        .iter()
-        .filter(|receipt| receipt.result == ReceiptResult::Pass)
-        .map(|receipt| receipt.principal_id.as_str())
-        .collect::<BTreeSet<_>>()
-        .len();
-    let reviewer_receipt_view = reviewer_receipts
-        .iter()
-        .map(|receipt| {
-            json!({
-                "receiptId": receipt.receipt_id,
-                "principalId": receipt.principal_id,
-                "role": receipt.reviewer_role.map(|role| role.as_str()),
-                "result": receipt.result.as_str(),
-                "evidence": receipt.evidence.as_str(),
-            })
-        })
-        .collect::<Vec<_>>();
     let planning_artifacts = app.db.planning_artifacts(&record.id).await?;
     let plan_review = match app.db.latest_plan_review(&record.id).await {
         Ok(review) => Some(review),
