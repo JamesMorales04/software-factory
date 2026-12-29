@@ -1,0 +1,87 @@
+{
+  "schema": "factory.phase2-github-real.v1",
+  "startedAt": "2026-12-29T16:14:40.081Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "scope": "real GitHub account/repository via Office UI and Core integration; token read at runtime and never logged",
+  "ids": {
+    "project": "21fef9be-351d-4dfb-8b67-381af8079418",
+    "campaign": "663adc1f-0cce-4b2d-8eab-4b9554032d6c",
+    "candidate": "1c1bac09-ee80-43ea-896f-0e447fc28e8f",
+    "candidateSha": "2512ecd1627c83d9ae130846085c83ed64b47016",
+    "owner": "JamesMorales04",
+    "repo": "sf-uat-phase2-1798560865589",
+    "issueNumber": 1,
+    "headBranch": "factory/phase2-uat",
+    "pullRequestNumber": 2
+  },
+  "assertions": {
+    "github_connect_real_ui": "PASS",
+    "github_bind_real_ui": "PASS",
+    "issue_sync_real_ui": "PASS",
+    "pr_open_real_ui": "PASS",
+    "pr_read_and_diff_real_ui": "PASS",
+    "pr_comment_real_ui": "PASS",
+    "merge_requires_exact_autonomy_exception_real": "PASS",
+    "merge_exact_exception_approved_real_ui": "PASS",
+    "pr_merge_real_ui": "PASS",
+    "no_browser_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-connected-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-connected-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-issue-sync-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-issue-sync-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-pr-read-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-pr-read-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-merge-exception-approved-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-merge-exception-approved-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-pr-merged-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-real-pr-merged-390.png"
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 409 (Conflict)"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "fixtureReset": {
+    "previousLogin": "stub-owner"
+  },
+  "openPullRequestHttp": 200,
+  "prRead": {
+    "state": "open",
+    "merged": false,
+    "headMatches": true,
+    "checksState": "SUCCESS",
+    "mergeReady": true,
+    "mergeBlockedReasons": []
+  },
+  "firstMergeHttp": 409,
+  "mergeExceptionId": "54761c8d-0168-40d2-8b12-acd5cf3b375b",
+  "mergeResponse": {
+    "campaign_id": "663adc1f-0cce-4b2d-8eab-4b9554032d6c",
+    "candidate_id": "1c1bac09-ee80-43ea-896f-0e447fc28e8f",
+    "expected_head_sha": "2512ecd1627c83d9ae130846085c83ed64b47016",
+    "merge_commit_sha": "04a7f9401b34299335c68c4be643e55718986985",
+    "merged": true,
+    "merged_at": "2026-12-29T16:15:37Z",
+    "message": "Pull Request successfully merged",
+    "project_id": "21fef9be-351d-4dfb-8b67-381af8079418",
+    "pull_request_number": 2,
+    "source": "merge performed through the encrypted Core GitHub connection only after a fresh pull request and check read with the exact expected head pinned"
+  },
+  "prStatusHttp": 200,
+  "prStatus": {
+    "state": "closed",
+    "merged": true,
+    "headMatches": true,
+    "mergeBlockedReasons": [
+      "pull request is closed rather than open",
+      "pull request is already merged",
+      "GitHub has not computed mergeability yet; read again",
+      "GitHub merge state is unknown (branch protection or required checks are not satisfied)"
+    ],
+    "gate": "ACCEPTED"
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-29T16:15:40.778Z"
+}
