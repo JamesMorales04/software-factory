@@ -7389,6 +7389,225 @@ fn campaign_facts_from_row(row: &SqliteRow) -> Result<AgentCampaignFactsView, Er
     })
 }
 
+/// Schedule the next automatic in-place Repairer Attempt after a terminal
+/// repair failure, inside the Worker terminal-report transaction. The operator
+/// already confirmed the exact rejected candidate and RepairPacket; retrying a
+/// failed attempt before any candidate exists is continuation of that bounded
+/// intent, not new authority. The role route `maxRetries` bounds consecutive
+/// failed attempts; no retry occurs after a descendant candidate exists, the
+/// Gate changes, the Campaign/Lead is not active, or another repair Attempt is
+/// already queued/leased.
+pub(super) async fn schedule_repair_retry_in_tx(
+    connection: &mut sqlx_sqlite::SqliteConnection,
+    attempt_id: &str,
+    now: &str,
+) -> Result<Option<(String, String, String)>, Error> {
+    let context: Option<(String, String, String, String, String, i64, String, String)> =
+        sqlx::query_as::query_as(
+            "SELECT r.campaign_id, aps.action_id, aps.base_commit, aps.spec_json,
+                    aps.spec_sha256, aw.work_graph_revision, aw.work_unit_id, w.status
+             FROM attempts a
+             JOIN runs r ON r.id=a.run_id
+             JOIN attempt_specs aps ON aps.attempt_id=a.id
+             JOIN agent_attempt_work_units aw
+               ON aw.attempt_id=a.id AND aw.campaign_id=r.campaign_id
+             JOIN agent_campaign_work_units w
+               ON w.campaign_id=aw.campaign_id AND w.unit_id=aw.work_unit_id
+             WHERE a.id=?1",
+        )
+        .bind(attempt_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some((
+        campaign_id,
+        action_id,
+        base_commit,
+        spec_json,
+        spec_sha256,
+        graph_revision,
+        unit_id,
+        unit_status,
+    )) = context
+    else {
+        return Ok(None);
+    };
+    if unit_status != "RUNNING" {
+        return Ok(None);
+    }
+    let packet: Option<(String, String, String)> = sqlx::query_as::query_as(
+        "SELECT packet_id,rejected_candidate_id,rejected_candidate_sha
+         FROM agent_repair_packets
+         WHERE campaign_id=?1 AND work_unit_id=?2 AND state='OPEN'
+           AND result_candidate_id IS NULL AND rejected_candidate_sha=?3
+         ORDER BY created_at DESC,packet_id DESC LIMIT 1",
+    )
+    .bind(&campaign_id)
+    .bind(&unit_id)
+    .bind(&base_commit)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some((packet_id, rejected_candidate_id, rejected_sha)) = packet else {
+        return Ok(None);
+    };
+    let gate: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT outcome FROM gate_decisions_current WHERE candidate_id=?1",
+    )
+    .bind(&rejected_candidate_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if gate.as_ref().map(|(outcome,)| outcome.as_str()) != Some("REPAIR_REQUIRED") {
+        return Ok(None);
+    }
+    let active_campaign: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT c.id
+         FROM campaigns c
+         WHERE c.id=?1 AND c.status='AUTHORIZED'
+           AND NOT EXISTS (
+             SELECT 1 FROM lead_requests lr
+             WHERE lr.campaign_id=c.id AND lr.state <> 'RUNNING'
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM lead_requests lr
+             JOIN lead_withdrawals lw ON lw.request_id=lr.id
+             WHERE lr.campaign_id=c.id
+           )",
+    )
+    .bind(&campaign_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if active_campaign.is_none() {
+        return Ok(None);
+    }
+    let descendants: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*)
+         FROM candidates cd
+         JOIN attempts a ON a.id=cd.attempt_id
+         JOIN runs r ON r.id=a.run_id
+         WHERE r.campaign_id=?1
+           AND EXISTS (
+             SELECT 1 FROM json_each(cd.lineage_json) WHERE value=?2
+           )",
+    )
+    .bind(&campaign_id)
+    .bind(&rejected_sha)
+    .fetch_one(&mut *connection)
+    .await?;
+    if descendants > 0 {
+        return Ok(None);
+    }
+    let retry_limit: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT r.max_retries
+         FROM agent_role_route_heads h
+         JOIN agent_role_route_revisions r
+           ON r.role=h.role AND r.revision=h.current_revision
+         WHERE h.role='repairer'",
+    )
+    .fetch_optional(&mut *connection)
+    .await?
+    .unwrap_or(0);
+    let failed_attempts: i64 = sqlx::query_scalar::query_scalar(
+        "SELECT COUNT(*)
+         FROM attempts a
+         JOIN runs r ON r.id=a.run_id
+         JOIN attempt_specs aps ON aps.attempt_id=a.id
+         WHERE r.campaign_id=?1 AND aps.base_commit=?2 AND a.status='FAILED'",
+    )
+    .bind(&campaign_id)
+    .bind(&rejected_sha)
+    .fetch_one(&mut *connection)
+    .await?;
+    if failed_attempts > retry_limit {
+        return Ok(None);
+    }
+    let active_repair: Option<(String,)> = sqlx::query_as::query_as(
+        "SELECT a.id
+         FROM attempts a
+         JOIN runs r ON r.id=a.run_id
+         JOIN attempt_specs aps ON aps.attempt_id=a.id
+         WHERE r.campaign_id=?1 AND aps.base_commit=?2
+           AND r.status IN ('QUEUED','RUNNING','REPAIR_REQUIRED')
+           AND a.status IN ('QUEUED','LEASED')
+         LIMIT 1",
+    )
+    .bind(&campaign_id)
+    .bind(&rejected_sha)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if active_repair.is_some() {
+        return Ok(None);
+    }
+    sqlx::query::query(
+        "INSERT OR IGNORE INTO agent_v3_tool_packs
+         (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+          created_by,created_at)
+         SELECT campaign_id,'repairer',allowed_tools_json,gateway_tools_json,skills_json,
+                source,'core:repair-scheduler',?2
+         FROM agent_v3_tool_packs WHERE campaign_id=?1 AND role='implementer'",
+    )
+    .bind(&campaign_id)
+    .bind(now)
+    .execute(&mut *connection)
+    .await?;
+    let run_id = Uuid::new_v4().to_string();
+    let new_attempt_id = Uuid::new_v4().to_string();
+    sqlx::query::query("INSERT INTO runs VALUES (?1,?2,'QUEUED',?3)")
+        .bind(&run_id)
+        .bind(&campaign_id)
+        .bind(now)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query::query(
+        "INSERT INTO attempts(id,run_id,status,created_at) VALUES (?1,?2,'QUEUED',?3)",
+    )
+    .bind(&new_attempt_id)
+    .bind(&run_id)
+    .bind(now)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query::query(
+        "INSERT INTO attempt_specs(attempt_id,action_id,base_commit,spec_json,spec_sha256)
+         VALUES (?1,?2,?3,?4,?5)",
+    )
+    .bind(&new_attempt_id)
+    .bind(&action_id)
+    .bind(&rejected_sha)
+    .bind(&spec_json)
+    .bind(&spec_sha256)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query::query(
+        "INSERT INTO agent_attempt_work_units
+         (attempt_id,campaign_id,work_graph_revision,work_unit_id,created_by,created_at)
+         VALUES (?1,?2,?3,?4,'core:repair-retry',?5)",
+    )
+    .bind(&new_attempt_id)
+    .bind(&campaign_id)
+    .bind(graph_revision)
+    .bind(&unit_id)
+    .bind(now)
+    .execute(&mut *connection)
+    .await?;
+    let changed = sqlx::query::query(
+        "UPDATE agent_campaign_work_units
+         SET status='RUNNING',run_id=?1,attempt_id=?2,updated_at=?3
+         WHERE campaign_id=?4 AND unit_id=?5 AND status='RUNNING'",
+    )
+    .bind(&run_id)
+    .bind(&new_attempt_id)
+    .bind(now)
+    .bind(&campaign_id)
+    .bind(&unit_id)
+    .execute(&mut *connection)
+    .await?
+    .rows_affected();
+    if changed != 1 {
+        return Err(Error::Conflict(
+            "repair WorkUnit changed before automatic retry scheduling".into(),
+        ));
+    }
+    Ok(Some((packet_id, run_id, new_attempt_id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

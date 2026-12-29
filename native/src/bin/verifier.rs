@@ -25,7 +25,7 @@ use factory_native::runtime_broker::{
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]
 use factory_native::runtime_broker::{EnvironmentCheckStatus, bounded_check_diagnostic};
-use factory_native::workspace::{self, WorkspaceAllocator, WorkspaceError};
+use factory_native::workspace::{self, AttemptWorkspace, WorkspaceAllocator, WorkspaceError};
 use factory_native::workspace_archive;
 use serde_json::json;
 #[cfg(test)]
@@ -487,14 +487,11 @@ async fn sandboxed_checks(
         .map_err(|error| {
             VerificationError::Infrastructure(format!("verifier workspace setup: {error}"))
         })?;
-    let mut workspace = allocator
-        .allocate(
-            &format!("verify-{}", inspection.candidate.id),
-            &inspection.candidate.commit_sha,
-        )
-        .map_err(|error| {
-            VerificationError::Infrastructure(format!("verifier worktree allocation: {error}"))
-        })?;
+    let mut workspace = allocate_verifier_workspace(
+        &allocator,
+        &inspection.candidate.id,
+        &inspection.candidate.commit_sha,
+    )?;
     let mut suites: Vec<&[SpecCheck]> = vec![inspection.action_spec.checks.as_slice()];
     if let Some(oracle) = inspection.acceptance_oracle.as_ref() {
         suites.push(oracle.checks.as_slice());
@@ -522,6 +519,21 @@ async fn sandboxed_checks(
     }
     let cleanup = workspace.cleanup();
     combine_verification_cleanup(result, cleanup)
+}
+
+/// Allocate the verifier's deterministic `verify-<candidate>` worktree,
+/// recovering the exact path and Git registration left behind by an
+/// interrupted verification. Unrelated worktrees are never touched.
+fn allocate_verifier_workspace(
+    allocator: &WorkspaceAllocator,
+    candidate_id: &str,
+    commit_sha: &str,
+) -> Result<AttemptWorkspace, VerificationError> {
+    allocator
+        .allocate_recovering(&format!("verify-{candidate_id}"), commit_sha)
+        .map_err(|error| {
+            VerificationError::Infrastructure(format!("verifier worktree allocation: {error}"))
+        })
 }
 
 fn combine_verification_cleanup(
@@ -2865,6 +2877,56 @@ mod tests {
         assert!(oracle_digest_for_inspection(&inspection).is_err());
         let no_oracle = oracle_test_inspection(None);
         assert_eq!(oracle_digest_for_inspection(&no_oracle).unwrap(), "");
+    }
+
+    #[test]
+    fn verifier_workspace_allocation_recovers_stale_candidate_worktree() {
+        let root =
+            std::env::temp_dir().join(format!("factory-verifier-recovery-{}", Uuid::new_v4()));
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for arguments in [
+            vec!["init", "-q"],
+            vec!["config", "user.name", "Verifier Test"],
+            vec!["config", "user.email", "verifier@example.invalid"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo)
+                    .args(arguments)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::fs::write(repo.join("seed"), "base\n").unwrap();
+        for arguments in [vec!["add", "seed"], vec!["commit", "-qm", "base"]] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo)
+                    .args(arguments)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let base = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let workspace_root = root.join("workspaces");
+        let allocator = WorkspaceAllocator::new(&repo, &workspace_root).unwrap();
+        let stale = allocator.allocate("verify-candidate-1", &base).unwrap();
+        let stale_path = stale.path().to_path_buf();
+        std::fs::write(stale_path.join("stale.txt"), "stale\n").unwrap();
+        let mut recovered = allocate_verifier_workspace(&allocator, "candidate-1", &base).unwrap();
+        assert_eq!(recovered.path(), stale_path.as_path());
+        assert!(!recovered.path().join("stale.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(recovered.path().join("seed")).unwrap(),
+            "base\n"
+        );
+        recovered.cleanup().unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

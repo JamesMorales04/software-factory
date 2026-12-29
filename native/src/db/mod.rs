@@ -558,6 +558,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "quality.gate_decided",
     "quality.gate_reevaluated",
     "quality.receipt_recorded",
+    "repair.auto_retry_scheduled",
     "run.created",
     "run.status_changed",
     "worker.claimed",

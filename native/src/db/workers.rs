@@ -1753,16 +1753,41 @@ impl Database {
                 .await?;
             }
         } else {
-            super::lead::fail_lead_work(
-                &mut transaction,
-                &report.attempt_id,
-                &format!(
-                    "worker terminal {} reason={}",
-                    report.terminal_status,
-                    report.reason.chars().take(1_024).collect::<String>()
-                ),
-            )
-            .await?;
+            let now_text = Utc::now().to_rfc3339();
+            let repair_retry = if report.terminal_status == "FAILED" {
+                super::agent_runtime::schedule_repair_retry_in_tx(
+                    &mut transaction,
+                    &report.attempt_id,
+                    &now_text,
+                )
+                .await?
+            } else {
+                None
+            };
+            if let Some((packet_id, retry_run_id, retry_attempt_id)) = repair_retry {
+                record_event(
+                    &mut transaction,
+                    &report.attempt_id,
+                    "repair.auto_retry_scheduled",
+                    &format!(
+                        "packet={packet_id} previousAttempt={} newAttempt={retry_attempt_id} newRun={retry_run_id} reason={}",
+                        report.attempt_id,
+                        report.reason.chars().take(512).collect::<String>()
+                    ),
+                )
+                .await?;
+            } else {
+                super::lead::fail_lead_work(
+                    &mut transaction,
+                    &report.attempt_id,
+                    &format!(
+                        "worker terminal {} reason={}",
+                        report.terminal_status,
+                        report.reason.chars().take(1_024).collect::<String>()
+                    ),
+                )
+                .await?;
+            }
         }
         record_event(
             &mut transaction,
@@ -2123,6 +2148,156 @@ mod tests {
             .unwrap();
         assert_eq!(db.skill_uses(&saved.revision_id).await.unwrap().len(), 3);
 
+        db.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    async fn lease_attempt_for_test(db: &Database, attempt_id: &str, generation: i64, now_ms: i64) {
+        sqlx::query::query(
+            "INSERT OR REPLACE INTO worker_leases(attempt_id,worker_id,generation,expires_at_ms)
+             VALUES (?1,'test-worker',?2,?3)",
+        )
+        .bind(attempt_id)
+        .bind(generation)
+        .bind(now_ms + 60_000)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query::query("UPDATE attempts SET status='LEASED' WHERE id=?1")
+            .bind(attempt_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_in_place_repair_schedules_automatic_retry_within_route_budget() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-worker-repair-auto-retry-{}.sqlite",
+            Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_v3_bridge_fixture_frozen().await.unwrap();
+        db.materialize_agent_work_graph("campaign-v3-e2e", "owner")
+            .await
+            .unwrap();
+        // The fixture materializer leaves its initial attempt queued; mark it
+        // terminal so the claim selects the scheduled repair attempt.
+        sqlx::query::query(
+            "UPDATE attempts SET status='CANCELLED'
+             WHERE run_id IN (SELECT id FROM runs WHERE campaign_id='campaign-v3-e2e')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let view = db.agent_role_view("repairer").await.unwrap();
+        let route = &view.effective_route;
+        db.update_agent_role_route(
+            "repairer",
+            view.revision,
+            &crate::agent_roles::AgentRoleRouteInput {
+                enabled: route.enabled,
+                provider: route.provider.clone(),
+                model: route.model.clone(),
+                base_url: route.base_url.clone(),
+                thinking: route.thinking,
+                max_input_tokens: route.max_input_tokens,
+                max_output_tokens: route.max_output_tokens,
+                timeout_seconds: route.timeout_seconds,
+                max_retries: 2,
+                max_concurrency: route.max_concurrency,
+                fallback_policy: route.fallback_policy,
+                fallback: route.fallback.clone(),
+            },
+            "test-owner",
+        )
+        .await
+        .unwrap();
+        let candidate_sha = "e".repeat(40);
+        let tree_sha = "f".repeat(40);
+        let candidate = db
+            .seed_agent_rejected_candidate_with_tree_fixture(
+                "campaign-v3-e2e",
+                &candidate_sha,
+                &tree_sha,
+            )
+            .await
+            .unwrap();
+        db.seed_agent_repair_context_fixture(
+            "campaign-v3-e2e",
+            &candidate,
+            "unit-v3-e2e",
+            "campaign-v3-e2e",
+            "native/src/v3_e2e.rs",
+            &["true".to_string()],
+            true,
+        )
+        .await
+        .unwrap();
+        let packet = db
+            .create_agent_repair_packet(crate::db::NewAgentRepairPacket {
+                campaign_id: "campaign-v3-e2e",
+                rejected_candidate_id: &candidate,
+            })
+            .await
+            .unwrap();
+        let (attempt_id, _) = db
+            .schedule_v3_repair_attempt(&packet, "fix the failed frozen check")
+            .await
+            .unwrap();
+        let now_ms = Utc::now().timestamp_millis();
+        let report = |attempt_id: &str, generation: i64, receipt: &str| WorkerReport {
+            attempt_id: attempt_id.into(),
+            worker_id: "test-worker".into(),
+            generation,
+            receipt_id: receipt.into(),
+            result_sha256: "c".repeat(64),
+            terminal_status: "FAILED".into(),
+            reason: "frozen check infrastructure failure".into(),
+        };
+        lease_attempt_for_test(&db, &attempt_id, 1, now_ms).await;
+        db.report_terminal(&report(&attempt_id, 1, "retry-receipt-1"), now_ms + 1)
+            .await
+            .unwrap();
+        let units = db.agent_work_units("campaign-v3-e2e").await.unwrap();
+        let unit = units
+            .iter()
+            .find(|unit| unit.unit_id == "unit-v3-e2e")
+            .unwrap();
+        assert_eq!(unit.status, "RUNNING");
+        let first_retry = unit.attempt_id.clone().expect("retry attempt");
+        assert_ne!(first_retry, attempt_id);
+        assert_eq!(
+            db.worker_role_for_attempt(&first_retry).await.unwrap(),
+            "repairer"
+        );
+        assert_eq!(
+            db.campaign("campaign-v3-e2e").await.unwrap().status,
+            "AUTHORIZED",
+            "the Campaign stays active for the automatic repair retry"
+        );
+        lease_attempt_for_test(&db, &first_retry, 1, now_ms + 2).await;
+        db.report_terminal(&report(&first_retry, 1, "retry-receipt-2"), now_ms + 3)
+            .await
+            .unwrap();
+        let units = db.agent_work_units("campaign-v3-e2e").await.unwrap();
+        let second_retry = units
+            .iter()
+            .find(|unit| unit.unit_id == "unit-v3-e2e")
+            .unwrap()
+            .attempt_id
+            .clone()
+            .expect("second retry attempt");
+        assert_ne!(second_retry, first_retry);
+        lease_attempt_for_test(&db, &second_retry, 1, now_ms + 4).await;
+        db.report_terminal(&report(&second_retry, 1, "retry-receipt-3"), now_ms + 5)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.campaign("campaign-v3-e2e").await.unwrap().status,
+            "FAILED",
+            "the route maxRetries budget bounds automatic retries"
+        );
         db.close().await;
         let _ = std::fs::remove_file(path);
     }

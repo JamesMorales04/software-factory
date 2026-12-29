@@ -684,10 +684,146 @@ impl WorkspaceAllocator {
         attempt_id: &str,
         frozen_base: &str,
     ) -> Result<AttemptWorkspace, WorkspaceError> {
-        validate_attempt_id(attempt_id)?;
+        let path = self.validate_attempt_path(attempt_id)?;
         let base_commit = resolve_commit(&self.repository, frozen_base)?;
+        let _lock = acquire_workspace_lock(&self.workspace_root)?;
+        self.allocate_locked(attempt_id, &path, &base_commit)
+    }
+
+    /// Allocate a verifier worktree, first clearing any stale directory and
+    /// exact Git registration left at this attempt's workspace path by an
+    /// interrupted verification. Only the validated `attempt_id` path inside
+    /// this allocator's workspace root is removed. Fails closed unless both
+    /// the directory and the Git registration are confirmed absent before
+    /// allocation.
+    pub fn allocate_recovering(
+        &self,
+        attempt_id: &str,
+        frozen_base: &str,
+    ) -> Result<AttemptWorkspace, WorkspaceError> {
+        let path = self.validate_attempt_path(attempt_id)?;
+        let base_commit = resolve_commit(&self.repository, frozen_base)?;
+        let _lock = acquire_workspace_lock(&self.workspace_root)?;
+        self.clear_stale_worktree(attempt_id, &path)?;
+        self.allocate_locked(attempt_id, &path, &base_commit)
+    }
+
+    fn validate_attempt_path(&self, attempt_id: &str) -> Result<PathBuf, WorkspaceError> {
+        validate_attempt_id(attempt_id)?;
         let path = self.workspace_root.join(attempt_id);
-        if path.exists() || fs::symlink_metadata(&path).is_ok() {
+        if path.parent() != Some(self.workspace_root.as_path()) {
+            return Err(WorkspaceError::Invalid(format!(
+                "attempt workspace path is outside the workspace root: {attempt_id}"
+            )));
+        }
+        reject_symlink_components(&path)?;
+        Ok(path)
+    }
+
+    fn clear_stale_worktree(&self, attempt_id: &str, path: &Path) -> Result<(), WorkspaceError> {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(metadata) = metadata.as_ref()
+            && (metadata.file_type().is_symlink() || !metadata.is_dir())
+        {
+            return Err(WorkspaceError::Cleanup(format!(
+                "stale verifier workspace path is not a real directory: {}",
+                path.display()
+            )));
+        }
+        let registered = self.verifier_worktree_registered(attempt_id, path)?;
+        if metadata.is_none() && !registered {
+            return Ok(());
+        }
+        // Target only the exact registered worktree path. A missing path is
+        // tolerated here; the final confirmation below decides success.
+        let _ = git(
+            &self.repository,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("--force"),
+                path.as_os_str(),
+            ],
+        );
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(WorkspaceError::Cleanup(format!(
+                    "stale verifier workspace path is not a real directory: {}",
+                    path.display()
+                )));
+            }
+            Ok(_) => {
+                if let Err(error) = fs::remove_dir_all(path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(WorkspaceError::Cleanup(format!(
+                        "stale verifier workspace directory could not be removed at {}: {error}",
+                        path.display()
+                    )));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        if self.verifier_worktree_registered(attempt_id, path)? {
+            // Only reached when targeted removal could not drop the exact
+            // registration (for example a legacy Git command with a missing
+            // directory). Prune drops only registrations whose directories no
+            // longer exist; live sibling worktrees stay untouched.
+            let prune = git(
+                &self.repository,
+                [
+                    OsStr::new("worktree"),
+                    OsStr::new("prune"),
+                    OsStr::new("--expire"),
+                    OsStr::new("now"),
+                ],
+            );
+            if let Err(error) = prune {
+                return Err(WorkspaceError::Cleanup(format!(
+                    "stale verifier worktree registration could not be pruned for {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+        if fs::symlink_metadata(path).is_ok() {
+            return Err(WorkspaceError::Cleanup(format!(
+                "stale verifier workspace directory remains after cleanup: {}",
+                path.display()
+            )));
+        }
+        if self.verifier_worktree_registered(attempt_id, path)? {
+            return Err(WorkspaceError::Cleanup(format!(
+                "stale verifier worktree registration remains after cleanup: {}",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn verifier_worktree_registered(
+        &self,
+        attempt_id: &str,
+        path: &Path,
+    ) -> Result<bool, WorkspaceError> {
+        worktree_registered(&self.repository, path).map_err(|error| {
+            WorkspaceError::Cleanup(format!(
+                "verifier worktree registration could not be confirmed for {attempt_id}: {error}"
+            ))
+        })
+    }
+
+    fn allocate_locked(
+        &self,
+        attempt_id: &str,
+        path: &Path,
+        base_commit: &str,
+    ) -> Result<AttemptWorkspace, WorkspaceError> {
+        if path.exists() || fs::symlink_metadata(path).is_ok() {
             return Err(WorkspaceError::Invalid(format!(
                 "attempt workspace already exists: {attempt_id}"
             )));
@@ -699,21 +835,24 @@ impl WorkspaceAllocator {
                 OsStr::new("add"),
                 OsStr::new("--detach"),
                 path.as_os_str(),
-                OsStr::new(&base_commit),
+                OsStr::new(base_commit),
             ],
         ) {
             // Git can create a worktree before reporting a later failure.
             let cleanup = git(
                 &self.repository,
                 [
-                    "worktree",
-                    "remove",
-                    "--force",
-                    path.to_string_lossy().as_ref(),
+                    OsStr::new("worktree"),
+                    OsStr::new("remove"),
+                    OsStr::new("--force"),
+                    path.as_os_str(),
                 ],
             );
-            let _ = fs::remove_dir_all(&path);
-            if cleanup.is_err() || path.exists() || worktree_registered(&self.repository, &path)? {
+            let _ = fs::remove_dir_all(path);
+            if cleanup.is_err()
+                || fs::symlink_metadata(path).is_ok()
+                || worktree_registered(&self.repository, path)?
+            {
                 return Err(WorkspaceError::Cleanup(format!(
                     "allocation failed ({error}); partial worktree cleanup could not be confirmed"
                 )));
@@ -722,12 +861,68 @@ impl WorkspaceAllocator {
         }
         Ok(AttemptWorkspace {
             repository: self.repository.clone(),
-            path,
+            path: path.to_owned(),
             attempt_id: attempt_id.into(),
-            base_commit,
+            base_commit: base_commit.to_owned(),
             cleaned: false,
         })
     }
+}
+
+const WORKSPACE_LOCK_FILE: &str = ".factory-workspace.lock";
+
+struct WorkspaceLockGuard {
+    #[cfg(unix)]
+    _file: fs::File,
+    #[cfg(not(unix))]
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(unix)]
+fn acquire_workspace_lock(workspace_root: &Path) -> Result<WorkspaceLockGuard, WorkspaceError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let lock_path = workspace_root.join(WORKSPACE_LOCK_FILE);
+    if let Ok(metadata) = fs::symlink_metadata(&lock_path)
+        && metadata.file_type().is_symlink()
+    {
+        return Err(WorkspaceError::Invalid(format!(
+            "workspace lock path is a symlink: {}",
+            lock_path.display()
+        )));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&lock_path)?;
+    loop {
+        // SAFETY: `file` is a valid open descriptor and flock is thread-safe.
+        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if result == 0 {
+            break;
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(WorkspaceError::Io(error));
+    }
+    Ok(WorkspaceLockGuard { _file: file })
+}
+
+#[cfg(not(unix))]
+fn acquire_workspace_lock(workspace_root: &Path) -> Result<WorkspaceLockGuard, WorkspaceError> {
+    let _ = workspace_root;
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let guard = LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Ok(WorkspaceLockGuard { _guard: guard })
 }
 
 impl AttemptWorkspace {
@@ -1816,5 +2011,170 @@ mod tests {
         assert!(merge_attempt.candidate_revision().is_err());
         merge_attempt.cleanup().unwrap();
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recovery_clears_stale_directory_before_allocation() {
+        let repo = TempRepo::new();
+        let base = repo.head();
+        let root = std::env::temp_dir().join(format!("factory-recover-dir-{}", Uuid::new_v4()));
+        let allocator = WorkspaceAllocator::new(&repo.0, &root).unwrap();
+        let stale_path = root.join("verify-stale-dir");
+        fs::create_dir_all(stale_path.join("nested")).unwrap();
+        fs::write(stale_path.join("nested/stale.txt"), "stale\n").unwrap();
+        assert!(
+            allocator.allocate("verify-stale-dir", &base).is_err(),
+            "strict allocation must still reject an existing stale directory"
+        );
+        let mut workspace = allocator
+            .allocate_recovering("verify-stale-dir", &base)
+            .unwrap();
+        assert_eq!(workspace.path(), stale_path);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("seed.txt")).unwrap(),
+            "base\n"
+        );
+        assert!(!workspace.path().join("nested/stale.txt").exists());
+        assert!(worktree_registered(&repo.0, &stale_path).unwrap());
+        workspace.cleanup().unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recovery_clears_git_registration_with_missing_directory() {
+        let repo = TempRepo::new();
+        let base = repo.head();
+        let root = std::env::temp_dir().join(format!("factory-recover-reg-{}", Uuid::new_v4()));
+        let allocator = WorkspaceAllocator::new(&repo.0, &root).unwrap();
+        let stale = allocator.allocate("verify-missing-dir", &base).unwrap();
+        let stale_path = stale.path().to_path_buf();
+        fs::remove_dir_all(&stale_path).unwrap();
+        assert!(worktree_registered(&repo.0, &stale_path).unwrap());
+        assert!(!stale_path.exists());
+
+        let mut workspace = allocator
+            .allocate_recovering("verify-missing-dir", &base)
+            .unwrap();
+        assert_eq!(workspace.path(), stale_path.as_path());
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("seed.txt")).unwrap(),
+            "base\n"
+        );
+        assert!(worktree_registered(&repo.0, &stale_path).unwrap());
+        workspace.cleanup().unwrap();
+        let worktrees = git(&repo.0, ["worktree", "list", "--porcelain"]).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&worktrees.stdout)
+                .lines()
+                .filter(|line| line.starts_with("worktree "))
+                .count(),
+            1
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recovery_clears_directory_and_registration_then_checks_out_base() {
+        let repo = TempRepo::new();
+        let base = repo.head();
+        let root = std::env::temp_dir().join(format!("factory-recover-both-{}", Uuid::new_v4()));
+        let allocator = WorkspaceAllocator::new(&repo.0, &root).unwrap();
+        let stale = allocator.allocate("verify-both", &base).unwrap();
+        let stale_path = stale.path().to_path_buf();
+        fs::write(stale_path.join("dirty.txt"), "stale\n").unwrap();
+        assert!(worktree_registered(&repo.0, &stale_path).unwrap());
+
+        let mut workspace = allocator.allocate_recovering("verify-both", &base).unwrap();
+        assert_eq!(workspace.path(), stale_path.as_path());
+        assert!(!workspace.path().join("dirty.txt").exists());
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("seed.txt")).unwrap(),
+            "base\n"
+        );
+        fs::write(workspace.path().join("seed.txt"), "candidate\n").unwrap();
+        git(workspace.path(), ["add", "seed.txt"]).unwrap();
+        git(workspace.path(), ["commit", "-qm", "candidate"]).unwrap();
+        let candidate = workspace.candidate_revision().unwrap();
+        assert!(is_object_id(&candidate.commit_sha));
+        workspace.cleanup().unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recovery_leaves_unrelated_registered_worktrees_untouched() {
+        let repo = TempRepo::new();
+        let base = repo.head();
+        let root = std::env::temp_dir().join(format!("factory-recover-sibling-{}", Uuid::new_v4()));
+        let allocator = WorkspaceAllocator::new(&repo.0, &root).unwrap();
+        let mut sibling = allocator.allocate("attempt-sibling", &base).unwrap();
+        let sibling_path = sibling.path().to_path_buf();
+        fs::write(sibling_path.join("keep.txt"), "keep\n").unwrap();
+        let mut missing_sibling = allocator
+            .allocate("attempt-missing-sibling", &base)
+            .unwrap();
+        let missing_sibling_path = missing_sibling.path().to_path_buf();
+        fs::remove_dir_all(&missing_sibling_path).unwrap();
+        let stale = allocator.allocate("verify-target", &base).unwrap();
+        let stale_path = stale.path().to_path_buf();
+        fs::write(stale_path.join("stale.txt"), "stale\n").unwrap();
+
+        let mut recovered = allocator
+            .allocate_recovering("verify-target", &base)
+            .unwrap();
+        assert_eq!(recovered.path(), stale_path.as_path());
+        assert!(!stale_path.join("stale.txt").exists());
+        assert!(sibling_path.is_dir());
+        assert_eq!(
+            fs::read_to_string(sibling_path.join("keep.txt")).unwrap(),
+            "keep\n"
+        );
+        assert!(worktree_registered(&repo.0, &sibling_path).unwrap());
+        assert!(worktree_registered(&repo.0, &missing_sibling_path).unwrap());
+        assert!(!missing_sibling_path.exists());
+
+        recovered.cleanup().unwrap();
+        sibling.cleanup().unwrap();
+        missing_sibling.cleanup().unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recovery_fails_closed_when_stale_path_cannot_be_cleaned() {
+        let repo = TempRepo::new();
+        let base = repo.head();
+        let root = std::env::temp_dir().join(format!("factory-recover-blocked-{}", Uuid::new_v4()));
+        let allocator = WorkspaceAllocator::new(&repo.0, &root).unwrap();
+        let blocked_path = root.join("verify-blocked");
+        fs::write(&blocked_path, "not a directory\n").unwrap();
+        let error = allocator
+            .allocate_recovering("verify-blocked", &base)
+            .unwrap_err();
+        assert!(
+            matches!(error, WorkspaceError::Cleanup(_)),
+            "expected cleanup failure, got {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(&blocked_path).unwrap(),
+            "not a directory\n"
+        );
+        assert!(!worktree_registered(&repo.0, &blocked_path).unwrap());
+
+        let outside =
+            std::env::temp_dir().join(format!("factory-recover-outside-{}", Uuid::new_v4()));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), "keep\n").unwrap();
+        let link = root.join("verify-link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&outside, &link).unwrap();
+        assert!(allocator.allocate_recovering("verify-link", &base).is_err());
+        assert_eq!(
+            fs::read_to_string(outside.join("keep.txt")).unwrap(),
+            "keep\n"
+        );
+        assert!(allocator.allocate_recovering("../escape", &base).is_err());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
     }
 }

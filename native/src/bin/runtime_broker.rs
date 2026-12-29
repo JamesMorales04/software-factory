@@ -109,6 +109,7 @@ const ENVIRONMENT_NIX_STORE_VOLUME: &str = "factory-env-nix-store";
 const ENVIRONMENT_BUILDER_LABEL: &str = "io.software-factory.environment-builder.source-digest";
 const ENVIRONMENT_CACHE_LABEL: &str = "io.software-factory.environment-cache";
 const ENVIRONMENT_CACHE_QUARANTINE_SUFFIX: &str = "-quarantine";
+const ENVIRONMENT_FETCH_RECOVERY_REQUEST_FILE: &str = "request-fetch-recovery.json";
 const MAX_ENVIRONMENT_CACHE_VOLUMES: usize = 8;
 const MAX_ENVIRONMENT_DISK_MIB: u32 = 262_144;
 const ENVIRONMENT_BUILDER_POLICY_LABEL: &str =
@@ -652,6 +653,29 @@ impl EnvironmentCacheQuarantine {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestEnvironmentEgressMode {
+    Real,
+    Fake,
+}
+
+#[cfg(test)]
+struct TestEnvironmentEgressState {
+    mode: TestEnvironmentEgressMode,
+    acquires: usize,
+}
+
+#[cfg(test)]
+impl Default for TestEnvironmentEgressState {
+    fn default() -> Self {
+        Self {
+            mode: TestEnvironmentEgressMode::Real,
+            acquires: 0,
+        }
+    }
+}
+
 struct App {
     tokens: Arc<OwnerTokens>,
     resource_locks: Arc<ResourceLocks>,
@@ -668,6 +692,8 @@ struct App {
     dependency_acquisition: Arc<RwLock<DependencyAcquisitionState>>,
     environment_builder: Arc<RwLock<EnvironmentBuilderRuntime>>,
     environment_egress_slots: Arc<tokio::sync::Mutex<BTreeSet<u8>>>,
+    #[cfg(test)]
+    environment_egress_test: Arc<std::sync::Mutex<TestEnvironmentEgressState>>,
     environment_store_init: Arc<tokio::sync::Mutex<()>>,
     environment_cache_quarantine: Arc<EnvironmentCacheQuarantine>,
 }
@@ -782,6 +808,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         environment_builder: Arc::new(RwLock::new(environment_builder)),
         environment_cache_quarantine,
         environment_egress_slots: Arc::new(tokio::sync::Mutex::new(BTreeSet::new())),
+        #[cfg(test)]
+        environment_egress_test: Arc::new(std::sync::Mutex::new(
+            TestEnvironmentEgressState::default(),
+        )),
         environment_store_init: Arc::new(tokio::sync::Mutex::new(())),
     });
     app.preflight().await?;
@@ -3985,6 +4015,150 @@ fn environment_failure_is_storage_bound(failure: &EnvironmentBrokerFailure) -> b
         .any(|marker| message.contains(marker))
 }
 
+fn builder_fetch_recovery_request_json(
+    input: &EnvironmentCheckRequest,
+    network: &str,
+    proxy: &str,
+) -> Result<Value, EnvironmentBrokerFailure> {
+    if network == "none" {
+        return Err(EnvironmentBrokerFailure::new(
+            "ENVIRONMENT_NETWORK_DENIED",
+            "the environment fetch recovery requires broker egress",
+        ));
+    }
+    let plan = serde_json::to_value(&input.plan).map_err(|_| {
+        EnvironmentBrokerFailure::new(
+            "ENVIRONMENT_SPEC_INVALID",
+            "cannot encode the environment fetch recovery plan",
+        )
+    })?;
+    let spec = serde_json::to_value(&input.spec).map_err(|_| {
+        EnvironmentBrokerFailure::new(
+            "ENVIRONMENT_SPEC_INVALID",
+            "cannot encode the environment fetch recovery spec",
+        )
+    })?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "plan": plan,
+        "spec": spec,
+        "workspace": "/inputs/workspace",
+        "runDir": "/cache",
+        "fetchNetwork": network,
+        "fetchPolicy": {
+            "network": network,
+            "proxy": proxy,
+            "allowlist": input.plan.network.fetch_allowlist,
+            "enforcedBy": "broker",
+        },
+        "fetchProxy": proxy,
+    }))
+}
+
+fn environment_check_failure_is_cache_miss(failure: &EnvironmentBrokerFailure) -> bool {
+    if failure.code == "ENVIRONMENT_NETWORK_DENIED" {
+        return true;
+    }
+    let message = failure.message.to_ascii_lowercase();
+    message.contains("store path that the broker did not prefetch")
+        || (message.contains("offline") && message.contains("prefetch"))
+}
+
+/// A frozen check can only use network for this one bounded fetch recovery
+/// attempt when its offline restore (or check execution) reports the exact
+/// prefetch cache-miss blocker. The fetch uses the same frozen plan allowlist
+/// and existing broker egress machinery; it never widens policy and always
+/// removes its temporary request file and egress before the offline retry.
+async fn recover_environment_check_fetch(
+    app: &Arc<App>,
+    input: &EnvironmentCheckRequest,
+    image_id: &str,
+    container: &str,
+    deadline: Instant,
+    cache_volume: &str,
+) -> Result<(), EnvironmentBrokerFailure> {
+    if app
+        .check_cancellations
+        .is_cancelled(&input.check_token, &input.workspace_volume)
+    {
+        return Err(EnvironmentBrokerFailure::new(
+            "ENVIRONMENT_CHECK_CANCELLED",
+            "the environment check was cancelled before fetch recovery",
+        ));
+    }
+    if input.spec.network_policy != input.plan.network {
+        return Err(EnvironmentBrokerFailure::new(
+            "ENVIRONMENT_NETWORK_DENIED",
+            "the frozen spec network policy does not match the plan",
+        ));
+    }
+    tracing::info!(
+        container = %container,
+        spec = %input.spec.spec_sha256,
+        "environment check reported a prefetch cache miss; running bounded fetch recovery"
+    );
+    let hosts = plan_fetch_hosts(&input.plan.network.fetch_allowlist)?;
+    let mut egress = acquire_environment_egress(app, &hosts).await?;
+    let fetch = async {
+        let request =
+            builder_fetch_recovery_request_json(input, &egress.network, &egress.proxy_url)?;
+        let request_bytes = serde_json::to_vec(&request).map_err(|_| {
+            EnvironmentBrokerFailure::new(
+                "ENVIRONMENT_SPEC_INVALID",
+                "cannot encode the environment fetch recovery request",
+            )
+        })?;
+        let cache_tar = build_tar(
+            &[(
+                ENVIRONMENT_FETCH_RECOVERY_REQUEST_FILE.to_owned(),
+                request_bytes,
+            )],
+            &[],
+        )?;
+        import_environment_volume(app, cache_volume, cache_tar).await?;
+        // The failed check and the recovery fetch share the active check
+        // container name so cancellation continues to target whichever phase
+        // is running.
+        let _ = app
+            .podman_output(["rm", "--force", "--time=0", container])
+            .await;
+        run_environment_container(
+            app,
+            image_id,
+            container,
+            &egress.network,
+            Some(&egress.proxy_url),
+            &input.plan,
+            Some(deadline),
+            &input.workspace_volume,
+            cache_volume,
+            "fetch",
+            ENVIRONMENT_FETCH_RECOVERY_REQUEST_FILE,
+            false,
+            Some(&input.check_token),
+        )
+        .await?;
+        let _ = app
+            .podman_output(["rm", "--force", "--time=0", container])
+            .await;
+        Ok::<(), EnvironmentBrokerFailure>(())
+    }
+    .await;
+    egress.cleanup().await;
+    let cleanup = remove_environment_cache_file(
+        app,
+        image_id,
+        cache_volume,
+        ENVIRONMENT_FETCH_RECOVERY_REQUEST_FILE,
+    )
+    .await;
+    match (fetch, cleanup) {
+        (Err(error), _) => Err(error),
+        (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
 async fn execute_environment_check_inner(
     app: Arc<App>,
     input: EnvironmentCheckRequest,
@@ -4026,10 +4200,55 @@ async fn execute_environment_check_inner(
         &["./"],
     )?;
     import_environment_volume(&app, cache_volume, cache_tar).await?;
-    let output = run_environment_container(
+    let mut outcome = execute_environment_check_attempt(
         &app,
+        &input,
         &image_id,
         &container,
+        deadline,
+        cache_volume,
+        started,
+    )
+    .await;
+    if let Err(failure) = &outcome
+        && environment_check_failure_is_cache_miss(failure)
+    {
+        recover_environment_check_fetch(
+            &app,
+            &input,
+            &image_id,
+            &container,
+            deadline,
+            cache_volume,
+        )
+        .await?;
+        outcome = execute_environment_check_attempt(
+            &app,
+            &input,
+            &image_id,
+            &container,
+            deadline,
+            cache_volume,
+            started,
+        )
+        .await;
+    }
+    outcome
+}
+
+async fn execute_environment_check_attempt(
+    app: &Arc<App>,
+    input: &EnvironmentCheckRequest,
+    image_id: &str,
+    container: &str,
+    deadline: Instant,
+    cache_volume: &str,
+    started: Instant,
+) -> Result<factory_native::runtime_broker::EnvironmentCheckResult, EnvironmentBrokerFailure> {
+    let output = run_environment_container(
+        app,
+        image_id,
+        container,
         "none",
         None,
         &input.plan,
@@ -4043,8 +4262,8 @@ async fn execute_environment_check_inner(
     )
     .await?;
     let result: BuilderCheckResult = match read_environment_json(
-        &app,
-        &image_id,
+        app,
+        image_id,
         cache_volume,
         "check-result.json",
         "ENVIRONMENT_BUILD_FAILED",
@@ -4848,6 +5067,24 @@ async fn acquire_environment_egress(
     };
     slots.insert(slot);
     drop(slots);
+    #[cfg(test)]
+    {
+        let mut state = app
+            .environment_egress_test
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.acquires += 1;
+        if state.mode == TestEnvironmentEgressMode::Fake {
+            return Ok(EnvironmentEgress {
+                app: Arc::clone(app),
+                network: format!("{ENVIRONMENT_NETWORK_PREFIX}{slot}"),
+                slot,
+                proxy: None,
+                proxy_url: format!("http://10.91.{slot}.1:{}", environment_egress_port(slot)),
+                cleaned: false,
+            });
+        }
+    }
     let subnet = format!("10.91.{slot}.0/24");
     let gateway = format!("10.91.{slot}.1");
     let network = format!("{ENVIRONMENT_NETWORK_PREFIX}{slot}");
@@ -6566,6 +6803,35 @@ async fn run_environment_cat(
         .map_err(|error| EnvironmentBrokerFailure::new("ENVIRONMENT_BUILD_FAILED", error))
 }
 
+async fn remove_environment_cache_file(
+    app: &Arc<App>,
+    image_id: &str,
+    cache_volume: &str,
+    name: &str,
+) -> Result<(), EnvironmentBrokerFailure> {
+    let mount = format!("--volume={cache_volume}:/cache:rw");
+    let path = format!("/cache/{name}");
+    let args = vec![
+        "run",
+        "--rm",
+        "--network=none",
+        "--read-only",
+        "--pull=never",
+        "--user=10001:10001",
+        "--cap-drop=all",
+        "--security-opt=no-new-privileges",
+        "--entrypoint=/home/factory/.nix-profile/bin/rm",
+        mount.as_str(),
+        image_id,
+        "-f",
+        path.as_str(),
+    ];
+    app.run_bounded(args, "environment fetch recovery request cleanup", 4_096)
+        .await
+        .map(|_| ())
+        .map_err(|error| EnvironmentBrokerFailure::new("ENVIRONMENT_BUILD_FAILED", error))
+}
+
 async fn read_environment_output(
     app: &Arc<App>,
     image_id: &str,
@@ -7203,6 +7469,9 @@ mod tests {
                 "test environment builder is not configured",
             ))),
             environment_egress_slots: Arc::new(tokio::sync::Mutex::new(BTreeSet::new())),
+            environment_egress_test: Arc::new(std::sync::Mutex::new(
+                TestEnvironmentEgressState::default(),
+            )),
             environment_store_init: Arc::new(tokio::sync::Mutex::new(())),
             environment_cache_quarantine: Arc::new(EnvironmentCacheQuarantine::load(
                 std::env::temp_dir().join(format!(
@@ -9337,7 +9606,23 @@ exit 1
     }
 
     fn environment_check_request(workspace_volume: &str) -> EnvironmentCheckRequest {
-        let (plan, spec, receipt) = valid_environment_execution();
+        environment_check_request_with_network(workspace_volume, &[])
+    }
+
+    fn environment_check_request_with_network(
+        workspace_volume: &str,
+        allowlist: &[&str],
+    ) -> EnvironmentCheckRequest {
+        let (mut plan, mut spec, mut receipt) = valid_environment_execution();
+        plan.network.fetch_allowlist = allowlist.iter().map(|entry| (*entry).to_owned()).collect();
+        plan.refresh_hash();
+        plan.validate(chrono::Utc::now()).unwrap();
+        spec.plan_sha256 = plan.plan_sha256.clone();
+        spec.network_policy = plan.network.clone();
+        spec.spec_sha256 = spec.compute_sha256();
+        spec.validate().unwrap();
+        receipt.spec_sha256 = spec.spec_sha256.clone();
+        receipt.validate_for(&spec).unwrap();
         EnvironmentCheckRequest {
             schema_version: 1,
             image: TEST_BUILDER_IMAGE.into(),
@@ -9641,6 +9926,513 @@ exit 0
             "durationMs": 7,
             "createdAt": "2026-11-11T00:00:00Z"
         })
+    }
+
+    fn cache_miss_check_result() -> Value {
+        json!({
+            "schemaVersion": 1,
+            "status": "FAILED",
+            "error": {
+                "code": "ENVIRONMENT_NETWORK_DENIED",
+                "message": "the offline check needs a store path that the broker did not prefetch"
+            },
+            "durationMs": 3,
+            "createdAt": "2026-11-11T00:00:00Z"
+        })
+    }
+
+    fn read_counter(path: &Path) -> usize {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+    }
+
+    struct EnvironmentCheckRecoveryFixture {
+        app: Arc<App>,
+        directory: PathBuf,
+        log_path: PathBuf,
+        _serial: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl EnvironmentCheckRecoveryFixture {
+        fn log(&self) -> String {
+            std::fs::read_to_string(&self.log_path).unwrap()
+        }
+
+        fn check_runs(&self) -> usize {
+            read_counter(&self.directory.join("check-runs"))
+        }
+
+        fn fetch_runs(&self) -> usize {
+            read_counter(&self.directory.join("fetch-runs"))
+        }
+    }
+
+    fn set_fake_environment_egress(app: &Arc<App>) {
+        app.environment_egress_test
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .mode = TestEnvironmentEgressMode::Fake;
+    }
+
+    fn environment_egress_acquires(app: &Arc<App>) -> usize {
+        app.environment_egress_test
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .acquires
+    }
+
+    fn tar_entry(path: &Path, name: &str) -> Option<Vec<u8>> {
+        let bytes = std::fs::read(path).ok()?;
+        let mut archive = tar::Archive::new(bytes.as_slice());
+        for entry in archive.entries().ok()? {
+            let mut entry = entry.ok()?;
+            if entry.path().ok()?.to_str() == Some(name) {
+                let mut content = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut content).ok()?;
+                return Some(content);
+            }
+        }
+        None
+    }
+
+    async fn environment_check_recovery_test_app(
+        owner: ResourceOwner,
+        request: EnvironmentCheckRequest,
+        first_result: Value,
+        retry_result: Value,
+        fetch_failure: bool,
+        check_delay_secs: u64,
+    ) -> EnvironmentCheckRecoveryFixture {
+        let directory = std::env::temp_dir().join(format!(
+            "factory-env-check-recovery-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let workspace = request.workspace_volume.clone();
+        let spec_sha256 = request.spec.spec_sha256.clone();
+        let first_path = directory.join("check-result-first.json");
+        let retry_path = directory.join("check-result-retry.json");
+        let log_path = directory.join("podman.log");
+        let check_started = directory.join("check-started");
+        std::fs::write(&first_path, serde_json::to_vec(&first_result).unwrap()).unwrap();
+        std::fs::write(&retry_path, serde_json::to_vec(&retry_result).unwrap()).unwrap();
+        let fetch_failure = if fetch_failure { "1" } else { "0" };
+        let script = format!(
+            r#"#!/bin/sh
+DIR="{directory}"
+LOG="{log_path}"
+FIRST="{first_path}"
+RETRY="{retry_path}"
+printf '%s\n' "$*" >> "$LOG"
+case "$1" in
+  image)
+    if [ "$2" = "inspect" ]; then
+      case "$4" in
+        *source-digest*) printf '%s\t%s\t%s\n' "{image_id}" "{digest}" "nix-devenv-environment-v1" ;;
+        *) printf '%s\n' "{image_id}" ;;
+      esac
+      exit 0
+    fi
+    ;;
+  volume)
+    case "$2" in
+      create) exit 0 ;;
+      import)
+        n=0
+        if [ -f "$DIR/import-count" ]; then n=$(cat "$DIR/import-count"); fi
+        n=$((n+1))
+        printf '%s' "$n" > "$DIR/import-count"
+        cat > "$DIR/import-$n.tar"
+        exit 0
+        ;;
+      rm) exit 0 ;;
+      exists) exit 1 ;;
+      inspect)
+        case "$5" in
+          "{workspace}") printf '%s\n' '[{{"Name":"{workspace}","Labels":{{"io.software-factory.managed":"true","io.software-factory.owner":"{owner}"}}}}]' ;;
+          factory-env-cache-*) printf '%s\n' '[{{"Name":"$5","Labels":{{"io.software-factory.managed":"true","io.software-factory.owner":"environment","io.software-factory.workspace":"{spec_sha256}"}}}}]' ;;
+          factory-env-nix-store) printf '%s\n' '[{{"Name":"factory-env-nix-store","Labels":{{"io.software-factory.managed":"true","io.software-factory.owner":"environment","io.software-factory.workspace":"nix-store"}}}}]' ;;
+          *) exit 1 ;;
+        esac
+        exit 0
+        ;;
+      ls) exit 0 ;;
+    esac
+    ;;
+  rm) exit 0 ;;
+  container) [ "$2" = "exists" ] && exit 1 ;;
+  network)
+    case "$2" in
+      create) exit 0 ;;
+      exists) exit 1 ;;
+      rm) exit 0 ;;
+      inspect) printf '%s\n' '{{"internal":true,"labels":{{"io.software-factory.managed":"true"}},"subnets":[{{"gateway":"10.91.1.1"}}]}}' ;;
+    esac
+    ;;
+  run)
+    case " $* " in
+      *"/cache/check-result.json"*)
+        n=0
+        if [ -f "$DIR/check-runs" ]; then n=$(cat "$DIR/check-runs"); fi
+        if [ "$n" -ge 2 ]; then
+          cat "$RETRY"
+        else
+          cat "$FIRST"
+        fi
+        exit 0
+        ;;
+      *" check --request "*)
+        n=0
+        if [ -f "$DIR/check-runs" ]; then n=$(cat "$DIR/check-runs"); fi
+        n=$((n+1))
+        printf '%s' "$n" > "$DIR/check-runs"
+        if [ "{delay}" -gt 0 ] && [ "$n" -eq 1 ]; then
+          : > "{check_started}"
+          sleep {delay}
+        fi
+        exit 0
+        ;;
+      *" fetch --request "*)
+        n=0
+        if [ -f "$DIR/fetch-runs" ]; then n=$(cat "$DIR/fetch-runs"); fi
+        n=$((n+1))
+        printf '%s' "$n" > "$DIR/fetch-runs"
+        if [ "{fetch_failure}" = "1" ]; then
+          printf '%s\n' '{{"status":"FAILED","blocker":{{"code":"ENVIRONMENT_NETWORK_DENIED","message":"fixture fetch failed"}}}}'
+          exit 2
+        fi
+        exit 0
+        ;;
+      *) exit 0 ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+            directory = directory.display(),
+            log_path = log_path.display(),
+            first_path = first_path.display(),
+            retry_path = retry_path.display(),
+            image_id = TEST_BUILDER_IMAGE_ID,
+            digest = TEST_BUILDER_DIGEST,
+            workspace = workspace,
+            owner = owner.as_str(),
+            spec_sha256 = spec_sha256,
+            delay = check_delay_secs,
+            check_started = check_started.display(),
+            fetch_failure = fetch_failure,
+        );
+        let (podman, guard) = fake_podman(&script).await;
+        let app = test_app(podman);
+        app.set_environment_builder(EnvironmentBuilderRuntime::ready(
+            TEST_BUILDER_IMAGE.into(),
+            TEST_BUILDER_DIGEST.into(),
+            TEST_BUILDER_IMAGE_ID.into(),
+            "x86_64-linux".into(),
+            "nix-devenv-environment-v1".into(),
+        ));
+        EnvironmentCheckRecoveryFixture {
+            app,
+            directory,
+            log_path,
+            _serial: guard,
+        }
+    }
+
+    #[tokio::test]
+    async fn environment_check_normal_path_does_not_acquire_egress_or_run_fetch() {
+        let allowlist = ["https://cache.nixos.org/"];
+        let workspace = format!("factory-ws-{}", uuid::Uuid::new_v4());
+        let request = environment_check_request_with_network(&workspace, &allowlist);
+        let spec_sha = request.spec.spec_sha256.clone();
+        let success = check_result_body(&spec_sha, "PASSED", 0, 0, "ok\n", "");
+        let fixture = environment_check_recovery_test_app(
+            ResourceOwner::Supervisor,
+            request.clone(),
+            success.clone(),
+            success,
+            false,
+            0,
+        )
+        .await;
+        set_fake_environment_egress(&fixture.app);
+        let response = check_environment(
+            State(Arc::clone(&fixture.app)),
+            test_headers(ResourceOwner::Supervisor),
+            Json(request),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = environment_response_body(response).await;
+        assert_eq!(body["status"], "PASSED");
+        assert_eq!(environment_egress_acquires(&fixture.app), 0);
+        assert_eq!(fixture.check_runs(), 1);
+        assert_eq!(fixture.fetch_runs(), 0);
+        let log = fixture.log();
+        assert!(!log.contains("network create"), "{log}");
+        assert!(!log.contains("network exists"), "{log}");
+        assert!(!log.contains(" fetch --request "), "{log}");
+        assert!(!log.contains("request-fetch-recovery.json"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn environment_check_cache_miss_runs_one_fetch_recovery_and_retries_check() {
+        let allowlist = ["https://cache.nixos.org/"];
+        let workspace = format!("factory-ws-{}", uuid::Uuid::new_v4());
+        let request = environment_check_request_with_network(&workspace, &allowlist);
+        let spec_sha = request.spec.spec_sha256.clone();
+        let success = check_result_body(&spec_sha, "PASSED", 0, 0, "ok\n", "");
+        let fixture = environment_check_recovery_test_app(
+            ResourceOwner::Supervisor,
+            request.clone(),
+            cache_miss_check_result(),
+            success,
+            false,
+            0,
+        )
+        .await;
+        set_fake_environment_egress(&fixture.app);
+        let response = check_environment(
+            State(Arc::clone(&fixture.app)),
+            test_headers(ResourceOwner::Supervisor),
+            Json(request),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = environment_response_body(response).await;
+        assert_eq!(body["status"], "PASSED");
+        assert_eq!(body["specSha256"], spec_sha);
+        assert_eq!(environment_egress_acquires(&fixture.app), 1);
+        assert_eq!(fixture.check_runs(), 2);
+        assert_eq!(fixture.fetch_runs(), 1);
+        let log = fixture.log();
+        assert!(log.contains("check --request /cache/request.json"), "{log}");
+        assert!(
+            log.contains("fetch --request /cache/request-fetch-recovery.json"),
+            "{log}"
+        );
+        assert!(log.contains("--network=factory-env-egress-1"), "{log}");
+        assert!(log.contains("HTTP_PROXY=http://10.91.1.1:18081"), "{log}");
+        assert!(
+            log.contains("network rm --force factory-env-egress-1"),
+            "{log}"
+        );
+        assert!(
+            log.contains("--entrypoint=/home/factory/.nix-profile/bin/rm"),
+            "{log}"
+        );
+        for line in log
+            .lines()
+            .filter(|line| line.starts_with("run ") && line.contains(" check --request "))
+        {
+            assert!(line.contains("--network=none"), "{line}");
+            assert!(!line.contains("HTTP_PROXY"), "{line}");
+        }
+        let fetch_lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.starts_with("run ") && line.contains(" fetch --request "))
+            .collect();
+        assert_eq!(fetch_lines.len(), 1, "{log}");
+        assert!(
+            fetch_lines[0].contains(&format!("--volume={workspace}:/inputs/workspace:ro")),
+            "{log}"
+        );
+        let fetch_request = tar_entry(
+            &fixture.directory.join("import-2.tar"),
+            ENVIRONMENT_FETCH_RECOVERY_REQUEST_FILE,
+        )
+        .expect("the fetch recovery request archive");
+        let fetch_request: Value = serde_json::from_slice(&fetch_request).unwrap();
+        assert_eq!(fetch_request["schemaVersion"], 1);
+        assert_eq!(fetch_request["workspace"], "/inputs/workspace");
+        assert_eq!(fetch_request["runDir"], "/cache");
+        assert_eq!(fetch_request["fetchNetwork"], "factory-env-egress-1");
+        assert_eq!(fetch_request["fetchProxy"], "http://10.91.1.1:18081");
+        assert_eq!(fetch_request["fetchPolicy"]["enforcedBy"], "broker");
+        assert_eq!(
+            fetch_request["fetchPolicy"]["network"],
+            "factory-env-egress-1"
+        );
+        assert_eq!(
+            fetch_request["fetchPolicy"]["proxy"],
+            "http://10.91.1.1:18081"
+        );
+        assert_eq!(fetch_request["fetchPolicy"]["allowlist"], json!(allowlist));
+        assert_eq!(fetch_request["spec"]["specSha256"], spec_sha);
+        assert_eq!(
+            fetch_request["plan"]["network"]["fetchAllowlist"],
+            json!(allowlist)
+        );
+    }
+
+    #[tokio::test]
+    async fn environment_check_fetch_recovery_failure_returns_typed_failure_without_retry() {
+        let allowlist = ["https://cache.nixos.org/"];
+        let workspace = format!("factory-ws-{}", uuid::Uuid::new_v4());
+        let request = environment_check_request_with_network(&workspace, &allowlist);
+        let spec_sha = request.spec.spec_sha256.clone();
+        let success = check_result_body(&spec_sha, "PASSED", 0, 0, "ok\n", "");
+        let fixture = environment_check_recovery_test_app(
+            ResourceOwner::Supervisor,
+            request.clone(),
+            cache_miss_check_result(),
+            success,
+            true,
+            0,
+        )
+        .await;
+        set_fake_environment_egress(&fixture.app);
+        let response = check_environment(
+            State(Arc::clone(&fixture.app)),
+            test_headers(ResourceOwner::Supervisor),
+            Json(request),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = environment_response_body(response).await;
+        assert_eq!(body["code"], "ENVIRONMENT_NETWORK_DENIED");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("fixture fetch failed"),
+            "{body}"
+        );
+        assert_eq!(environment_egress_acquires(&fixture.app), 1);
+        assert_eq!(fixture.check_runs(), 1);
+        assert_eq!(fixture.fetch_runs(), 1);
+        let log = fixture.log();
+        assert!(
+            log.contains("network rm --force factory-env-egress-1"),
+            "{log}"
+        );
+        assert!(
+            log.contains("--entrypoint=/home/factory/.nix-profile/bin/rm"),
+            "{log}"
+        );
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.starts_with("run ") && line.contains(" check --request "))
+                .count(),
+            1,
+            "{log}"
+        );
+    }
+
+    #[tokio::test]
+    async fn environment_check_fetch_recovery_missing_egress_fails_closed_without_retry() {
+        let workspace = format!("factory-ws-{}", uuid::Uuid::new_v4());
+        let request = environment_check_request_with_network(&workspace, &[]);
+        let spec_sha = request.spec.spec_sha256.clone();
+        let success = check_result_body(&spec_sha, "PASSED", 0, 0, "ok\n", "");
+        let fixture = environment_check_recovery_test_app(
+            ResourceOwner::Supervisor,
+            request.clone(),
+            cache_miss_check_result(),
+            success,
+            false,
+            0,
+        )
+        .await;
+        let response = check_environment(
+            State(Arc::clone(&fixture.app)),
+            test_headers(ResourceOwner::Supervisor),
+            Json(request),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = environment_response_body(response).await;
+        assert_eq!(body["code"], "ENVIRONMENT_NETWORK_DENIED");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("no allowlisted broker destinations"),
+            "{body}"
+        );
+        assert_eq!(environment_egress_acquires(&fixture.app), 0);
+        assert_eq!(fixture.check_runs(), 1);
+        assert_eq!(fixture.fetch_runs(), 0);
+        assert!(
+            !fixture.directory.join("import-2.tar").exists(),
+            "no fetch request may be staged without egress"
+        );
+        let log = fixture.log();
+        assert!(!log.contains("network create"), "{log}");
+        assert!(!log.contains(" fetch --request "), "{log}");
+        assert!(!log.contains("request-fetch-recovery.json"), "{log}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn environment_check_cancellation_blocks_fetch_recovery() {
+        let allowlist = ["https://cache.nixos.org/"];
+        let workspace = format!("factory-ws-{}", uuid::Uuid::new_v4());
+        let request = environment_check_request_with_network(&workspace, &allowlist);
+        let spec_sha = request.spec.spec_sha256.clone();
+        let success = check_result_body(&spec_sha, "PASSED", 0, 0, "ok\n", "");
+        let fixture = environment_check_recovery_test_app(
+            ResourceOwner::Supervisor,
+            request.clone(),
+            cache_miss_check_result(),
+            success,
+            false,
+            1,
+        )
+        .await;
+        set_fake_environment_egress(&fixture.app);
+        let marker = fixture.directory.join("check-started");
+        let task_app = Arc::clone(&fixture.app);
+        let pending_request = request.clone();
+        let pending = tokio::spawn(async move {
+            check_environment(
+                State(task_app),
+                test_headers(ResourceOwner::Supervisor),
+                Json(pending_request),
+            )
+            .await
+        });
+        let mut started = false;
+        for _ in 0..100 {
+            if marker.exists() {
+                started = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            started,
+            "the cache-miss check must start before cancellation"
+        );
+        let cancelled = cancel_environment_check(
+            State(Arc::clone(&fixture.app)),
+            test_headers(ResourceOwner::Supervisor),
+            Json(EnvironmentCheckCancelRequest {
+                workspace_volume: workspace.clone(),
+                check_token: request.check_token.clone(),
+            }),
+        )
+        .await;
+        assert_eq!(cancelled.status(), StatusCode::OK);
+        assert_eq!(
+            environment_response_body(cancelled).await["cancelled"],
+            true
+        );
+        let response = tokio::time::timeout(Duration::from_secs(10), pending)
+            .await
+            .expect("the cancelled check must finish")
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = environment_response_body(response).await;
+        assert_eq!(body["code"], "ENVIRONMENT_CHECK_CANCELLED");
+        assert_eq!(environment_egress_acquires(&fixture.app), 0);
+        assert_eq!(fixture.check_runs(), 1);
+        assert_eq!(fixture.fetch_runs(), 0);
+        let log = fixture.log();
+        assert!(!log.contains("network create"), "{log}");
+        assert!(!log.contains(" fetch --request "), "{log}");
+        assert!(!log.contains("request-fetch-recovery.json"), "{log}");
     }
 
     #[tokio::test]

@@ -388,6 +388,68 @@ impl Database {
         Ok(records)
     }
 
+    /// Recover autonomous requests that an older Core blocked solely because
+    /// required planning artifacts were missing (`PLAN_ARTIFACTS_REQUIRED`).
+    /// The current preparation path can generate those artifacts; the Lead
+    /// must retry without an operator click. Only that exact recorded autopilot
+    /// failure is revived; owner decisions, withdrawals and other terminal
+    /// blocks remain untouched.
+    pub async fn recover_autopilot_missing_artifact_blocks(&self) -> Result<u64, Error> {
+        let _write = self.write_lock.lock().await;
+        let mut transaction = self.pool.begin().await?;
+        let rows: Vec<(String, String, String)> = sqlx::query_as::query_as(
+            "SELECT lr.id,lr.failure_reason,ir.id
+             FROM lead_requests lr
+             JOIN intake_requests ir ON ir.lead_request_id=lr.id
+             WHERE lr.state='BLOCKED' AND lr.campaign_id IS NULL
+               AND ir.mode='AUTONOMOUS' AND ir.campaign_id IS NULL
+               AND lr.failure_reason LIKE 'autopilot: intake conflict PLAN_ARTIFACTS_REQUIRED%'
+               AND NOT EXISTS (
+                 SELECT 1 FROM lead_withdrawals lw WHERE lw.request_id=lr.id
+               )
+             ORDER BY lr.created_at,lr.id",
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        let now = Utc::now().to_rfc3339();
+        for (lead_request_id, reason, request_id) in &rows {
+            sqlx::query::query(
+                "UPDATE lead_requests
+                 SET state='READY',failure_reason=NULL,updated_at=?1
+                 WHERE id=?2 AND state='BLOCKED'",
+            )
+            .bind(&now)
+            .bind(lead_request_id)
+            .execute(&mut *transaction)
+            .await?;
+            sqlx::query::query("UPDATE intake_requests SET updated_at=?1 WHERE id=?2")
+                .bind(&now)
+                .bind(request_id)
+                .execute(&mut *transaction)
+                .await?;
+            sqlx::query::query(
+                "UPDATE agentic_operations SET status='QUEUED',updated_at=?1
+                 WHERE request_id=?2 AND status='BLOCKED'",
+            )
+            .bind(&now)
+            .bind(request_id)
+            .execute(&mut *transaction)
+            .await?;
+            record_event(
+                &mut transaction,
+                lead_request_id,
+                "lead.state_changed",
+                &format!(
+                    "autopilot recovered recoverable PLAN_ARTIFACTS_REQUIRED block; prior reason={}",
+                    reason.chars().take(600).collect::<String>()
+                ),
+            )
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(u64::try_from(rows.len()).unwrap_or(u64::MAX))
+    }
+
     /// Every unfinished autonomous request, oldest first. Startup recovery
     /// must not inherit the newest-500 list cap: an older interrupted request
     /// would otherwise remain visibly stuck forever.

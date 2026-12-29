@@ -222,7 +222,106 @@ pub async fn prepare_campaign_roles<P: AgentProvider>(
             }
             other => other.into(),
         })?;
-    prepare_with_facts(database, provider, config, facts).await
+    let max_retries = preparation_retry_budget(database, config.spec_required).await?;
+    let mut retries = 0u32;
+    loop {
+        match prepare_with_facts(database, provider, config, facts.clone()).await {
+            Ok(preparation) => return Ok(preparation),
+            Err(error) if automatic_preparation_retryable(&error) && retries < max_retries => {
+                retries = retries.saturating_add(1);
+                let _ = database
+                    .record_agent_runtime_event(
+                        &facts.campaign_id,
+                        &facts.operation_id,
+                        "CAMPAIGN_PREPARATION_RETRY",
+                        serde_json::json!({
+                            "attempt": retries + 1,
+                            "maxRetries": max_retries,
+                            "code": error.code(),
+                            "reason": error.to_string(),
+                        }),
+                        config.actor,
+                    )
+                    .await;
+            }
+            Err(error) => {
+                let _ = close_unfinished_preparation_handoffs(database, &facts, config.actor).await;
+                return Err(error);
+            }
+        }
+    }
+}
+
+/// Bounded automatic retry budget for settled model outputs that failed
+/// schema/domain validation during Campaign preparation. The role route owns
+/// `maxRetries`; Core uses the largest configured retry budget among the
+/// preparation roles so one invalid structured output does not require a
+/// second operator click. Transport/refusal errors are never retried blindly
+/// because the paid call outcome may be ambiguous.
+async fn preparation_retry_budget(
+    database: &Database,
+    spec_required: bool,
+) -> Result<u32, AgentCampaignError> {
+    let mut roles = vec!["triage", "planner"];
+    if spec_required {
+        roles.push("spec_manager");
+    }
+    let mut retries = 0u32;
+    for role in roles {
+        if let Ok(view) = database.agent_role_view(role).await {
+            retries = retries.max(view.effective_route.max_retries);
+        }
+    }
+    Ok(retries)
+}
+
+fn automatic_preparation_retryable(error: &AgentCampaignError) -> bool {
+    matches!(
+        error,
+        AgentCampaignError::Runtime(
+            AgentRuntimeError::OutputInvalid { .. }
+                | AgentRuntimeError::Provider(
+                    crate::agent_runtime::provider::AgentProviderError::InvalidResponse(_)
+                )
+        )
+    )
+}
+
+/// Close any unfinished preparation handoff after a terminal preparation
+/// failure so the UI never observes a stale RUNNING handoff that requires a
+/// second operator click to rotate.
+async fn close_unfinished_preparation_handoffs(
+    database: &Database,
+    facts: &AgentCampaignFactsView,
+    actor: &str,
+) -> Result<(), AgentCampaignError> {
+    let handoffs = database.agent_campaign_handoffs(&facts.campaign_id).await?;
+    for handoff in handoffs {
+        if !matches!(
+            handoff.envelope.to_role.as_str(),
+            "triage" | "planner" | "spec_manager"
+        ) {
+            continue;
+        }
+        if matches!(
+            handoff.state,
+            HandoffState::Created
+                | HandoffState::Validated
+                | HandoffState::Dispatched
+                | HandoffState::Accepted
+                | HandoffState::Running
+        ) {
+            database
+                .cancel_agent_handoff(
+                    &facts.campaign_id,
+                    &handoff.envelope.handoff_id,
+                    actor,
+                    "preparation failed; unfinished handoff closed",
+                )
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 async fn prepare_with_facts<P: AgentProvider>(
@@ -1533,6 +1632,89 @@ mod tests {
             .respond("fake-spec", "spec-model", spec_json())
     }
 
+    async fn set_role_retries(db: &Database, role: &str, max_retries: u32) {
+        let view = db.agent_role_view(role).await.unwrap();
+        let route = &view.effective_route;
+        let input = crate::agent_roles::AgentRoleRouteInput {
+            enabled: route.enabled,
+            provider: route.provider.clone(),
+            model: route.model.clone(),
+            base_url: route.base_url.clone(),
+            thinking: route.thinking,
+            max_input_tokens: route.max_input_tokens,
+            max_output_tokens: route.max_output_tokens,
+            timeout_seconds: route.timeout_seconds,
+            max_retries,
+            max_concurrency: route.max_concurrency,
+            fallback_policy: route.fallback_policy,
+            fallback: route.fallback.clone(),
+        };
+        db.update_agent_role_route(role, view.revision, &input, "test-owner")
+            .await
+            .unwrap();
+    }
+
+    struct InvalidTriageProvider {
+        inner: FakeAgentProvider,
+        triage_calls: std::sync::atomic::AtomicUsize,
+        fail_always: bool,
+    }
+
+    impl InvalidTriageProvider {
+        fn once_then_valid() -> Self {
+            Self {
+                inner: provider(),
+                triage_calls: std::sync::atomic::AtomicUsize::new(0),
+                fail_always: false,
+            }
+        }
+
+        fn always_invalid() -> Self {
+            Self {
+                inner: provider(),
+                triage_calls: std::sync::atomic::AtomicUsize::new(0),
+                fail_always: true,
+            }
+        }
+    }
+
+    impl crate::agent_runtime::provider::AgentProvider for InvalidTriageProvider {
+        fn complete(
+            &self,
+            request: crate::agent_runtime::provider::AgentProviderRequest,
+        ) -> impl std::future::Future<
+            Output = Result<
+                crate::agent_runtime::provider::AgentProviderResponse,
+                crate::agent_runtime::provider::AgentProviderError,
+            >,
+        > + Send {
+            let is_triage = request.model == "triage-model";
+            let triage_index = if is_triage {
+                self.triage_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            } else {
+                0
+            };
+            let invalid = is_triage && (self.fail_always || triage_index == 0);
+            let inner = &self.inner;
+            async move {
+                if invalid {
+                    return Ok(crate::agent_runtime::provider::AgentProviderResponse {
+                        content: "{\"invalid\":true}".into(),
+                        provider: request.provider,
+                        model: request.model,
+                        input_tokens: 1,
+                        output_tokens: 1,
+                        cost_micros: 0,
+                        latency_ms: 0,
+                        usage_known: true,
+                    });
+                }
+                inner.complete(request).await
+            }
+        }
+    }
+
     async fn triage_envelope(
         db: &Database,
         topology: &FrozenAgentTopology,
@@ -1943,7 +2125,8 @@ mod tests {
                 .find(|handoff| handoff.envelope.task == HandoffTask::Plan)
                 .unwrap()
                 .state,
-            HandoffState::Running
+            HandoffState::Cancelled,
+            "a terminal preparation failure closes the unfinished handoff instead of leaving it RUNNING"
         );
 
         let second = provider();
@@ -2017,6 +2200,92 @@ mod tests {
             .unwrap();
         assert_ne!(new_planner.session_id, old_planner.session_id);
         assert_eq!(new_planner.state, "ACTIVE");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn invalid_structured_output_is_retried_automatically_without_operator_click() {
+        let (path, db) = fixture("factory-agent-campaign-auto-retry").await;
+        set_role_retries(&db, "triage", 2).await;
+        ready_campaign(&db).await;
+        let provider = InvalidTriageProvider::once_then_valid();
+        let preparation = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: triage_signals(),
+                spec_required: true,
+                route_floor: None,
+                actor: "owner",
+            },
+        )
+        .await
+        .expect("one invalid structured output is retried automatically");
+        assert_eq!(preparation.stage, "IMPLEMENTATION");
+        assert_eq!(
+            provider
+                .triage_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+        let handoffs = db.agent_campaign_handoffs("campaign-1").await.unwrap();
+        let triage_handoffs = handoffs
+            .iter()
+            .filter(|handoff| handoff.envelope.to_role == "triage")
+            .collect::<Vec<_>>();
+        assert_eq!(triage_handoffs.len(), 2);
+        assert_eq!(triage_handoffs[0].state, HandoffState::Cancelled);
+        assert_eq!(triage_handoffs[1].state, HandoffState::Completed);
+        assert_ne!(
+            triage_handoffs[0].envelope.idempotency_key,
+            triage_handoffs[1].envelope.idempotency_key
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn persistent_invalid_output_exhausts_route_retries_and_closes_handoffs() {
+        let (path, db) = fixture("factory-agent-campaign-auto-retry-exhausted").await;
+        set_role_retries(&db, "triage", 2).await;
+        ready_campaign(&db).await;
+        let budget = db
+            .agent_role_view("triage")
+            .await
+            .unwrap()
+            .effective_route
+            .max_retries;
+        let provider = InvalidTriageProvider::always_invalid();
+        let error = prepare_campaign_roles(
+            &db,
+            &provider,
+            &CampaignPreparationConfig {
+                campaign_id: "campaign-1",
+                objective: "change one bounded module",
+                triage_signals: triage_signals(),
+                spec_required: true,
+                route_floor: None,
+                actor: "owner",
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), "AGENT_OUTPUT_INVALID");
+        assert_eq!(
+            provider
+                .triage_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            usize::try_from(budget + 1).unwrap()
+        );
+        let handoffs = db.agent_campaign_handoffs("campaign-1").await.unwrap();
+        assert!(!handoffs.is_empty());
+        assert!(
+            handoffs
+                .iter()
+                .all(|handoff| handoff.state == HandoffState::Cancelled),
+            "exhausted preparation leaves no unfinished handoff"
+        );
         let _ = std::fs::remove_file(path);
     }
 

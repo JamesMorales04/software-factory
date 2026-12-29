@@ -15606,6 +15606,26 @@ fn effective_planning_lane(
     }
 }
 
+/// Whether Core must author and freeze a specification for this lane. A
+/// FORMAL_SPEC plan always requires a spec. A DELEGATED plan requires one only
+/// when its validated project planning policy requires the OpenSpec projection,
+/// because Core derives that projection from the frozen specification. DIRECT
+/// and REPAIR keep refusing spec authoring.
+fn planning_requires_spec_authoring(
+    lane: factory_native::planning::PlanningLane,
+    policy: &factory_native::planning::route::PlanningWorkflowPolicy,
+) -> bool {
+    use factory_native::planning::PlanningLane;
+    use factory_native::planning::route::{PlanningArtifactKind, required_artifacts_for};
+    match lane {
+        PlanningLane::FormalSpec => true,
+        PlanningLane::Delegated => {
+            required_artifacts_for(lane, policy).contains(&PlanningArtifactKind::OpenSpec)
+        }
+        PlanningLane::Direct | PlanningLane::Repair => false,
+    }
+}
+
 /// The lane recorded with the frozen plan is authoritative for approval.
 fn frozen_planning_lane(
     artifact: &factory_native::db::PlanningArtifactRecord,
@@ -19903,7 +19923,6 @@ async fn planning_readiness(
     context: &AgenticTriageContext,
 ) -> Result<PlanningReadiness, Error> {
     use factory_native::agentic::ChangeRoute;
-    use factory_native::planning::PlanningLane;
     use factory_native::planning::route::PlanningArtifactKind;
     let assurance = context.assurance();
     let intake_record = app.db.intake_request(request_id).await.ok();
@@ -20010,7 +20029,7 @@ async fn planning_readiness(
             Err(Error::NotFound) => false,
             Err(error) => return Err(error),
         };
-        if !has_spec && lane == PlanningLane::FormalSpec {
+        if !has_spec && planning_requires_spec_authoring(lane, &planning_policy) {
             missing.push("SPEC");
         }
     }
@@ -22018,13 +22037,21 @@ async fn author_agentic_spec_inner(app: Arc<App>, id: String) -> Response {
         Ok(context) => context,
         Err(error) => return api_error(error),
     };
-    if !matches!(
-        context.triage.route,
-        factory_native::agentic::ChangeRoute::FormalSpec
-    ) {
+    let config = app.db.project_config(&record.project_id).await.ok();
+    let route_allows_spec = match context.triage.route {
+        factory_native::agentic::ChangeRoute::FormalSpec => true,
+        factory_native::agentic::ChangeRoute::Delegated => config.as_ref().is_some_and(|config| {
+            planning_requires_spec_authoring(
+                factory_native::planning::PlanningLane::Delegated,
+                &config.planning,
+            )
+        }),
+        _ => false,
+    };
+    if !route_allows_spec {
         return agentic_conflict(
             "SPEC_NOT_REQUIRED",
-            "the Spec Manager authors only FORMAL_SPEC requests",
+            "the Spec Manager authors only FORMAL_SPEC requests or DELEGATED requests whose project planning policy requires OpenSpec",
         );
     }
     let graph_record = match app.db.agentic_work_graph(&record.id).await {
@@ -22051,7 +22078,6 @@ async fn author_agentic_spec_inner(app: Arc<App>, id: String) -> Response {
         Some(spec) => (spec.revision, false),
         None => (1, false),
     };
-    let config = app.db.project_config(&record.project_id).await.ok();
     let spec_context = serde_json::json!({
         "role": "spec_manager",
         "action": "specify",
@@ -25743,6 +25769,7 @@ fn autopilot_stop(error: &Error) -> AutopilotStop {
             "AUTOPILOT_ASSESSMENT_IN_PROGRESS"
             | "ASSESSMENT_OUTCOME_UNKNOWN"
             | "ASSESSMENT_TRANSIENT"
+            | "PLAN_ARTIFACTS_REQUIRED"
             | "PLAN_LANE_ELEVATED"
             | "AGENTIC_MODEL_UNAVAILABLE"
             | "AGENTIC_TRIAGE_FAILED"
@@ -26582,23 +26609,25 @@ async fn prepare_autonomous_request(
     app: &Arc<App>,
     record: &factory_native::db::IntakeRequestRecord,
 ) -> Result<(), Error> {
-    use factory_native::planning::PlanningLane;
     let context = {
         let lock = agentic_request_lock(&record.id);
         let _guard = lock.lock().await;
         ensure_autopilot_not_withdrawn(app, &record.lead_request_id).await?;
         let _plan = prepare_autonomous_plan(app, record).await?;
         let context = agentic_triage_context(app, record).await?;
+        let config = app.db.project_config(&record.project_id).await?;
         let plan_artifact = app.db.latest_planning_artifact(&record.id, "PLAN").await?;
         let effective_lane =
             effective_planning_lane(frozen_planning_lane(&plan_artifact), context.planning_lane);
         // FORMAL_SPEC must reach a complete SPEC/OPENSPEC artifact set before an
         // owner can approve the plan, because the approval endpoint requires
-        // materials_ready. Preparation uses the same effective lane as readiness
-        // (the deeper of the frozen PLAN lane and the current deterministic floor),
-        // so a legitimate risk elevation is never ignored and cannot leave a plan
-        // permanently missing SPEC/OPENSPEC.
-        if effective_lane == PlanningLane::FormalSpec {
+        // materials_ready. A DELEGATED plan must do the same when the project
+        // planning policy requires OpenSpec, because the projection is derived
+        // from the frozen specification. Preparation uses the same effective
+        // lane as readiness (the deeper of the frozen PLAN lane and the current
+        // deterministic floor), so a legitimate risk elevation is never ignored
+        // and cannot leave a plan permanently missing SPEC/OPENSPEC.
+        if planning_requires_spec_authoring(effective_lane, &config.planning) {
             prepare_autonomous_spec(app, record).await?;
         }
         context
@@ -26926,6 +26955,10 @@ async fn run_autopilot_inner(app: &Arc<App>, id: &str) -> Result<(), Error> {
         lead.state,
         LeadRequestState::Blocked | LeadRequestState::Failed
     ) {
+        // BLOCKED/FAILED is a durable terminal state, including legacy
+        // autopilot failures from older versions. Recoverable prerequisite
+        // waits (such as PLAN_ARTIFACTS_REQUIRED) keep the Lead READY instead
+        // of landing here, so the next run or startup resume can retry safely.
         return Err(Error::IntakeConflict {
             code: "AUTOPILOT_NOT_EXECUTABLE",
             message: format!(
@@ -26996,6 +27029,18 @@ async fn fail_autopilot(app: &Arc<App>, id: &str, error: &Error) {
 }
 
 async fn resume_autopilot_requests(app: &Arc<App>) {
+    match app.db.recover_autopilot_missing_artifact_blocks().await {
+        Ok(recovered) if recovered > 0 => {
+            tracing::info!(
+                recovered,
+                "autopilot recovered recoverable missing-artifact blocks"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%error, "recoverable autopilot blocks could not be recovered");
+        }
+    }
     let Ok(records) = app.db.unfinished_autonomous_intake_requests().await else {
         return;
     };
@@ -37685,10 +37730,15 @@ mod tests {
         }
 
         #[cfg(feature = "test-support")]
-        async fn autopilot_upstream() -> (String, Arc<Mutex<Vec<Value>>>) {
+        async fn autopilot_upstream_with_expected_work_units(
+            expected_work_units: Option<u32>,
+        ) -> (String, Arc<Mutex<Vec<Value>>>) {
             use axum::{Router, routing::post};
             async fn chat(
-                axum::extract::State(calls): axum::extract::State<Arc<Mutex<Vec<Value>>>>,
+                axum::extract::State((calls, expected_work_units)): axum::extract::State<(
+                    Arc<Mutex<Vec<Value>>>,
+                    Option<u32>,
+                )>,
                 axum::Json(body): axum::Json<Value>,
             ) -> Response {
                 let messages = body["messages"].as_array().cloned().unwrap_or_default();
@@ -37718,7 +37768,7 @@ mod tests {
                     .unwrap_or_default();
                 let content = if system.contains("factory-asset: prompts/triage/actions/assess.md")
                 {
-                    json!({
+                    let mut triage = json!({
                         "requestKind": "CHANGE",
                         "route": "DIRECT",
                         "assurance": "STANDARD",
@@ -37740,8 +37790,11 @@ mod tests {
                         "securityBoundary": false,
                         "skillNeeds": [],
                         "unknowns": []
-                    })
-                    .to_string()
+                    });
+                    if let Some(units) = expected_work_units {
+                        triage["expectedWorkUnits"] = json!(units);
+                    }
+                    triage.to_string()
                 } else if system.contains("factory-asset: prompts/planner/actions/work-graph.md") {
                     planner_model_content()
                 } else if system
@@ -37816,7 +37869,7 @@ mod tests {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let app = Router::new()
                 .route("/chat/completions", post(chat))
-                .with_state(calls.clone());
+                .with_state((calls.clone(), expected_work_units));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -37839,12 +37892,29 @@ mod tests {
             key: &str,
             baseline: factory_native::lead::DocumentationBaseline,
         ) -> (Fixture, Arc<App>, Arc<Mutex<Vec<Value>>>, String) {
+            autonomous_autopilot_fixture_with_policy_and_triage(
+                key,
+                baseline,
+                factory_native::planning::route::PlanningWorkflowPolicy::default(),
+                None,
+            )
+            .await
+        }
+
+        #[cfg(feature = "test-support")]
+        async fn autonomous_autopilot_fixture_with_policy_and_triage(
+            key: &str,
+            baseline: factory_native::lead::DocumentationBaseline,
+            planning: factory_native::planning::route::PlanningWorkflowPolicy,
+            expected_work_units: Option<u32>,
+        ) -> (Fixture, Arc<App>, Arc<Mutex<Vec<Value>>>, String) {
             unsafe {
                 std::env::set_var("FACTORY_ALLOW_TEST_UPSTREAM", "1");
                 std::env::set_var("FACTORY_ENVIRONMENT_TEST_BUILDER", "1");
             }
             let master_key = structured_lead_master_key();
-            let (url, calls) = autopilot_upstream().await;
+            let (url, calls) =
+                autopilot_upstream_with_expected_work_units(expected_work_units).await;
             let mut fixture = setup_with_projects_root(
                 Some(&master_key),
                 &url,
@@ -37853,12 +37923,7 @@ mod tests {
                 Some(std::env::temp_dir()),
             )
             .await;
-            configure_project_test_policy(
-                &mut fixture,
-                baseline,
-                factory_native::planning::route::PlanningWorkflowPolicy::default(),
-            )
-            .await;
+            configure_project_test_policy(&mut fixture, baseline, planning).await;
             fixture
                 .app
                 .db
@@ -39685,6 +39750,17 @@ mod tests {
                     message: "lead terminal".into()
                 }),
                 AutopilotStop::Terminal
+            );
+        }
+
+        #[test]
+        fn missing_plan_artifacts_is_a_recoverable_wait() {
+            assert_eq!(
+                autopilot_stop(&Error::IntakeConflict {
+                    code: "PLAN_ARTIFACTS_REQUIRED",
+                    message: "required planning artifacts are missing".into(),
+                }),
+                AutopilotStop::WaitRecoverable
             );
         }
 
@@ -43652,6 +43728,365 @@ mod tests {
             fixture.app.db.close().await;
             let _ = std::fs::remove_file(fixture.path);
             let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn delegated_openspec_required_prepares_frozen_spec_and_openspec_readiness() {
+            let (fixture, app, calls, intake_id) =
+                autonomous_autopilot_fixture_with_policy_and_triage(
+                    "autopilot-delegated-openspec",
+                    factory_native::lead::DocumentationBaseline::default(),
+                    factory_native::planning::route::PlanningWorkflowPolicy {
+                        openspec_required: true,
+                        ..Default::default()
+                    },
+                    Some(1),
+                )
+                .await;
+            let request = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            prepare_autonomous_request(&app, &request)
+                .await
+                .expect("DELEGATED with openspecRequired prepares completely");
+            let plan = fixture
+                .app
+                .db
+                .latest_planning_artifact(&intake_id, "PLAN")
+                .await
+                .unwrap();
+            assert_eq!(
+                frozen_planning_lane(&plan),
+                Some(factory_native::planning::PlanningLane::Delegated)
+            );
+            let spec = fixture.app.db.agentic_spec(&intake_id).await.unwrap();
+            assert_eq!(spec.state, "FROZEN");
+            assert!(
+                fixture
+                    .app
+                    .db
+                    .latest_openspec_projection(&intake_id)
+                    .await
+                    .is_ok()
+            );
+            let artifacts = fixture.app.db.planning_artifacts(&intake_id).await.unwrap();
+            assert!(
+                artifacts.iter().any(|artifact| artifact.kind == "OPENSPEC"),
+                "missing OPENSPEC artifact: {artifacts:?}"
+            );
+            let context = agentic_triage_context(&app, &request).await.unwrap();
+            let readiness = planning_readiness(&app, &intake_id, plan.revision, &context)
+                .await
+                .unwrap();
+            assert!(
+                readiness.missing_artifacts.is_empty(),
+                "unexpected missing artifacts: {:?}",
+                readiness.missing_artifacts
+            );
+            assert!(readiness.materials_ready);
+            assert!(readiness.ready());
+            let detail = intake_request_value(&app, &request, true).await.unwrap();
+            assert_eq!(detail["planning"]["lane"], "DELEGATED", "{detail}");
+            assert_eq!(detail["planning"]["materialsReady"], true, "{detail}");
+            assert_eq!(
+                detail["planning"]["missingArtifacts"],
+                json!([]),
+                "{detail}"
+            );
+            {
+                let calls = calls.lock().unwrap();
+                assert_eq!(
+                    calls.len(),
+                    4,
+                    "triage, Planner, Spec Manager and environment review"
+                );
+                assert!(
+                    calls.iter().any(|call| {
+                        call["messages"]
+                            .as_array()
+                            .and_then(|messages| {
+                                messages.iter().find(|message| message["role"] == "system")
+                            })
+                            .and_then(|message| message["content"].as_str())
+                            .is_some_and(|system| {
+                                system.contains(
+                                    "factory-asset: prompts/spec_manager/actions/specify.md",
+                                )
+                            })
+                    }),
+                    "Spec Manager must author the DELEGATED OpenSpec specification"
+                );
+            }
+
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn delegated_without_openspec_policy_refuses_spec_authoring_and_stays_complete() {
+            let (fixture, app, _calls, intake_id) =
+                autonomous_autopilot_fixture_with_policy_and_triage(
+                    "autopilot-delegated-no-openspec",
+                    factory_native::lead::DocumentationBaseline::default(),
+                    factory_native::planning::route::PlanningWorkflowPolicy::default(),
+                    Some(1),
+                )
+                .await;
+            let request = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            prepare_autonomous_request(&app, &request)
+                .await
+                .expect("DELEGATED without OpenSpec policy prepares without a specification");
+            let plan = fixture
+                .app
+                .db
+                .latest_planning_artifact(&intake_id, "PLAN")
+                .await
+                .unwrap();
+            assert_eq!(
+                frozen_planning_lane(&plan),
+                Some(factory_native::planning::PlanningLane::Delegated)
+            );
+            assert!(matches!(
+                fixture.app.db.agentic_spec(&intake_id).await,
+                Err(Error::NotFound)
+            ));
+            assert!(matches!(
+                fixture.app.db.agentic_spec_draft(&intake_id).await,
+                Err(Error::NotFound)
+            ));
+            assert!(matches!(
+                fixture.app.db.latest_openspec_projection(&intake_id).await,
+                Err(Error::NotFound)
+            ));
+            let artifacts = fixture.app.db.planning_artifacts(&intake_id).await.unwrap();
+            assert!(!artifacts.iter().any(|artifact| artifact.kind == "OPENSPEC"));
+            let context = agentic_triage_context(&app, &request).await.unwrap();
+            let readiness = planning_readiness(&app, &intake_id, plan.revision, &context)
+                .await
+                .unwrap();
+            assert!(readiness.materials_ready);
+            assert!(
+                !readiness
+                    .missing_artifacts
+                    .iter()
+                    .any(|kind| matches!(*kind, "SPEC" | "OPENSPEC")),
+                "{:?}",
+                readiness.missing_artifacts
+            );
+            let authored = author_agentic_spec_inner(Arc::clone(&app), intake_id.clone()).await;
+            assert_eq!(authored.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(authored.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], "SPEC_NOT_REQUIRED", "{body}");
+            assert!(matches!(
+                fixture.app.db.agentic_spec_draft(&intake_id).await,
+                Err(Error::NotFound)
+            ));
+
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn autopilot_starts_delegated_openspec_required_without_operator_intervention() {
+            let (fixture, app, _calls, intake_id) =
+                autonomous_autopilot_fixture_with_policy_and_triage(
+                    "autopilot-delegated-openspec-start",
+                    factory_native::lead::DocumentationBaseline::default(),
+                    factory_native::planning::route::PlanningWorkflowPolicy {
+                        openspec_required: true,
+                        ..Default::default()
+                    },
+                    Some(1),
+                )
+                .await;
+            run_autopilot_inner(&app, &intake_id)
+                .await
+                .expect("autopilot prepares DELEGATED OpenSpec and starts without operator retry");
+            let record = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            assert!(record.campaign_id.is_some());
+            assert_eq!(fixture.app.db.campaigns().await.unwrap().len(), 1);
+            let plan = fixture
+                .app
+                .db
+                .latest_planning_artifact(&intake_id, "PLAN")
+                .await
+                .unwrap();
+            assert_eq!(
+                frozen_planning_lane(&plan),
+                Some(factory_native::planning::PlanningLane::Delegated)
+            );
+            let spec = fixture.app.db.agentic_spec(&intake_id).await.unwrap();
+            assert_eq!(spec.state, "FROZEN");
+            assert!(
+                fixture
+                    .app
+                    .db
+                    .latest_openspec_projection(&intake_id)
+                    .await
+                    .is_ok()
+            );
+            let artifacts = fixture.app.db.planning_artifacts(&intake_id).await.unwrap();
+            assert!(artifacts.iter().any(|artifact| artifact.kind == "OPENSPEC"));
+            let review = fixture.app.db.latest_plan_review(&intake_id).await.unwrap();
+            assert_eq!(review.status, "AUTO_APPROVED");
+            let operation = fixture
+                .app
+                .db
+                .agentic_operation_for_request(&intake_id)
+                .await
+                .unwrap();
+            assert_eq!(operation.status, "EXECUTING");
+
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn plan_artifacts_required_does_not_block_lead_and_autopilot_recovers() {
+            let (fixture, app, _calls, intake_id) =
+                autonomous_autopilot_fixture("autopilot-missing-artifacts-recoverable").await;
+            let request = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            let error = Error::IntakeConflict {
+                code: "PLAN_ARTIFACTS_REQUIRED",
+                message: "required planning artifacts are missing".into(),
+            };
+            assert_eq!(autopilot_stop(&error), AutopilotStop::WaitRecoverable);
+            record_autopilot_stop(&app, &intake_id, &error).await;
+            let lead = fixture
+                .app
+                .db
+                .lead_request(&request.lead_request_id)
+                .await
+                .unwrap();
+            assert_ne!(lead.state, factory_native::lead::LeadRequestState::Blocked);
+            assert_eq!(lead.state, factory_native::lead::LeadRequestState::Ready);
+            let unfinished = fixture
+                .app
+                .db
+                .unfinished_autonomous_intake_requests()
+                .await
+                .unwrap();
+            assert!(
+                unfinished.iter().any(|record| record.id == intake_id),
+                "startup resume must pick up a request waiting on missing artifacts"
+            );
+            run_autopilot_inner(&app, &intake_id)
+                .await
+                .expect("the same request resumes and generates its artifacts");
+            let resumed = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            assert!(resumed.campaign_id.is_some());
+            assert_eq!(fixture.app.db.campaigns().await.unwrap().len(), 1);
+
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+        }
+
+        #[cfg(feature = "test-support")]
+        #[tokio::test]
+        async fn legacy_missing_artifact_autopilot_block_recovers_automatically() {
+            let (fixture, app, _calls, intake_id) =
+                autonomous_autopilot_fixture("autopilot-legacy-missing-artifacts").await;
+            let request = fixture.app.db.intake_request(&intake_id).await.unwrap();
+            fixture
+                .app
+                .db
+                .block_lead_request(
+                    &request.lead_request_id,
+                    "autopilot: intake conflict PLAN_ARTIFACTS_REQUIRED: required planning artifacts are missing",
+                )
+                .await
+                .unwrap();
+            fixture
+                .app
+                .db
+                .set_agentic_operation_status(&intake_id, "BLOCKED")
+                .await
+                .unwrap();
+            // An unrelated terminal block is not revived.
+            let (fixture_other, app_other, _calls_other, other_intake_id) =
+                autonomous_autopilot_fixture("autopilot-unrelated-block").await;
+            let other = fixture_other
+                .app
+                .db
+                .intake_request(&other_intake_id)
+                .await
+                .unwrap();
+            fixture_other
+                .app
+                .db
+                .block_lead_request(
+                    &other.lead_request_id,
+                    "autopilot: intake conflict ENVIRONMENT_PLAN_REQUIRED: owner decision required",
+                )
+                .await
+                .unwrap();
+            let recovered = fixture
+                .app
+                .db
+                .recover_autopilot_missing_artifact_blocks()
+                .await
+                .unwrap();
+            assert_eq!(recovered, 1);
+            let lead = fixture
+                .app
+                .db
+                .lead_request(&request.lead_request_id)
+                .await
+                .unwrap();
+            assert_eq!(lead.state, factory_native::lead::LeadRequestState::Ready);
+            assert!(lead.failure_reason.is_none());
+            let operation = fixture
+                .app
+                .db
+                .agentic_operation_for_request(&intake_id)
+                .await
+                .unwrap();
+            assert_eq!(operation.status, "QUEUED");
+            assert_eq!(
+                fixture_other
+                    .app
+                    .db
+                    .lead_request(&other.lead_request_id)
+                    .await
+                    .unwrap()
+                    .state,
+                factory_native::lead::LeadRequestState::Blocked
+            );
+            run_autopilot_inner(&app, &intake_id)
+                .await
+                .expect("the recovered request prepares and starts without an operator click");
+            assert!(
+                fixture
+                    .app
+                    .db
+                    .intake_request(&intake_id)
+                    .await
+                    .unwrap()
+                    .campaign_id
+                    .is_some()
+            );
+
+            app.db.close().await;
+            fixture.app.db.close().await;
+            let _ = std::fs::remove_file(fixture.path);
+            let _ = std::fs::remove_dir_all(fixture.repository);
+            app_other.db.close().await;
+            fixture_other.app.db.close().await;
+            let _ = std::fs::remove_file(fixture_other.path);
+            let _ = std::fs::remove_dir_all(fixture_other.repository);
         }
 
         #[cfg(feature = "test-support")]

@@ -580,6 +580,37 @@ mod tests {
     }
 
     #[test]
+    fn delegated_requires_openspec_only_when_project_policy_requests_it() {
+        let policy = PlanningWorkflowPolicy {
+            openspec_required: true,
+            ..PlanningWorkflowPolicy::default()
+        };
+        let delegated = required_artifacts_for(PlanningLane::Delegated, &policy);
+        assert!(delegated.contains(&PlanningArtifactKind::Spec));
+        assert!(delegated.contains(&PlanningArtifactKind::Stack));
+        assert!(delegated.contains(&PlanningArtifactKind::Architecture));
+        assert!(delegated.contains(&PlanningArtifactKind::OpenSpec));
+        assert!(openspec_required_for(PlanningLane::Delegated, &policy));
+
+        // Direct and Repair never acquire OpenSpec from the policy flag; only
+        // explicit required_artifacts entries could add it there.
+        assert!(
+            !required_artifacts_for(PlanningLane::Direct, &policy)
+                .contains(&PlanningArtifactKind::OpenSpec)
+        );
+        assert!(
+            !required_artifacts_for(PlanningLane::Repair, &policy)
+                .contains(&PlanningArtifactKind::OpenSpec)
+        );
+
+        let default_policy = PlanningWorkflowPolicy::default();
+        assert!(
+            !required_artifacts_for(PlanningLane::Delegated, &default_policy)
+                .contains(&PlanningArtifactKind::OpenSpec)
+        );
+    }
+
+    #[test]
     fn plan_review_is_required_for_every_lane() {
         for lane in [
             PlanningLane::Direct,
