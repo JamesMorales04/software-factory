@@ -12,7 +12,9 @@ proposal from frozen intent, evidence and existing spec revisions.
   it silently.
 - Express requirements in `requirements` with `statement`, `workUnitId`,
   `acceptance` and `negative` cases; Core derives stable requirement and
-  assertion identities.
+  assertion identities. Every requirement `statement` MUST use uppercase RFC
+  2119 normative wording (`MUST` or `SHALL`); lowercase "must" is invalid and
+  causes strict OpenSpec validation warnings.
 - Reference existing implementations and constraints by placing exact evidence
   refs/hashes inline in `statement`, `assumptions` or `risks` where relevant;
   the schema has no separate evidence field. Do not invent facts about the

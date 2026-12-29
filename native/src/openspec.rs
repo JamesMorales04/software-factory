@@ -519,6 +519,12 @@ pub fn validate_change(change: &OpenSpecChange) -> Result<(), OpenSpecError> {
             MAX_REQUIREMENT_STATEMENT_CHARS,
             true,
         )?;
+        if !crate::agentic::has_uppercase_rfc2119_normative(&requirement.statement) {
+            return Err(OpenSpecError::InvalidChange(format!(
+                "requirement {} statement must include uppercase RFC 2119 MUST or SHALL",
+                requirement.id
+            )));
+        }
         validate_list(
             "requirement acceptance",
             &requirement.acceptance,
@@ -2224,6 +2230,14 @@ mod tests {
         assert!(first.tasks.contains("| REQ-001 | 1.1 |"));
         assert!(first.tasks.contains("| REQ-002 | 1.2 |"));
         assert!(validate_artifacts(&first).is_ok());
+    }
+
+    #[test]
+    fn rendering_rejects_requirement_without_uppercase_normative_keyword() {
+        let mut change = sample_change();
+        change.requirements[0].statement = "The validator must reject invalid input.".into();
+        let error = render(&change).expect_err("lowercase must is rejected");
+        assert!(error.to_string().contains("MUST or SHALL"), "{error}");
     }
 
     #[test]

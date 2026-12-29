@@ -26,6 +26,9 @@ only compiled read-only tools.
 2. Write observable `requirements` entries with `statement`, `workUnitId`
    (referencing a validated WorkGraph unit when one exists), `acceptance` and
    `negative` cases. Core derives stable requirement and assertion identities.
+   Every requirement `statement` MUST contain at least one uppercase RFC 2119
+   normative keyword (`MUST` or `SHALL`); lowercase "must" is rejected by Core
+   validation and fails strict OpenSpec validation.
 3. Ground `statement`, `assumptions` and `risks` in frozen facts and include
    exact evidence refs/hashes inline in those text fields where helpful; the
    schema has no separate evidence field.

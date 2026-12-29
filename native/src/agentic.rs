@@ -1760,6 +1760,16 @@ pub struct FrozenAssertion {
 pub const MAX_SPEC_REQUIREMENTS: usize = 4_096;
 pub const MAX_SPEC_CASES: usize = 1_024;
 
+/// True when a normative requirement statement contains an uppercase RFC 2119
+/// keyword (`MUST` or `SHALL`) as a standalone token. OpenSpec strict
+/// validation warns on lowercase/missing normative wording, so Core enforces
+/// the exact uppercase form at compilation instead of publishing a warning.
+pub fn has_uppercase_rfc2119_normative(statement: &str) -> bool {
+    statement
+        .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .any(|token| matches!(token, "MUST" | "SHALL"))
+}
+
 /// Deterministic spec compilation. Requirement, assertion and check
 /// identities are derived from position and revision, never from model text.
 /// Every requirement must carry observable acceptance and negative cases.
@@ -1780,6 +1790,11 @@ pub fn compile_spec(draft: &SpecDraftModel, revision: u32) -> Result<FrozenSpec,
         let number = index + 1;
         if requirement.statement.trim().is_empty() || requirement.statement.len() > 2_000 {
             return Err(format!("requirement {number} statement is invalid"));
+        }
+        if !has_uppercase_rfc2119_normative(&requirement.statement) {
+            return Err(format!(
+                "requirement {number} statement must include uppercase RFC 2119 MUST or SHALL"
+            ));
         }
         if requirement.acceptance.is_empty() || requirement.acceptance.len() > MAX_SPEC_CASES {
             return Err(format!(
@@ -2231,7 +2246,7 @@ mod tests {
         SpecDraftModel {
             summary: "Bounded calendar validation".into(),
             requirements: vec![SpecRequirementDraft {
-                statement: "Invalid dates are rejected.".into(),
+                statement: "Invalid dates MUST be rejected.".into(),
                 work_unit_id: "a".into(),
                 acceptance: vec!["2025-13-01 is rejected".into()],
                 negative: vec!["2024-02-29 is accepted".into()],
@@ -2258,6 +2273,18 @@ mod tests {
         assert_eq!(frozen.spec_sha256, again.spec_sha256);
         let revision = compile_spec(&spec_draft(), 2).unwrap();
         assert_ne!(frozen.spec_sha256, revision.spec_sha256);
+    }
+
+    #[test]
+    fn spec_compilation_requires_uppercase_rfc2119_normative_statement() {
+        let mut draft = spec_draft();
+        draft.requirements[0].statement = "Invalid dates must be rejected.".into();
+        let error = compile_spec(&draft, 1).unwrap_err();
+        assert!(error.contains("MUST or SHALL"), "{error}");
+        draft.requirements[0].statement = "Invalid dates are rejected.".into();
+        assert!(compile_spec(&draft, 1).is_err());
+        draft.requirements[0].statement = "Invalid dates SHALL be rejected.".into();
+        assert!(compile_spec(&draft, 1).is_ok());
     }
 
     #[test]

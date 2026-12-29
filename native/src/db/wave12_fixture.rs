@@ -669,7 +669,8 @@ impl Database {
         let draft = SpecDraftModel {
             summary: words(objective, 400),
             requirements: vec![SpecRequirementDraft {
-                statement: "The Office shows the exact plan revision and review controls.".into(),
+                statement: "The Office MUST show the exact plan revision and review controls."
+                    .into(),
                 work_unit_id: graph
                     .units
                     .first()

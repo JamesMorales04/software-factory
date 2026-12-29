@@ -3004,7 +3004,7 @@ mod tests {
         let draft_model = crate::agentic::SpecDraftModel {
             summary: "Bounded validator".into(),
             requirements: vec![crate::agentic::SpecRequirementDraft {
-                statement: "Invalid input is rejected.".into(),
+                statement: "Invalid input MUST be rejected.".into(),
                 work_unit_id: graph
                     .units
                     .first()

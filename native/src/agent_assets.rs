@@ -24,7 +24,7 @@ pub const AGENT_ASSET_REVISION: &str = "agent-assets.v1";
 /// SHA-256 of the sorted `path<TAB>sha256` manifest of all code-owned assets.
 /// `assert_contract()` fails closed when an asset changes without updating it.
 pub const CODE_OWNED_MANIFEST_SHA256: &str =
-    "7bcd584683b594b33a7fc9a53a94a84a2bd9894c72e306721c6571ddcf7daa43";
+    "8e10921d8dac707df67f50cbb416da1f081bae5ec43906ca5503b014cbc3fe8b";
 
 pub const MAX_COMMON_PROMPT_BYTES: usize = 24 * 1024;
 pub const MAX_PROMPT_BYTES: usize = 32 * 1024;

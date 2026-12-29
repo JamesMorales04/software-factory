@@ -2372,7 +2372,7 @@ mod tests {
         serde_json::to_string(&SpecDraftModel {
             summary: "bounded change".into(),
             requirements: vec![SpecRequirementDraft {
-                statement: "the module exposes the operation".into(),
+                statement: "the module MUST expose the operation".into(),
                 work_unit_id: work_unit_id.into(),
                 acceptance: vec!["the operation succeeds".into()],
                 negative: vec!["an invalid input is rejected".into()],

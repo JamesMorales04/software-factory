@@ -1515,7 +1515,7 @@ mod tests {
         serde_json::to_string(&SpecDraftModel {
             summary: "bounded change".into(),
             requirements: vec![SpecRequirementDraft {
-                statement: "the module prepares a campaign".into(),
+                statement: "the module MUST prepare a campaign".into(),
                 work_unit_id: "unit-1".into(),
                 acceptance: vec!["preparation succeeds".into()],
                 negative: vec!["an invalid route is rejected".into()],

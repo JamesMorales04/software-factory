@@ -20,6 +20,8 @@ constraints and open questions.
    without drift.
 2. Write `requirements` with `statement`, `workUnitId`, `acceptance` and
    `negative` cases; Core derives stable requirement and assertion identities.
+   Every requirement `statement` MUST contain uppercase RFC 2119 `MUST` or
+   `SHALL`; lowercase "must" is invalid.
 3. Attach evidence refs/hashes inline in `statement`, `assumptions` and
    `risks` where relevant; there is no separate evidence field.
 4. Record ambiguities and open questions in `assumptions`/`risks` rather than

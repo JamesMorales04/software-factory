@@ -2,7 +2,7 @@
   "summary": "Observable formal requirements for the deterministic fixture.",
   "requirements": [
     {
-      "statement": "Unit unit-1 exposes the frozen observable behavior.",
+      "statement": "Unit unit-1 MUST expose the frozen observable behavior.",
       "workUnitId": "unit-1",
       "acceptance": [
         "The frozen functional check passes."
