@@ -1,0 +1,350 @@
+{
+  "schema": "factory.phase2-formal-campaign.v1",
+  "startedAt": "2026-12-29T01:25:36.282Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+  "assertions": {
+    "changes_requested_ui": "PASS",
+    "reject_ui": "PASS",
+    "owner_approval_recorded_promptly": "PASS",
+    "campaign_started_after_environment": "PASS",
+    "prepare_role_runtime_ui": "PASS",
+    "gate_accepted": "PASS",
+    "request_completed": "PASS",
+    "six_independent_reviewer_receipts": "PASS",
+    "openspec_archive_ui": "PASS",
+    "no_browser_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-preview-changes-requested-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-preview-changes-requested-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-rejected-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-rejected-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-approved-queued-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-approved-queued-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-runtime-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-runtime-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-openspec-archived-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-openspec-archived-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-gate-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-gate-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-reviewers-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-reviewers-390.png"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "changesDecision": {
+    "httpStatus": 200,
+    "latencyMs": 54,
+    "reviewRecorded": true,
+    "status": "CHANGES_REQUESTED"
+  },
+  "rejectDecision": {
+    "httpStatus": 200,
+    "latencyMs": 50,
+    "reviewRecorded": true,
+    "status": "REJECTED"
+  },
+  "approveDecision": {
+    "httpStatus": 200,
+    "latencyMs": 51,
+    "reviewRecorded": true,
+    "status": "OWNER_APPROVED",
+    "environmentBlocked": false,
+    "environmentReviewPending": null
+  },
+  "campaignId": "cbfd75c9-5366-4475-b781-03b0400790eb",
+  "environmentWaitMs": 1321674,
+  "candidateId": "19932f42-0236-49f4-8533-64b361c14358",
+  "candidateCommit": "5aa504eea9c031510e4bd5fb42de577ccb20d89b",
+  "gate": {
+    "outcome": "ACCEPTED",
+    "decidedAt": "2026-12-29T02:00:41.557190264+00:00",
+    "reasons": [
+      "independent executed evidence accepts exact candidate"
+    ]
+  },
+  "receipts": {
+    "verifier": [
+      {
+        "receipt_id": "f302cb50-64cf-4e2c-9bed-8425ca9ddc49",
+        "result": "PASS",
+        "evidence": "EXECUTED"
+      }
+    ],
+    "reviewer": [
+      {
+        "receipt_id": "verdict-c16b2027-47ea-41cd-a233-6e08e5ea2152",
+        "reviewer_role": "FUNCTIONAL",
+        "principal_id": "reviewer-process:functional",
+        "result": "PASS",
+        "evidence": "EXECUTED"
+      },
+      {
+        "receipt_id": "verdict-d7924c75-8483-431e-a9d6-ac9ea79939ed",
+        "reviewer_role": "ARCHITECTURE",
+        "principal_id": "reviewer-process:architecture",
+        "result": "PASS",
+        "evidence": "EXECUTED"
+      },
+      {
+        "receipt_id": "verdict-bccb1c61-32c1-4829-8898-a58eedfe43a2",
+        "reviewer_role": "CODE_QUALITY",
+        "principal_id": "reviewer-process:code_quality",
+        "result": "PASS",
+        "evidence": "EXECUTED"
+      },
+      {
+        "receipt_id": "verdict-930fa62e-f7e5-490f-9f4f-97d24b56e7f9",
+        "reviewer_role": "SECURITY",
+        "principal_id": "reviewer-process:security",
+        "result": "PASS",
+        "evidence": "EXECUTED"
+      },
+      {
+        "receipt_id": "verdict-4a960e62-61f1-48d6-b9d3-512ad452066f",
+        "reviewer_role": "TESTING",
+        "principal_id": "reviewer-process:testing",
+        "result": "PASS",
+        "evidence": "EXECUTED"
+      },
+      {
+        "receipt_id": "verdict-2f30b2d0-6481-45c0-bfea-28b9f93b2393",
+        "reviewer_role": "OPERABILITY",
+        "principal_id": "reviewer-process:operability",
+        "result": "PASS",
+        "evidence": "EXECUTED"
+      }
+    ]
+  },
+  "reviewerEvidence": {
+    "assignedPrincipals": [
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:functional",
+        "provider": "opencode-go",
+        "role": "FUNCTIONAL"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:architecture",
+        "provider": "opencode-go",
+        "role": "ARCHITECTURE"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:code_quality",
+        "provider": "opencode-go",
+        "role": "CODE_QUALITY"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:security",
+        "provider": "opencode-go",
+        "role": "SECURITY"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:testing",
+        "provider": "opencode-go",
+        "role": "TESTING"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:operability",
+        "provider": "opencode-go",
+        "role": "OPERABILITY"
+      }
+    ],
+    "independentReviewerCount": 6,
+    "receipts": [
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:functional",
+        "receiptId": "verdict-c16b2027-47ea-41cd-a233-6e08e5ea2152",
+        "result": "PASS",
+        "role": "FUNCTIONAL"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:architecture",
+        "receiptId": "verdict-d7924c75-8483-431e-a9d6-ac9ea79939ed",
+        "result": "PASS",
+        "role": "ARCHITECTURE"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:code_quality",
+        "receiptId": "verdict-bccb1c61-32c1-4829-8898-a58eedfe43a2",
+        "result": "PASS",
+        "role": "CODE_QUALITY"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:security",
+        "receiptId": "verdict-930fa62e-f7e5-490f-9f4f-97d24b56e7f9",
+        "result": "PASS",
+        "role": "SECURITY"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:testing",
+        "receiptId": "verdict-4a960e62-61f1-48d6-b9d3-512ad452066f",
+        "result": "PASS",
+        "role": "TESTING"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:operability",
+        "receiptId": "verdict-2f30b2d0-6481-45c0-bfea-28b9f93b2393",
+        "result": "PASS",
+        "role": "OPERABILITY"
+      }
+    ],
+    "requiredReviewerCount": 6,
+    "requiredRoles": [
+      "FUNCTIONAL",
+      "ARCHITECTURE",
+      "CODE_QUALITY",
+      "SECURITY",
+      "TESTING",
+      "OPERABILITY"
+    ]
+  },
+  "runtimeSessions": [
+    {
+      "sessionId": "session-aaa9d1ba-094c-4f81-a616-77e76e883626",
+      "role": "implementer",
+      "identityId": "implementer:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:implementer:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-c6d67de9-2e08-4348-a0b2-ea9059b1dbb3",
+      "role": "lead",
+      "identityId": "lead:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:lead:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-dd896294-d242-44ed-ab83-1c2b326d1d94",
+      "role": "operation_manager",
+      "identityId": "operation_manager:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:operation_manager:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-fc09f385-3c7b-4102-ac29-3ebbac44799f",
+      "role": "planner",
+      "identityId": "planner:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:planner:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-1f9cdd15-cd8c-4242-bcc0-9304b0291205",
+      "role": "reviewer",
+      "identityId": "reviewer-specialization:functional",
+      "principalId": "reviewer-process:functional",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "functional",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-07f1fbc4-a754-4f9d-a956-1b5ef7c3abc4",
+      "role": "reviewer",
+      "identityId": "reviewer-specialization:architecture",
+      "principalId": "reviewer-process:architecture",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "architecture",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-f7ea73f5-1793-45aa-9d9f-dad366b603d7",
+      "role": "reviewer",
+      "identityId": "reviewer-specialization:code_quality",
+      "principalId": "reviewer-process:code_quality",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "code_quality",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-12258272-39a5-46ed-880c-59c8e52df02e",
+      "role": "reviewer",
+      "identityId": "reviewer-specialization:security",
+      "principalId": "reviewer-process:security",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "security",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-f842e011-d8ed-4bcc-b251-666ed16653a3",
+      "role": "reviewer",
+      "identityId": "reviewer-specialization:testing",
+      "principalId": "reviewer-process:testing",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "testing",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-8bea7bb5-ec82-47f3-9093-081e2c23dfe2",
+      "role": "reviewer",
+      "identityId": "reviewer-specialization:operability",
+      "principalId": "reviewer-process:operability",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "operability",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-d48c9ac8-7966-460c-8e5a-3235d6cf8c67",
+      "role": "spec_manager",
+      "identityId": "spec_manager:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:spec_manager:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-a9f4f2ab-8da1-46c6-875e-11b3254f64c7",
+      "role": "triage",
+      "identityId": "triage:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:triage:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    }
+  ],
+  "openspecBeforeArchive": {
+    "changeId": "request-9c489d821f9c4f96",
+    "revision": 1,
+    "validated": true,
+    "archived": false
+  },
+  "openspecAfterArchive": {
+    "changeId": "request-9c489d821f9c4f96",
+    "revision": 1,
+    "validated": true,
+    "archived": true
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-29T02:00:53.366Z"
+}

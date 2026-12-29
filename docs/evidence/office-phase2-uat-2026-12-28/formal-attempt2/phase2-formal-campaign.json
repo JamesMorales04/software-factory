@@ -1,0 +1,47 @@
+{
+  "schema": "factory.phase2-formal-campaign.v1",
+  "startedAt": "2026-12-28T23:24:19.262Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "requestId": "fed5a8dd-eb17-4bb5-a767-9eb1ed5e4200",
+  "assertions": {
+    "changes_requested_ui": "PASS",
+    "reject_ui": "PASS",
+    "owner_approval_recorded_promptly": "PASS",
+    "campaign_started_after_environment": "PASS",
+    "prepare_role_runtime_ui": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-preview-changes-requested-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-preview-changes-requested-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-rejected-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-rejected-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-approved-queued-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-approved-queued-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-runtime-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-runtime-390.png"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "changesDecision": {
+    "httpStatus": 200,
+    "latencyMs": 57,
+    "reviewRecorded": true,
+    "status": "CHANGES_REQUESTED"
+  },
+  "rejectDecision": {
+    "httpStatus": 200,
+    "latencyMs": 50,
+    "reviewRecorded": true,
+    "status": "REJECTED"
+  },
+  "approveDecision": {
+    "httpStatus": 200,
+    "latencyMs": 64,
+    "reviewRecorded": true,
+    "status": "OWNER_APPROVED",
+    "environmentBlocked": false,
+    "environmentReviewPending": null
+  },
+  "campaignId": "08fa45a4-8a92-41bf-99af-f54fc348e545",
+  "environmentWaitMs": 1438619
+}

@@ -1,0 +1,38 @@
+{
+  "schema": "factory.phase2-profile-autostart.v1",
+  "startedAt": "2026-12-28T21:49:24.494Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "profiles": [
+    {
+      "id": "c81544ba-1e72-4846-bfeb-7590ef637d41",
+      "name": "UAT Independent Six",
+      "action": "already enabled",
+      "revision": 2,
+      "contentHash": "b3053b565ce1315148338de429f09abf4777d583c76d277bd9e0ec8437c479f5"
+    },
+    {
+      "id": "b6761bec-1ec2-4291-9f71-f9db77f577da",
+      "name": "UAT Combined",
+      "action": "enabled R0 autoStart via UI",
+      "revisionBefore": 1,
+      "revisionAfter": 2,
+      "contentHash": "eaaaabdd151505f3882a75d9e9ee49f2bb7d66cedc26b170764df5253a4cc351",
+      "reviewPolicy": {
+        "minimumMode": "COMBINED",
+        "requiredSpecializations": []
+      }
+    }
+  ],
+  "assertions": {
+    "profiles_autostart_ui": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-profile-uat-combined-saved-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-profile-uat-combined-saved-390.png"
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedRequests": [],
+  "result": "PASS",
+  "finishedAt": "2026-12-28T21:49:27.191Z"
+}

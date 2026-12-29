@@ -1,0 +1,28 @@
+{
+  "schema": "factory.phase2-formal-autonomy-exception.v1",
+  "startedAt": "2026-12-28T22:51:00Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "requestId": "b1a925b0-a18b-4cd0-a15d-f70555db522d",
+  "campaignId": "7cdaceb6-35b9-48c2-b1c3-ab61ed93cc40",
+  "requestState": "EXECUTING",
+  "exceptions": [
+    {
+      "id": "9e3d8dd3-db53-4ad2-a914-ff72960d3bbd",
+      "effect": "public_contracts",
+      "kind": "RESERVED_ACTION",
+      "status": "APPROVED",
+      "draftDigest": "c511adfbdf490b16821e9fda137c8e6c9de294ca6ec037861831d46f2dee64a1",
+      "rationale": "Autonomous start of reserved matter public_contracts requires an explicit Owner exception bound to this request",
+      "decidedBy": "local-owner",
+      "decidedAt": "2026-12-28T22:51:53.226212316+00:00",
+      "decisionReason": "Phase 2 UAT owner approval: exact request-scoped public API discount policy exception reviewed and approved."
+    }
+  ],
+  "assertions": {
+    "exception_approved_via_request_ui": "PASS",
+    "request_resumed": "PASS"
+  },
+  "result": "PASS",
+  "note": "Approved by clicking Approve exact exception in RequestWorkspace (autonomy-exceptions-panel); the harness response URL matcher used the wrong path and timed out after the mutation had already succeeded.",
+  "finishedAt": "2026-12-28T22:52:44.408955+00:00"
+}

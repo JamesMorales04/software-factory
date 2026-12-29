@@ -1,0 +1,19 @@
+{
+  "schema": "factory.phase2-await-exception.v1",
+  "requestId": "fed5a8dd-eb17-4bb5-a767-9eb1ed5e4200",
+  "startedAt": "2026-12-28T23:37:13.148Z",
+  "assertions": {
+    "exception_approved_ui": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-exception-approved-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-exception-approved-390.png"
+  ],
+  "pageErrors": [],
+  "exceptionId": "f95889f4-7eba-4d2b-a012-d31b099d7753",
+  "effect": "public_contracts",
+  "httpStatus": 200,
+  "requestStateAfter": "PLAN_READY",
+  "result": "PASS",
+  "finishedAt": "2026-12-28T23:48:23.795Z"
+}

@@ -1,0 +1,254 @@
+{
+  "schema": "factory.phase2-combined.v1",
+  "startedAt": "2026-12-29T02:24:23.860Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "objective": "Fix the failing discount calculation in src/pricing.rs so a 10% discount is applied once, and run the existing Rust test suite.",
+  "assertions": {
+    "project_openspec_disabled_ui": "PASS",
+    "frozen_plan_requested_combined": "PASS",
+    "campaign_started": "PASS",
+    "prepare_role_runtime_ui": "PASS",
+    "combined_reviewer_single_session": "PASS",
+    "reviewer_mode_combined": "PASS",
+    "combined_reviewer_evidence_projected": "PASS",
+    "gate_accepted": "PASS",
+    "request_completed": "PASS",
+    "no_browser_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-combined-request-created-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-combined-request-created-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-combined-runtime-prepared-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-combined-runtime-prepared-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-combined-gate-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-combined-gate-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-combined-reviewers-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-combined-reviewers-390.png"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "requestId": "ed9c2849-4f42-4b84-9b41-9730eae0423d",
+  "plan": {
+    "revision": 1,
+    "sha256": "e6dec190667f9c6de1dd6e5b9a9830e8a3d72406b4d707c801043fcf160bd709",
+    "lane": "DELEGATED",
+    "reviewPlan": {
+      "requestedMode": "COMBINED",
+      "requiredSpecializations": [
+        {
+          "evidenceRefs": [
+            "src/pricing.rs"
+          ],
+          "rationale": "Verify the discount is applied exactly once and the intended pricing behavior is preserved.",
+          "specialization": "functional"
+        },
+        {
+          "evidenceRefs": [
+            "src/pricing.rs",
+            "Cargo.toml"
+          ],
+          "rationale": "Confirm the fix remains localized to the pricing module and does not alter broader module boundaries.",
+          "specialization": "architecture"
+        },
+        {
+          "evidenceRefs": [
+            "src/pricing.rs"
+          ],
+          "rationale": "Check that the Rust change is minimal, clear, and consistent with existing code.",
+          "specialization": "code_quality"
+        },
+        {
+          "evidenceRefs": [
+            "Cargo.toml",
+            "Cargo.lock"
+          ],
+          "rationale": "Verify the existing Rust test suite is run and the corrected discount behavior is covered without regressions.",
+          "specialization": "testing"
+        }
+      ]
+    },
+    "reviewerPlan": {
+      "independentPrincipals": true,
+      "required": [
+        "FUNCTIONAL",
+        "ARCHITECTURE",
+        "CODE_QUALITY",
+        "TESTING"
+      ],
+      "roles": [
+        "FUNCTIONAL",
+        "ARCHITECTURE",
+        "CODE_QUALITY",
+        "TESTING"
+      ]
+    },
+    "reviewStatus": null
+  },
+  "campaignId": "b1513ce3-29cf-4a66-85a9-fe84a3456007",
+  "candidateId": "f9b184b2-3d6a-43a7-97f0-b1f3b10afd5b",
+  "candidateCommit": "7a4fc7682e1c8c56ca6d7db2a1d57a6e8a0edb71",
+  "gate": {
+    "outcome": "ACCEPTED",
+    "decidedAt": "2026-12-29T02:59:02.082243365+00:00",
+    "reasons": [
+      "independent executed evidence accepts exact candidate"
+    ]
+  },
+  "receipts": {
+    "verifier": [
+      {
+        "receipt_id": "6aba8491-f08e-4dee-8e45-e20ca2b035ea",
+        "result": "PASS",
+        "evidence": "EXECUTED"
+      }
+    ],
+    "reviewer": []
+  },
+  "runtimeSessions": [
+    {
+      "sessionId": "session-076ae9aa-8d06-4fb2-a712-8b3ebfb636de",
+      "role": "implementer",
+      "identityId": "implementer:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:implementer:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-b38371db-ad43-4de1-b521-86fb87f25945",
+      "role": "lead",
+      "identityId": "lead:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:lead:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-5314a7f7-3606-4f82-9423-cb5c87dc13fa",
+      "role": "operation_manager",
+      "identityId": "operation_manager:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:operation_manager:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-3fed4a56-a355-4eaf-8080-8047bacccff0",
+      "role": "planner",
+      "identityId": "planner:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:planner:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-3b830acf-8df2-45a7-8cae-2d082ce4d3f9",
+      "role": "reviewer",
+      "identityId": "reviewer-specialization:combined",
+      "principalId": "reviewer-process",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "COMBINED",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-a1c1f3ef-b61b-4c3a-8af4-ce812ade3a45",
+      "role": "spec_manager",
+      "identityId": "spec_manager:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:spec_manager:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    },
+    {
+      "sessionId": "session-8716775f-6ff9-4a7e-b31b-6fe4827baad8",
+      "role": "triage",
+      "identityId": "triage:21fef9be-351d-4dfb-8b67-381af8079418",
+      "principalId": "identity:triage:21fef9be-351d-4dfb-8b67-381af8079418",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "state": "ACTIVE"
+    }
+  ],
+  "reviewerSessions": [
+    {
+      "sessionId": "session-3b830acf-8df2-45a7-8cae-2d082ce4d3f9",
+      "role": "reviewer",
+      "identityId": "reviewer-specialization:combined",
+      "principalId": "reviewer-process",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "COMBINED",
+      "state": "ACTIVE"
+    }
+  ],
+  "handoffs": [],
+  "reviewerEvidence": {
+    "assignedPrincipals": [
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process",
+        "provider": "opencode-go",
+        "role": "FUNCTIONAL"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process",
+        "provider": "opencode-go",
+        "role": "ARCHITECTURE"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process",
+        "provider": "opencode-go",
+        "role": "CODE_QUALITY"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process",
+        "provider": "opencode-go",
+        "role": "TESTING"
+      }
+    ],
+    "independentReviewerCount": 1,
+    "receipts": [
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process",
+        "receiptId": "verdict-c229707b-e51b-41c1-8aac-17ff477b9edb",
+        "result": "PASS",
+        "role": "FUNCTIONAL"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process",
+        "receiptId": "verdict-c229707b-e51b-41c1-8aac-17ff477b9edb",
+        "result": "PASS",
+        "role": "ARCHITECTURE"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process",
+        "receiptId": "verdict-c229707b-e51b-41c1-8aac-17ff477b9edb",
+        "result": "PASS",
+        "role": "CODE_QUALITY"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process",
+        "receiptId": "verdict-c229707b-e51b-41c1-8aac-17ff477b9edb",
+        "result": "PASS",
+        "role": "TESTING"
+      }
+    ],
+    "requiredReviewerCount": 4,
+    "requiredRoles": [
+      "FUNCTIONAL",
+      "ARCHITECTURE",
+      "CODE_QUALITY",
+      "TESTING"
+    ]
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-29T02:59:08.259Z"
+}

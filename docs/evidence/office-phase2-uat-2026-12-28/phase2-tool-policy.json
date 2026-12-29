@@ -1,0 +1,39 @@
+{
+  "schema": "factory.phase2-tool-policy.v1",
+  "startedAt": "2026-12-28T21:45:48.661Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "assertions": {
+    "owner_only_locked_ui": "PASS",
+    "policy_save_ui": "PASS",
+    "policy_audit": "PASS",
+    "policy_reload": "PASS",
+    "gateway_disabled_truthful": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-tool-policy-saved-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-tool-policy-saved-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-runtime-tool-gateway-disabled-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-runtime-tool-gateway-disabled-390.png"
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedRequests": [],
+  "policyBefore": {
+    "revision": 3,
+    "maxReplansBeforeEscalation": null
+  },
+  "policyAfter": {
+    "revision": 4,
+    "maxReplansBeforeEscalation": 7,
+    "reason": "Phase 2 UAT tool policy save/audit verification"
+  },
+  "savedNotice": null,
+  "auditStatus": 200,
+  "auditCount": 1,
+  "auditReasonPresent": true,
+  "gateway": {
+    "enabled": false
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-28T21:45:54.645Z"
+}

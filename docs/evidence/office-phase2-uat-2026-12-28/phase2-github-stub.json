@@ -1,0 +1,129 @@
+{
+  "schema": "factory.phase2-github-stub.v1",
+  "startedAt": "2026-12-29T00:18:05.746Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "scope": "local loopback GitHub stub; no external GitHub write or real credential",
+  "ids": {
+    "project": "21fef9be-351d-4dfb-8b67-381af8079418",
+    "campaign": "663adc1f-0cce-4b2d-8eab-4b9554032d6c",
+    "candidate": "1c1bac09-ee80-43ea-896f-0e447fc28e8f",
+    "candidateSha": "2512ecd1627c83d9ae130846085c83ed64b47016"
+  },
+  "assertions": {
+    "github_connect_ui": "PASS",
+    "github_bind_ui": "PASS",
+    "issue_sync_and_detail_ui": "PASS",
+    "pr_open_ui": "PASS",
+    "pr_read_and_diff_ui": "PASS",
+    "pr_comment_ui": "PASS",
+    "pr_review_request_ui": "PASS",
+    "merge_exact_exception_approved_ui": "PASS",
+    "pr_merge_ui": "PASS",
+    "no_browser_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-connected-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-connected-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-issues-sync-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-issues-sync-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-pr-read-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-pr-read-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-merge-exception-approved-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-merge-exception-approved-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-pr-merged-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-github-pr-merged-390.png"
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedRequests": [],
+  "mergeExceptionPreexistingFromGate": {
+    "id": "97649c49-72b0-40e9-a621-1562f5b8ef7c",
+    "effect": "merge_protected_branch",
+    "digest": "9eecb0a19173f31a28f87f706f74d4e467abfc9020c9c9fd4fbb0090dc85cb6c",
+    "createdAt": "2026-12-29T00:16:10.524040680+00:00",
+    "rationale": "Delivery merge of candidate 1c1bac09-ee80-43ea-896f-0e447fc28e8f in Campaign 663adc1f-0cce-4b2d-8eab-4b9554032d6c is reserved by the project autonomy charter"
+  },
+  "mergeExceptionId": "97649c49-72b0-40e9-a621-1562f5b8ef7c",
+  "prStatusHttp": 200,
+  "prStatus": {
+    "binding": {
+      "bound_at": "2026-12-29T00:12:11.682173878+00:00",
+      "default_branch": "main",
+      "owner": "acme",
+      "project_id": "21fef9be-351d-4dfb-8b67-381af8079418",
+      "repo": "widgets",
+      "repo_full_name": "acme/widgets",
+      "repository_github_id": 42,
+      "updated_at": "2026-12-29T00:18:06.896529067+00:00"
+    },
+    "campaign_id": "663adc1f-0cce-4b2d-8eab-4b9554032d6c",
+    "candidate_commit_sha": "2512ecd1627c83d9ae130846085c83ed64b47016",
+    "candidate_id": "1c1bac09-ee80-43ea-896f-0e447fc28e8f",
+    "candidate_tree_sha": "ccf06587b3f278b72422635db1e89bb6951e41ea",
+    "checked_at": "2026-12-29T00:18:47Z",
+    "checks": {
+      "checkRuns": [
+        {
+          "app": "fixture",
+          "completedAt": "2026-12-28T00:00:00Z",
+          "conclusion": "success",
+          "detailsUrl": "",
+          "id": 1,
+          "name": "ci",
+          "startedAt": "2026-12-28T00:00:00Z",
+          "status": "completed"
+        }
+      ],
+      "checkRunsTruncated": false,
+      "combinedStatus": "success",
+      "detail": "all reported checks succeeded",
+      "fetchedAt": "2026-12-29T00:18:47Z",
+      "headSha": "2512ecd1627c83d9ae130846085c83ed64b47016",
+      "ready": true,
+      "state": "SUCCESS",
+      "statuses": [],
+      "statusesTruncated": false
+    },
+    "gate": {
+      "candidate_id": "1c1bac09-ee80-43ea-896f-0e447fc28e8f",
+      "decided_at": "2026-12-25T18:22:56.771444780+00:00",
+      "outcome": "ACCEPTED",
+      "reasons": [
+        "independent executed evidence accepts exact candidate"
+      ],
+      "reviewerReceiptIds": []
+    },
+    "gate_accepted": true,
+    "head_matches_candidate": true,
+    "merge_blocked_reasons": [
+      "pull request is closed rather than open",
+      "pull request is already merged"
+    ],
+    "merge_ready": false,
+    "project_id": "21fef9be-351d-4dfb-8b67-381af8079418",
+    "pull_request": {
+      "additions": 1,
+      "author": "octo",
+      "baseRef": "main",
+      "baseSha": "30839fe131e58eece11b4559d843ba8fd9da22ec",
+      "changedFiles": 1,
+      "comments": 1,
+      "createdAt": "2026-12-28T00:00:00Z",
+      "deletions": 0,
+      "draft": false,
+      "headRef": "factory/phase2-uat",
+      "headSha": "2512ecd1627c83d9ae130846085c83ed64b47016",
+      "htmlUrl": "https://github.com/acme/widgets/pull/42",
+      "mergeable": true,
+      "mergeableState": "clean",
+      "merged": true,
+      "number": 42,
+      "state": "closed",
+      "title": "Factory candidate",
+      "updatedAt": "2026-12-28T00:00:00Z"
+    },
+    "source": "GitHub REST read through Core; branch protection and required checks remain GitHub-authoritative"
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-29T00:18:47.099Z"
+}

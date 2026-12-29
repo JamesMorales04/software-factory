@@ -1,0 +1,32 @@
+{
+  "schema": "factory.phase2-restart-persistence.v1",
+  "startedAt": "2026-12-29T02:59:44.717Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "ids": {
+    "request": "ed9c2849-4f42-4b84-9b41-9730eae0423d",
+    "campaign": "b1513ce3-29cf-4a66-85a9-fe84a3456007",
+    "candidate": "f9b184b2-3d6a-43a7-97f0-b1f3b10afd5b"
+  },
+  "assertions": {
+    "request_completed_ui": "PASS",
+    "gate_accepted_ui": "PASS",
+    "no_browser_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-restart-request-completed-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-restart-request-completed-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-restart-gate-accepted-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-restart-gate-accepted-390.png"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "afterRestart": {
+    "requestState": "COMPLETED",
+    "campaignStatus": "AUTHORIZED",
+    "gateOutcome": "ACCEPTED",
+    "gateCandidateId": "f9b184b2-3d6a-43a7-97f0-b1f3b10afd5b",
+    "candidateCommit": "7a4fc7682e1c8c56ca6d7db2a1d57a6e8a0edb71"
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-29T02:59:50.789Z"
+}

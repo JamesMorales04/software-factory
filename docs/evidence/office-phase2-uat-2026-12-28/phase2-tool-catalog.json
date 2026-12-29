@@ -1,0 +1,28 @@
+{
+  "schema": "factory.phase2-tool-catalog.v1",
+  "startedAt": "2026-12-28T21:51:54.462Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "sourceId": "phase2-uat-source",
+  "assertions": {
+    "register_untrusted_ui": "PASS",
+    "trust_source_ui": "PASS",
+    "trust_persists_reload": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-tool-catalog-registered-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-tool-catalog-registered-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-tool-catalog-trusted-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-tool-catalog-trusted-390.png"
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedRequests": [],
+  "existedBefore": false,
+  "registered": {
+    "trusted": false,
+    "sourceKind": "MCP_SERVER"
+  },
+  "trusted": true,
+  "result": "PASS",
+  "finishedAt": "2026-12-28T21:52:10.401Z"
+}

@@ -1,0 +1,230 @@
+{
+  "schema": "factory.phase2-cancel-links.v1",
+  "flow": "cancel campaign, withdraw request, deep links",
+  "startedAt": "2026-12-28T21:43:36.696Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "assertions": {
+    "campaign_cancel": "PASS",
+    "cancel_persists_reload": "PASS",
+    "request_withdraw_and_reload": "PASS",
+    "deep_links_and_reload": "PASS",
+    "non_hash_redirect": "PASS",
+    "no_browser_errors": "PASS"
+  },
+  "ids": {
+    "cancelledCampaign": "e40cfc86-aa4b-4fa3-8fd7-80275efd7750",
+    "withdrawnRequest": "9b4d6eb9-3456-4712-91ae-17dd961874f4"
+  },
+  "deepLinks": [
+    {
+      "name": "campaign-workgraph",
+      "url": "http://127.0.0.1:8893/#/campaigns/663adc1f-0cce-4b2d-8eab-4b9554032d6c?tab=workgraph",
+      "reloadUrl": "http://127.0.0.1:8893/#/campaigns/663adc1f-0cce-4b2d-8eab-4b9554032d6c?tab=workgraph",
+      "result": "PASS"
+    },
+    {
+      "name": "campaign-agent-runtime",
+      "url": "http://127.0.0.1:8893/#/campaigns/663adc1f-0cce-4b2d-8eab-4b9554032d6c?tab=agentRuntime",
+      "reloadUrl": "http://127.0.0.1:8893/#/campaigns/663adc1f-0cce-4b2d-8eab-4b9554032d6c?tab=agentRuntime",
+      "result": "PASS"
+    },
+    {
+      "name": "settings-profiles",
+      "url": "http://127.0.0.1:8893/#/settings?tab=profiles",
+      "reloadUrl": "http://127.0.0.1:8893/#/settings?tab=profiles",
+      "result": "PASS"
+    },
+    {
+      "name": "runtime-diagnostics",
+      "url": "http://127.0.0.1:8893/#/runtime?tab=diagnostics",
+      "reloadUrl": "http://127.0.0.1:8893/#/runtime?tab=diagnostics",
+      "result": "PASS"
+    },
+    {
+      "name": "project-files",
+      "url": "http://127.0.0.1:8893/#/projects/21fef9be-351d-4dfb-8b67-381af8079418/files?ref=30839fe131e58eece11b4559d843ba8fd9da22ec&path=src&file=src%2Fpricing.rs",
+      "reloadUrl": "http://127.0.0.1:8893/#/projects/21fef9be-351d-4dfb-8b67-381af8079418/files?ref=30839fe131e58eece11b4559d843ba8fd9da22ec&path=src&file=src%2Fpricing.rs",
+      "result": "PASS"
+    },
+    {
+      "name": "director-request",
+      "url": "http://127.0.0.1:8893/#/director?request=3bc7ce85-eaab-4cda-a79c-42860525199a",
+      "reloadUrl": "http://127.0.0.1:8893/#/director?request=3bc7ce85-eaab-4cda-a79c-42860525199a",
+      "result": "PASS"
+    }
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-campaign-before-cancel.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-campaign-cancelled-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-campaign-cancelled-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-request-withdrawn-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-request-withdrawn-390.png"
+  ],
+  "cancellation": {
+    "status": "CANCELLED",
+    "effectiveStatus": "CANCELLED",
+    "runtimeStatus": 200,
+    "runtimeSummary": {
+      "sessions": [
+        {
+          "state": "CANCELLED",
+          "role": "implementer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "lead"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "operation_manager"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "planner"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "reviewer"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "spec_manager"
+        },
+        {
+          "state": "CANCELLED",
+          "role": "triage"
+        }
+      ],
+      "handoffs": [],
+      "leases": 0
+    }
+  },
+  "withdrawBeforeState": "BLOCKED",
+  "nonHashRedirectUrl": "http://127.0.0.1:8893/#/campaigns/663adc1f-0cce-4b2d-8eab-4b9554032d6c?tab=workgraph",
+  "console": {
+    "errors": [
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    "pageErrors": [],
+    "failedRequests": []
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-28T21:43:51.345Z"
+}

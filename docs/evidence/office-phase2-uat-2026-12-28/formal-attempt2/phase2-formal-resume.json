@@ -1,0 +1,43 @@
+{
+  "schema": "factory.phase2-formal-resume.v1",
+  "startedAt": "2026-12-29T00:09:06.405Z",
+  "requestId": "fed5a8dd-eb17-4bb5-a767-9eb1ed5e4200",
+  "campaignId": "08fa45a4-8a92-41bf-99af-f54fc348e545",
+  "assertions": {
+    "prepare_role_runtime_resumed": "PASS",
+    "no_assignment_validation_loop": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-resumed-runtime-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-resumed-runtime-390.png"
+  ],
+  "pageErrors": [],
+  "prepare": {
+    "status": 200,
+    "body": "{\"campaign\":\"08fa45a4-8a92-41bf-99af-f54fc348e545\",\"materialization\":{\"campaignId\":\"08fa45a4-8a92-41bf-99af-f54fc348e545\",\"graphRevision\":1,\"reused\":false,\"specRevision\":1,\"units\":[{\"attemptId\":\"781e80ac-096d-4b0a-b11d-4578c59459a3\",\"campaignId\":\"08fa45a4-8a92-41bf-99af-f54fc348e545\",\"candidateId\":null,\"createdAt\":\"2026-12-29T00:10:09.675328862+00:00\",\"dependsOn\":[],\"graphRevision\":1,\"paths\":[\"src/pricing.rs\",\"tests/pricing_discount.rs\"],\"runId\":\"2de2dabe-856d-4677-a5b1-bdaca5333ffa\",\"sequence\":0,\"specRevision\":1,\"specSha256\":\"14322271a19d2c3119aa52d4c8ae086962f522e453fc421ebabffe99ef555a9a\",\"status\":\"RUNNING\",\"unitId\":\"discount-policy-core\",\"unitSpecSha256\":\"ddfacf1859bfb98d87c51543f48365e3d12c0696c28828a9565bcddd8bdb32fd\",\"updatedAt\":\"2026-12-29T00:10:09.676573501+00:00\"},{\"attemptId\":null,\"campaignId\":\"08fa45a4-8a92-41bf-99af-f54fc348e545\",\"candidateId\":null,\"createdAt\":\"2026-12-29T00:10:09.675328862+00:00\",\"dependsOn\":[\"discount-policy-core\"],\"graphRevision\":1,\"paths\":[\"docs/discount-policy.md\",\"docs/architecture/discount-policy.md\"],\"runId\":null,\"sequence\":1,\"specRevision\":1,\"specSha256\":\"14322271a19d2c3119aa52d4c8ae086962f522e453fc421ebabffe99ef555a9a\",\"status\":\"PENDING\",\"unitId\":\"discount-policy-docs\",\"unitSpecSha256\":\"9ce5a299daef03084c1f6b8b2e9d14c9da6ca8af82cc7df2e07cf70bd4981504\",\"updatedAt\":\"2026-12-29T00:10:09.675328862+00:00\"}]},\"preparation\":{\"campaignId\":\"08fa45a4-8a92-41bf-99af-f54fc348e545\",\"handoffIds\":[\"handoff-91396f87-d050-431c-967c-ccb96eed71aa\",\"handoff-dc84c08b-944e-445f-8415-01ed23caab93\",\"handoff-cce648d7-6996-448d-8af8-2f098688ec81\"],\"operationId\":\"08fa45a4-8a92-41bf-99af-f54fc348e545\",\"plannerRoute\":{\"evidenceRef\":\"capability-probe:732e2639-c719-4257-baa6-7a623737a32a\",\"maxOutputTokens\":32768,\"model\":\"deepseek-v4.1-flash\",\"provider\":\"opencode-go\",\"role\":\"planner\",\"routeRevision\":5,\"source\":\"EXPLICIT\",\"thinking\":\"default\",\"toolPack\":\"PLANNING\",\"verificationSource\":\"CORE_CAPABILITY_PROBE\",\"verifiedAt\":\"2026-12-25T01:01:28.014084902+00:00\"},\"replayed\":false,\"specRevision\":1,\"specRoute\":{\"evidenceRef\":\"capability-probe:732e2639-c719-4257-baa6-7a623737a32a\",\"maxOutputTokens\":32768,\"model\":\"deepseek-v4.1-flash\",\"provider\":\"opencode-go\",\"role\":\"spec_manager\",\"routeRevision\":5,\"source\":\"EXPLICIT\",\"thinking\":\"default\",\"toolPack\":\"SPEC\",\"verificationSource\":\"CORE_CAPABILITY_PROBE\",\"verifiedAt\":\"2026-12-25T01:01:28.014084902+00:00\"},\"specSha256\":\"14322271a19d2c3119aa52d4c8ae086962f522e453fc421ebabffe99ef555a9a\",\"stage\":\"IMPLEMENTATION\",\"triageRoute\":{\"evidenceRef\":\"capability-probe:732e2639-c719-4257-baa6-7a623737a32a\",\"maxOutputTokens\":32768,\"model\":\"deepseek-v4.1-flash\",\"provider\":\"opencode-go\",\"role\":\"triage\",\"routeRevision\":5,\"source\":\"EXPLICIT\",\"thinking\":\"default\",\"toolPack\":\"INTAKE\",\"verificationSource\":\"CORE_CAPABILITY_PROBE\",\"verifiedAt\":\"2026-12-25T01:01:28.014084902+00:00\"},\"workGraphRevision\":1},\"supervision\":{\"appliedTransition\":null,\"disposition\":null,\"findingId\":\"finding-08fa45a4-8a92-41bf-99af-f54fc348e545\",\"handoffId\":\"handoff-9cce4e2c-c261-48ed-8e73-c419e7142555\",\"proposalId\":null,\"requiresOwner\":false},\"topology\":{\"campaignId\":\"08fa45a4-8a92-41bf-99af-f54fc348e545\",\"missingRoles\":[],\"sessionIds\":[\"session-56cacfe8-e462-4ba5-8b96-ed1e403d2ea5\",\"session-db0f4e75-989c-4ca5-98f6-d52aeb2ce910\",\"session-564ff441-e0e0-4a5b-944c-acd9eebe32c8\",\"session-285539a7-7012-403b-9dcc-ce76352a7c0c\",\"session-bfa4e858-e286-4863-ae1f-12173461e746\"]}}"
+  },
+  "tasksAfterPrepare": [
+    {
+      "unit": "discount-policy-core",
+      "status": "RUNNING",
+      "attempt": "781e80ac-096d-4b0a-b11d-4578c59459a3"
+    },
+    {
+      "unit": "discount-policy-docs",
+      "status": "PENDING"
+    }
+  ],
+  "attemptsAfterPrepare": [
+    {
+      "id": "24035a8f-48e0-460c-8e6f-c83e4cf8bdef",
+      "status": "CANCELLED"
+    },
+    {
+      "id": "781e80ac-096d-4b0a-b11d-4578c59459a3",
+      "status": "QUEUED"
+    }
+  ],
+  "claimReleaseDelta": 0,
+  "result": "PASS",
+  "finishedAt": "2026-12-29T00:10:48.818Z"
+}

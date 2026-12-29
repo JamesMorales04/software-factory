@@ -1,0 +1,11 @@
+{
+  "schema": "factory.phase2-local-access-guard.v1",
+  "checks": {
+    "bad_origin_rejected": true,
+    "identity_headers_not_trusted": true,
+    "funnel_false": true,
+    "tailscale_status_disabled_baseline": true
+  },
+  "bad_origin_status": 403,
+  "result": "PASS"
+}

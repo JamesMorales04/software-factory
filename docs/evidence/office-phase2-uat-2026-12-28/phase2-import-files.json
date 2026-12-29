@@ -1,0 +1,126 @@
+{
+  "schema": "factory.phase2-import-files.v1",
+  "flow": "local import + project files",
+  "startedAt": "2026-12-28T21:42:41.665Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "assertions": {
+    "local_folder_import": "PASS",
+    "tree_and_skipped_folder": "PASS",
+    "markdown_preview_and_source": "PASS",
+    "directory_and_source_view": "PASS",
+    "deep_link_reload": "PASS",
+    "filter": "PASS",
+    "core_project_read": "PASS",
+    "no_browser_errors": "PASS"
+  },
+  "ids": {
+    "project": "5fdbc276-df2f-479b-a6c0-ceb4b240015b",
+    "rootEntries": [
+      "README.md",
+      "src"
+    ],
+    "deepLink": "http://127.0.0.1:8893/#/projects/5fdbc276-df2f-479b-a6c0-ceb4b240015b/files?ref=fde4243b31baf6d554455f5fe3efa52025e614c5&path=src&file=src%2Fmain.ts"
+  },
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-import-project-detail-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-import-project-detail-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-project-files-tree-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-project-files-tree-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-project-files-readme-source.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-project-files-main-source-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-project-files-main-source-390.png"
+  ],
+  "project": {
+    "id": "5fdbc276-df2f-479b-a6c0-ceb4b240015b",
+    "name": "phase2-files-folder",
+    "summary": {
+      "as_of": "2026-12-28T21:42:49.500448642+00:00",
+      "campaigns": {
+        "active": [],
+        "active_count": 0,
+        "recent": [],
+        "total": 0
+      },
+      "config": {
+        "active": true,
+        "allowedPaths": [
+          "."
+        ],
+        "capabilities": [],
+        "configHash": "fff1beed4184091c86b5910df0313f655fcc8f828825a932b77d33636397734c",
+        "documentationBaseline": "none",
+        "excludedPaths": [],
+        "licensePolicy": {
+          "allowUnfree": false,
+          "allowed": [
+            "MIT",
+            "Apache-2.0",
+            "BSD-3-Clause"
+          ],
+          "denied": []
+        },
+        "planning": {
+          "maxPlanRepairAttempts": null,
+          "openspecRequired": false,
+          "requiredArtifacts": [],
+          "requiredReviewers": []
+        },
+        "platforms": [],
+        "qualityProfile": {
+          "requiredKinds": [],
+          "requiredTags": []
+        },
+        "revision": 1,
+        "updatedAt": "2026-12-28T21:42:42.204885838+00:00"
+      },
+      "github": {
+        "binding": null,
+        "connection": {
+          "configured": false,
+          "credential_fingerprint": "",
+          "detail": "GitHub is not connected",
+          "enabled": false,
+          "login": null,
+          "revision": 0,
+          "revoked_at": null,
+          "scopes": [],
+          "scopes_reported": false,
+          "updated_at": null,
+          "verified_at": null
+        },
+        "health": "NOT_APPLICABLE",
+        "sync_state": null
+      },
+      "pending_decision_count": 0,
+      "pending_decisions": [],
+      "project": {
+        "base_commit": "fde4243b31baf6d554455f5fe3efa52025e614c5",
+        "created_at": "2026-12-28T21:42:42.204706129+00:00",
+        "default_branch": "master",
+        "id": "5fdbc276-df2f-479b-a6c0-ceb4b240015b",
+        "last_activity_at": "2026-12-28T21:42:43.044325259+00:00",
+        "name": "phase2-files-folder",
+        "remote_origin": "",
+        "source_kind": "local",
+        "source_url": "",
+        "source_visibility": "",
+        "technical": {
+          "id": "5fdbc276-df2f-479b-a6c0-ceb4b240015b",
+          "identity": "f6496e1ca18746ad2958bb095397864e633a0f476cdd0076d231278aa689f4db",
+          "remote_origin": "",
+          "repository_path": "/projects/phase2-files-folder-b9481ee4cfe2-559a403f49cbd5e31b8fe9a7d1edf6308b8d1eccf50b5cf692ed94dcf141a8c7",
+          "source_key": "upload:b9481ee4cfe2c631"
+        }
+      },
+      "tooling": null
+    }
+  },
+  "refsStatus": 200,
+  "result": "PASS",
+  "finishedAt": "2026-12-28T21:42:49.511Z"
+}

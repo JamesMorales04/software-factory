@@ -1,0 +1,13 @@
+{
+  "schema": "factory.phase2-formal-finalize.v1",
+  "startedAt": "2026-12-29T00:11:03.131Z",
+  "requestId": "fed5a8dd-eb17-4bb5-a767-9eb1ed5e4200",
+  "campaignId": "08fa45a4-8a92-41bf-99af-f54fc348e545",
+  "assertions": {},
+  "screenshots": [],
+  "pageErrors": [],
+  "failedRequests": [],
+  "result": "FAIL",
+  "error": "Error: FormalSpec request COMPLETED with final candidate Gate ACCEPTED timed out after 2400000ms\n    at waitFor (file:///tmp/opencode/uat-2026-12-24/scripts/phase2_lib.mjs:84:9)\n    at async file:///tmp/opencode/uat-2026-12-24/scripts/flow_formal_finalize.mjs:25:16",
+  "finishedAt": "2026-12-29T00:51:04.421Z"
+}

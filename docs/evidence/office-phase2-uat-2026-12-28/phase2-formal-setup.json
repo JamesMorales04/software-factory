@@ -1,0 +1,400 @@
+{
+  "schema": "factory.phase2-formal-setup.v1",
+  "startedAt": "2026-12-29T01:22:47.263Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "objective": "Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use saturating integer arithmetic with consistent floor rounding for fractional cents. Add Rust unit tests covering zero percent, ten percent, one hundred percent, out-of-range percentages above 100, large subtotal values that must not overflow, and the existing boundary behavior. Preserve the existing public API where possible, keep changes inside the allowed paths, and update committed documentation with the discount rules and examples. Ensure cargo test --all-targets passes without new external dependencies or network access. Keep the change minimal and reviewable, add positive and negative acceptance coverage, and produce an architecture note explaining the single-subtraction saturating arithmetic design.",
+  "assertions": {
+    "project_openspec_ui_save": "PASS",
+    "six_frozen_reviewers_in_plan": "PASS",
+    "openspec_projection_present": "PASS",
+    "plan_review_pending_materials_ready": "PASS",
+    "no_browser_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-project-planning-saved-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-project-planning-saved-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-request-created-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-request-created-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-request-plan-review-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-request-plan-review-390.png"
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "projectConfigBefore": {
+    "revision": 13,
+    "planning": {
+      "openspecRequired": true,
+      "requiredArtifacts": [],
+      "requiredReviewers": [],
+      "maxPlanRepairAttempts": null
+    }
+  },
+  "projectConfigAfter": {
+    "revision": 14,
+    "planning": {
+      "openspecRequired": true,
+      "requiredArtifacts": [],
+      "requiredReviewers": [],
+      "maxPlanRepairAttempts": null
+    }
+  },
+  "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+  "requestStateAtReview": "AWAITING_APPROVAL",
+  "planning": {
+    "lane": "FORMAL_SPEC",
+    "review": {
+      "id": "257b4056-a9ba-4547-9beb-9b84932c0419",
+      "planRevision": 1,
+      "planSha256": "22fed5ff2b0dfff3da2f0a1b5be93fe6d3bb919f230e3c107e14a4be72ba43f7",
+      "points": 0,
+      "principalId": "core:planning",
+      "rationale": "The plan requires an authenticated owner decision under the frozen policy.",
+      "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+      "reviewedAt": "2026-12-29T01:24:35.827330231+00:00",
+      "status": "PENDING"
+    },
+    "materialsReady": true,
+    "participantPlan": {
+      "graphStale": false,
+      "missingAssignments": [],
+      "missingRoles": [],
+      "present": true,
+      "problems": [],
+      "ready": true,
+      "required": true,
+      "requiredReviewerCount": 6,
+      "requiredRoles": [
+        "FUNCTIONAL",
+        "ARCHITECTURE",
+        "CODE_QUALITY",
+        "SECURITY",
+        "TESTING",
+        "OPERABILITY"
+      ],
+      "reviewerCount": 6,
+      "reviewerRoles": [
+        "FUNCTIONAL",
+        "ARCHITECTURE",
+        "CODE_QUALITY",
+        "SECURITY",
+        "TESTING",
+        "OPERABILITY"
+      ],
+      "unexpectedRoles": [],
+      "workGraphState": "PLANNED"
+    },
+    "missingArtifacts": []
+  },
+  "plan": {
+    "revision": 1,
+    "sha256": "22fed5ff2b0dfff3da2f0a1b5be93fe6d3bb919f230e3c107e14a4be72ba43f7",
+    "lane": "FORMAL_SPEC",
+    "reviewerPlan": {
+      "independentPrincipals": true,
+      "required": [
+        "FUNCTIONAL",
+        "ARCHITECTURE",
+        "CODE_QUALITY",
+        "SECURITY",
+        "TESTING",
+        "OPERABILITY"
+      ],
+      "roles": [
+        "FUNCTIONAL",
+        "ARCHITECTURE",
+        "CODE_QUALITY",
+        "SECURITY",
+        "TESTING",
+        "OPERABILITY"
+      ]
+    },
+    "openspecRequired": true
+  },
+  "planningRaw": {
+    "artifacts": [
+      {
+        "contentJson": "{\"context\":\"Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use saturating integer arithmetic with consistent floor rounding for fractional cents. Add Rust unit tests covering zero percent, ten percent, one hundred percent, out-of-range percentages above 100, large subtotal values that must not overflow, and the existing boundary behavior. Preserve the existing public API where possible, keep changes inside the allowed paths, and update committed documentation with the discount rules and examples. Ensure cargo test --all-targets passes without new external dependencies or network access. Keep the change minimal and reviewable, add positive and negative acceptance coverage, and produce an architecture note explaining the single-subtraction saturating arithmetic design.\",\"stack\":[\"rust\"],\"components\":[\"discount-policy-implementation: Implement clamped saturating discount policy and tests\",\"discount-policy-documentation: Document discount rules and architecture rationale\"],\"boundaries\":[\"Write boundary: src/pricing.rs\",\"Write boundary: tests\",\"Write boundary: README.md\",\"Write boundary: docs\"],\"interfaces\":[\"discount-policy-implementation acceptance 1: Discount percentage is clamped to the inclusive range 0..=100 before application and the discount is applied exactly once.\",\"discount-policy-implementation acceptance 2: Calculation uses saturating integer arithmetic and consistently floors fractional-cent results.\",\"discount-policy-implementation acceptance 3: Rust tests cover zero percent, ten percent, one hundred percent, out-of-range percentages, large subtotals without overflow, and existing boundary behavior.\",\"discount-policy-implementation acceptance 4: Existing public API signatures and behavior remain source-compatible where the corrected semantics allow, with any intentional change documented.\",\"discount-policy-implementation acceptance 5: cargo test --all-targets passes without adding external dependencies or requiring network access.\",\"discount-policy-documentation acceptance 1: README.md documents the discount rules and includes examples covering normal and out-of-range percentages.\",\"discount-policy-documentation acceptance 2: An architecture note under docs explains the single-subtraction saturating arithmetic design and consistent floor rounding.\",\"discount-policy-documentation acceptance 3: Documentation does not claim unsupported public API changes, new dependencies, or behavior not implemented by the discount-policy unit.\"],\"data\":[],\"deployment\":[\"Observed deployment technology: github-actions\"],\"qualityAttributes\":[\"Deterministic checks must pass before a candidate is accepted.\",\"Every finding blocks the Quality Gate until resolved or refuted with evidence.\",\"Core remains the sole authority for scope, budgets and delivery.\"],\"risks\":[],\"tradeoffs\":[\"Prefer the smallest coherent change that satisfies the frozen plan.\"],\"adrPaths\":[\"docs/architecture/decisions/ADR-0001-existing-stack.md\"]}",
+        "contentSha256": "671c4342dc4731aac080d188987ef137be5a94e4669201e0caea348bbe91c50c",
+        "createdAt": "2026-12-29T01:24:01.392578176+00:00",
+        "kind": "ARCHITECTURE",
+        "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+        "revision": 1
+      },
+      {
+        "contentJson": "{\"existing\":[\"README.md\"],\"required\":[],\"owner\":\"Planner\"}",
+        "contentSha256": "8d31ea4ff8b18f3b637b249ff0070cc8e8f06f645a2de0907b811cfd5e6f50e1",
+        "createdAt": "2026-12-29T01:24:01.392897371+00:00",
+        "kind": "DOCUMENTATION",
+        "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+        "revision": 1
+      },
+      {
+        "contentJson": "{\"projectChecks\":[{\"id\":\"env-ci-cargo-0\",\"kind\":\"test\",\"description\":\"Run the project test suite using the discovered CI test command.\",\"command\":[\"cargo\",\"test\",\"--all-targets\"],\"expectExit\":0,\"timeoutSecs\":300,\"environmentPlanId\":null,\"environmentSpecSha256\":null}],\"unitChecks\":[],\"documentation\":{\"existing\":[\"README.md\"],\"required\":[],\"owner\":\"Planner\"},\"reviewerPlan\":{\"roles\":[\"FUNCTIONAL\",\"ARCHITECTURE\",\"CODE_QUALITY\",\"SECURITY\",\"TESTING\",\"OPERABILITY\"],\"required\":[\"FUNCTIONAL\",\"ARCHITECTURE\",\"CODE_QUALITY\",\"SECURITY\",\"TESTING\",\"OPERABILITY\"],\"independentPrincipals\":true},\"allFindingsBlock\":true}",
+        "contentSha256": "5afe94cb4e3e0124e29defdeb6accfcf29258a5646c08d7f78ff6b2180d3010b",
+        "createdAt": "2026-12-29T01:24:01.393611956+00:00",
+        "kind": "DOD",
+        "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+        "revision": 1
+      },
+      {
+        "contentJson": "{\"changeId\":\"request-9c489d821f9c4f96\",\"revision\":1,\"proposal\":\"# Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use\\n\\nChange: `request-9c489d821f9c4f96` (revision 1)\\n\\n## Why\\n\\nFrozen objective (Core context revision 1, repository /projects/project-64c775255f63f6c24caa065e, baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec, route FORMAL_SPEC): implement a formal, deterministic discount policy for the Rust pricing crate. In scope: (1) extend src/pricing.rs so an integer percentage discount is clamped to 0..=100 and applied exactly once using saturating integer arithmetic with consistent floor rounding for fractional cents; (2) add Rust unit tests covering 0%, 10%, 100%, out-of-range percentages above 100, large subtotals that must not overflow, and the existing boundary behavior; (3) update committed documentation in README.md and docs/ with the discount rules, examples, and an architecture note explaining the single-subtraction saturating arithmetic design; (4) keep cargo test --all-targets passing without new external dependencies or network access; (5) preserve the existing public API where possible and keep the change minimal and reviewable, with positive and negative acceptance coverage. Out of scope: new external dependencies or network access, changes outside projectConfig.allowedPaths (src, tests, docs, README.md, Cargo.toml), unrelated public API changes or refactors, and any behavior change not required by the discount policy. Requirements are mapped to WorkGraph units discount-policy-implementation and discount-policy-documentation.\\n\\n## What Changes\\n\\n- The discount operation in src/pricing.rs must clamp the integer percentage discount to the inclusive range 0..=100 before application, so any percentage greater than 100 behaves as 100 and any percentage less than 0 behaves as 0 (frozen objective; WorkGraph unit discount-policy-implementation; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\\n- The discount must be applied exactly once using saturating integer arithmetic, with the discount amount computed as floor(subtotal * clampedPercentage / 100) and subtracted from the original subtotal in a single saturating subtraction, so fractional cents are consistently floored and never rounded up (frozen objective; single-subtraction saturating arithmetic design referenced by the objective and WorkGraph unit discount-policy-implementation; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\\n- Rust unit tests must be added/updated to cover zero percent, ten percent, one hundred percent, out-of-range percentages above 100 and below 0, large subtotals that must not overflow, and the existing boundary behavior of the pricing crate (frozen objective; WorkGraph unit discount-policy-implementation; paths src/pricing.rs and tests).\\n- The existing public API of src/pricing.rs must be preserved where possible; any signature or semantic change required by the clamped saturating discount policy must be intentional and documented in the architecture note (frozen objective; WorkGraph unit discount-policy-implementation acceptance; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\\n- Committed documentation in README.md and docs/ must describe the discount rules — clamping to 0..=100, exactly-once application, saturating integer arithmetic, and floor rounding for fractional cents — with worked examples covering normal and out-of-range percentages (frozen objective; WorkGraph unit discount-policy-documentation; paths README.md and docs).\\n- An architecture note under docs/ must explain the single-subtraction saturating arithmetic design, including clamping to 0..=100, exactly-once application of the discount, and consistent floor rounding for fractional cents (frozen objective; WorkGraph unit discount-policy-documentation; path docs).\\n\\n## Non-Goals\\n\\n- None recorded.\\n\\n## Artifacts\\n\\n- [Specification](specs/request-9c489d821f9c4f96/spec.md)\\n- [Design](design.md)\\n- [Tasks](tasks.md)\\n\\n---\\nCore is authoritative. This OpenSpec change is a deterministic projection; edited markdown is draft context until Core validates and freezes a new revision.\\n\",\"specs\":[{\"capability\":\"request-9c489d821f9c4f96\",\"path\":\"specs/request-9c489d821f9c4f96/spec.md\",\"content\":\"## ADDED Requirements\\n\\n### Requirement: REQ-001\\n\\nThe discount operation in src/pricing.rs must clamp the integer percentage discount to the inclusive range 0..=100 before application, so any percentage greater than 100 behaves as 100 and any percentage less than 0 behaves as 0 (frozen objective; WorkGraph unit discount-policy-implementation; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\\n\\n#### Scenario: REQ-001-ACC-01\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** A discount percentage of 0 applies no discount: the result equals the original subtotal.\\n\\n#### Scenario: REQ-001-ACC-02\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** A discount percentage of 10 applies a 10% discount computed with floor rounding for fractional cents.\\n\\n#### Scenario: REQ-001-ACC-03\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** A discount percentage of 100 reduces the discounted result to zero.\\n\\n#### Scenario: REQ-001-ACC-04\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Any percentage greater than 100 (for example 150) is clamped to 100 and yields the same result as 100.\\n\\n#### Scenario: REQ-001-ACC-05\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Any percentage less than 0 is clamped to 0 and yields the same result as 0.\\n\\n#### Scenario: REQ-001-NEG-01\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** Percentages above 100 must not increase the discount beyond the full subtotal, produce a negative result, overflow, or panic.\\n\\n#### Scenario: REQ-001-NEG-02\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** Percentages below 0 must not increase the subtotal or cause underflow, overflow, or panic.\\n\\n### Requirement: REQ-002\\n\\nThe discount must be applied exactly once using saturating integer arithmetic, with the discount amount computed as floor(subtotal * clampedPercentage / 100) and subtracted from the original subtotal in a single saturating subtraction, so fractional cents are consistently floored and never rounded up (frozen objective; single-subtraction saturating arithmetic design referenced by the objective and WorkGraph unit discount-policy-implementation; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\\n\\n#### Scenario: REQ-002-ACC-01\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** For a subtotal whose exact discount contains a fractional cent (for example subtotal 101 at 10%), the discount is floored (10) and subtracted once, returning 91; fractional cents are never rounded up.\\n\\n#### Scenario: REQ-002-ACC-02\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** The discount is not applied more than once or compounded.\\n\\n#### Scenario: REQ-002-ACC-03\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** For subtotal values near the maximum representable value of the crate's integer amount type, the calculation completes using saturating integer arithmetic without overflow or panic.\\n\\n#### Scenario: REQ-002-NEG-01\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** Large subtotals near the type maximum must not wrap, panic in debug builds, or produce a negative discounted amount.\\n\\n#### Scenario: REQ-002-NEG-02\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** The implementation must not double-apply the discount or round fractional cents up.\\n\\n### Requirement: REQ-003\\n\\nRust unit tests must be added/updated to cover zero percent, ten percent, one hundred percent, out-of-range percentages above 100 and below 0, large subtotals that must not overflow, and the existing boundary behavior of the pricing crate (frozen objective; WorkGraph unit discount-policy-implementation; paths src/pricing.rs and tests).\\n\\n#### Scenario: REQ-003-ACC-01\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Tests assert behavior for 0% (no discount), 10% (floor-rounded discount), and 100% (result zero).\\n\\n#### Scenario: REQ-003-ACC-02\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Tests assert clamping for percentages above 100 and below 0.\\n\\n#### Scenario: REQ-003-ACC-03\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Tests exercise large subtotals near the type maximum without overflow or panic.\\n\\n#### Scenario: REQ-003-ACC-04\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Tests preserve and assert the pre-existing boundary behavior evidenced in src/pricing.rs at baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec.\\n\\n#### Scenario: REQ-003-ACC-05\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** cargo test --all-targets passes with no new external dependencies and no network access.\\n\\n#### Scenario: REQ-003-NEG-01\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** Tests must not require network access or add new external crates.\\n\\n#### Scenario: REQ-003-NEG-02\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** Tests must not encode or assert the old unclamped or overflowing behavior as expected.\\n\\n### Requirement: REQ-004\\n\\nThe existing public API of src/pricing.rs must be preserved where possible; any signature or semantic change required by the clamped saturating discount policy must be intentional and documented in the architecture note (frozen objective; WorkGraph unit discount-policy-implementation acceptance; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\\n\\n#### Scenario: REQ-004-ACC-01\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Existing public items of src/pricing.rs keep their names and signatures unless a change is required by the corrected discount semantics.\\n\\n#### Scenario: REQ-004-ACC-02\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Any unavoidable public API or semantic change is recorded in the architecture note under docs/.\\n\\n#### Scenario: REQ-004-ACC-03\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** The change remains minimal and reviewable, with no unrelated refactors.\\n\\n#### Scenario: REQ-004-NEG-01\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** The change must not add unrelated public API items, rename existing public items without documentation, or expand scope beyond the discount policy.\\n\\n#### Scenario: REQ-004-NEG-02\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** The change must not modify files outside projectConfig.allowedPaths.\\n\\n### Requirement: REQ-005\\n\\nCommitted documentation in README.md and docs/ must describe the discount rules — clamping to 0..=100, exactly-once application, saturating integer arithmetic, and floor rounding for fractional cents — with worked examples covering normal and out-of-range percentages (frozen objective; WorkGraph unit discount-policy-documentation; paths README.md and docs).\\n\\n#### Scenario: REQ-005-ACC-01\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** README.md documents the 0..=100 clamping rule and includes examples for a normal percentage (for example 10%) and out-of-range percentages (above 100 and below 0).\\n\\n#### Scenario: REQ-005-ACC-02\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Documentation states that fractional cents are floored and arithmetic saturates rather than overflows.\\n\\n#### Scenario: REQ-005-ACC-03\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** Documentation matches the behavior implemented by the discount-policy unit.\\n\\n#### Scenario: REQ-005-NEG-01\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** Documentation must not describe behavior, dependencies, or public API changes not implemented by this work.\\n\\n#### Scenario: REQ-005-NEG-02\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** Documentation must not contradict src/pricing.rs or the architecture note.\\n\\n### Requirement: REQ-006\\n\\nAn architecture note under docs/ must explain the single-subtraction saturating arithmetic design, including clamping to 0..=100, exactly-once application of the discount, and consistent floor rounding for fractional cents (frozen objective; WorkGraph unit discount-policy-documentation; path docs).\\n\\n#### Scenario: REQ-006-ACC-01\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** A committed architecture note under docs/ explains why the discount is computed once and subtracted from the subtotal using saturating integer arithmetic.\\n\\n#### Scenario: REQ-006-ACC-02\\n\\n- **WHEN** the acceptance case is exercised\\n- **THEN** The note explains the clamping and floor-rounding rationale and aligns with the implemented code and tests.\\n\\n#### Scenario: REQ-006-NEG-01\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** The architecture note must not claim design properties that the implementation does not have.\\n\\n#### Scenario: REQ-006-NEG-02\\n\\n- **WHEN** the negative case is exercised\\n- **THEN** The note must not introduce unsupported API or dependency changes.\\n\\n---\\nCore is authoritative. Requirement and scenario identifiers are deterministic projections of the frozen specification.\\n\"}],\"design\":\"# Design: Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use\\n\\nChange: `request-9c489d821f9c4f96` (revision 1)\\n\\n## Stack\\n\\nrust\\n\\n## Architecture\\n\\ndiscount-policy-implementation: Implement clamped saturating discount policy and tests; discount-policy-documentation: Document discount rules and architecture rationale\\n\\n## Design Notes\\n\\n## Stack\\n\\nrust\\n\\n## Architecture\\n\\ndiscount-policy-implementation: Implement clamped saturating discount policy and tests\\ndiscount-policy-documentation: Document discount rules and architecture rationale\\n\\n## Dependencies\\n\\nThis projection does not add, remove or approve a dependency. Dependency decisions are recorded in the design notes above and in the stack decision.\\n\\n## ADRs\\n\\nThis projection does not create or approve an ADR. ADR references are recorded in the design notes above and in the architecture summary.\\n\",\"tasks\":\"# Tasks: Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use\\n\\nChange: `request-9c489d821f9c4f96` (revision 1)\\n\\n## 1. Implementation\\n\\n- [ ] 1.1 — Implement clamped saturating discount policy and tests\\n  - Paths: `src/pricing.rs`, `tests`\\n  - Acceptance:\\n    - Discount percentage is clamped to the inclusive range 0..=100 before application and the discount is applied exactly once.\\n    - Calculation uses saturating integer arithmetic and consistently floors fractional-cent results.\\n    - Rust tests cover zero percent, ten percent, one hundred percent, out-of-range percentages, large subtotals without overflow, and existing boundary behavior.\\n    - Existing public API signatures and behavior remain source-compatible where the corrected semantics allow, with any intentional change documented.\\n    - cargo test --all-targets passes without adding external dependencies or requiring network access.\\n    - Requirement: REQ-001\\n    - Requirement: REQ-002\\n    - Requirement: REQ-003\\n    - Requirement: REQ-004\\n  - Evidence:\\n    - cargo test --all-targets\\n  - Requirements: REQ-001, REQ-002, REQ-003, REQ-004\\n- [ ] 1.2 — Document discount rules and architecture rationale\\n  - Paths: `README.md`, `docs`\\n  - Acceptance:\\n    - README.md documents the discount rules and includes examples covering normal and out-of-range percentages.\\n    - An architecture note under docs explains the single-subtraction saturating arithmetic design and consistent floor rounding.\\n    - Documentation does not claim unsupported public API changes, new dependencies, or behavior not implemented by the discount-policy unit.\\n    - Requirement: REQ-005\\n    - Requirement: REQ-006\\n  - Evidence:\\n    - cargo test --all-targets\\n  - Requirements: REQ-005, REQ-006\\n\\n## Traceability\\n\\n| Requirement | Tasks |\\n|---|---|\\n| REQ-001 | 1.1 |\\n| REQ-002 | 1.1 |\\n| REQ-003 | 1.1 |\\n| REQ-004 | 1.1 |\\n| REQ-005 | 1.2 |\\n| REQ-006 | 1.2 |\\n\\n---\\nA checked box is not acceptance. Core validates the task, checks and evidence; this projection never grants completion.\\n\",\"manifest\":{\"changeId\":\"request-9c489d821f9c4f96\",\"revision\":1,\"artifacts\":[{\"path\":\"proposal.md\",\"sha256\":\"500054663e5aa28285ae56adb9ec02a118ac630218f08b83e01b1c00b522af73\"},{\"path\":\"specs/request-9c489d821f9c4f96/spec.md\",\"sha256\":\"2a5cb7c5ec21c86b8b05318cf3ecb7555f978952a3f784c679a75c3d89dad6b8\"},{\"path\":\"design.md\",\"sha256\":\"7d503ca6bf13e32fa006f0623f276a38862295a6e06eba2510abc5579fd5e34d\"},{\"path\":\"tasks.md\",\"sha256\":\"6ef93c522657c9484d51510574c1f99f921976e5b92632ad711786d846365fec\"}]}}",
+        "contentSha256": "602ca7a68b5436602684d290e255f97dd383c080719016e619200c030661fbcc",
+        "createdAt": "2026-12-29T01:25:27.102070372+00:00",
+        "kind": "OPENSPEC",
+        "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+        "revision": 1
+      },
+      {
+        "contentJson": "{\"assurance\":\"STANDARD\",\"createdAt\":\"2026-12-29T01:24:01.391700642+00:00\",\"environmentProposal\":null,\"graphSha256\":\"5d0dbb4c9ebad7a67b22dc747fe432cdbf2eb2e5454ec9c03ce9d7efbc68be22\",\"lane\":\"FORMAL_SPEC\",\"openspecRequired\":true,\"planReviewRequired\":true,\"planRevision\":1,\"requestId\":\"9c489d82-1f9c-4f96-a78d-81719bc3137e\",\"requiredArtifacts\":[\"SPEC\",\"STACK\",\"ARCHITECTURE\",\"DOCUMENTATION\",\"SKILL\",\"PLAN\",\"DOD\",\"OPENSPEC\"],\"reviewPlan\":{\"requestedMode\":\"INDEPENDENT\",\"requiredSpecializations\":[{\"evidenceRefs\":[\"30839fe131e58eece11b4559d843ba8fd9da22ec\",\"Cargo.toml\"],\"rationale\":\"Review correctness of discount clamping, exactly-once application, deterministic rounding, preservation of existing API behavior, and required test coverage.\",\"specialization\":\"functional\"},{\"evidenceRefs\":[\"30839fe131e58eece11b4559d843ba8fd9da22ec\",\"Cargo.toml\"],\"rationale\":\"Review the single-subtraction saturating arithmetic design, overflow handling, floor-rounding rationale, and consistency of the architecture note with the implementation.\",\"specialization\":\"architecture\"},{\"evidenceRefs\":[\"Cargo.toml\",\"rust-toolchain.toml\"],\"rationale\":\"Review for a minimal, readable, idiomatic Rust change with clear tests and no unnecessary API or dependency churn.\",\"specialization\":\"code_quality\"},{\"evidenceRefs\":[\"Cargo.toml\",\"Cargo.lock\"],\"rationale\":\"Review boundary handling, clamping, integer overflow and underflow safety, and the absence of new dependencies or network access.\",\"specialization\":\"security\"},{\"evidenceRefs\":[\"Cargo.toml\",\"rust-toolchain.toml\",\".github/workflows\"],\"rationale\":\"Verify coverage of zero, ten, one hundred, out-of-range, large-subtotal overflow-safety, and existing boundary cases, and verify cargo test --all-targets succeeds.\",\"specialization\":\"testing\"},{\"evidenceRefs\":[\".github/workflows\",\"devenv.nix\",\"rust-toolchain.toml\"],\"rationale\":\"Review documentation completeness, CI compatibility, deterministic behavior, and preservation of the existing toolchain and build setup.\",\"specialization\":\"operability\"}]},\"reviewerPlan\":{\"independentPrincipals\":true,\"required\":[\"FUNCTIONAL\",\"ARCHITECTURE\",\"CODE_QUALITY\",\"SECURITY\",\"TESTING\",\"OPERABILITY\"],\"roles\":[\"FUNCTIONAL\",\"ARCHITECTURE\",\"CODE_QUALITY\",\"SECURITY\",\"TESTING\",\"OPERABILITY\"]},\"schemaVersion\":1,\"signals\":{\"architectureUncertainty\":false,\"changedFiles\":0,\"crossModule\":false,\"dataOrSchema\":false,\"expectedUnits\":3,\"explicitRepair\":false,\"greenfield\":false,\"large\":true,\"missingDocs\":false,\"missingStack\":false,\"objective\":\"Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use saturating integer arithmetic with consistent floor rounding for fractional cents. Add Rust unit tests covering zero percent, ten percent, one hundred percent, out-of-range percentages above 100, large subtotal values that must not overflow, and the existing boundary behavior. Preserve the existing public API where possible, keep changes inside the allowed paths, and update committed documentation with the discount rules and examples. Ensure cargo test --all-targets passes without new external dependencies or network access. Keep the change minimal and reviewable, add positive and negative acceptance coverage, and produce an architecture note explaining the single-subtraction saturating arithmetic design.\",\"publicContract\":false,\"securityBoundary\":false}}",
+        "contentSha256": "22fed5ff2b0dfff3da2f0a1b5be93fe6d3bb919f230e3c107e14a4be72ba43f7",
+        "createdAt": "2026-12-29T01:24:01.391754875+00:00",
+        "kind": "PLAN",
+        "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+        "revision": 1
+      },
+      {
+        "contentJson": "{\"needs\":[\"cargo\",\"github-actions\",\"rust\"],\"existing\":[\"cargo\",\"github-actions\",\"rust\"],\"proposed\":[],\"owner\":\"Librarian\"}",
+        "contentSha256": "12609c5df1c279965700e74b1f81ef51a09e587212f087d69245fd582f5e10c6",
+        "createdAt": "2026-12-29T01:24:01.393274145+00:00",
+        "kind": "SKILL",
+        "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+        "revision": 1
+      },
+      {
+        "contentJson": "{\"schemaVersion\":1,\"source\":\"EXISTING\",\"constraints\":[],\"options\":[{\"id\":\"existing\",\"summary\":\"Existing repository stack: rust; frameworks: none detected; package managers: cargo.\",\"fit\":5,\"security\":4,\"maintainability\":4,\"operability\":4,\"timeToValue\":4,\"exitCost\":3,\"pros\":[\"Matches the observed or explicitly selected repository stack.\"],\"cons\":[],\"evidenceRefs\":[\".github/workflows\",\"Cargo.lock\",\"Cargo.toml\",\"devenv.lock\",\"devenv.nix\",\"devenv.yaml\",\"rust-toolchain.toml\"]}],\"selected\":\"existing\",\"reason\":\"Preserve the stack already pinned by the repository; no unapproved stack change is introduced.\",\"confidence\":\"high\",\"requiredCapabilities\":[\"cargo\",\"rust\"],\"dependencyPlan\":{\"strategy\":\"BROKERED_FETCH\",\"adapter\":\"cargo\",\"adapters\":[\"cargo\"],\"adapterInputs\":[{\"adapter\":\"cargo\",\"manifests\":[\"Cargo.toml\"],\"lockfilePath\":\"Cargo.lock\",\"lockfileSha256\":\"9f227a5bd5e942d4f5c3030323b802b38b3deaa00a7f24d7bea79c36ff2659a5\",\"vendorPath\":\"vendor\",\"registry\":\"registry+https://github.com/rust-lang/crates.io-index\",\"allowedRegistries\":[\"registry+https://github.com/rust-lang/crates.io-index\",\"sparse+https://index.crates.io/\"]}],\"manifests\":[{\"path\":\"Cargo.lock\",\"adapter\":\"cargo\",\"ecosystem\":\"rust\",\"kind\":\"lockfile\",\"sha256\":\"9f227a5bd5e942d4f5c3030323b802b38b3deaa00a7f24d7bea79c36ff2659a5\"},{\"path\":\"Cargo.toml\",\"adapter\":\"cargo\",\"ecosystem\":\"rust\",\"kind\":\"manifest\",\"sha256\":\"af99af6705a4ebcb9eb0737da6fcf363bb49b8177c688a25642ab49aeac2cbd5\"}],\"items\":[{\"name\":\"pricing-rs\",\"version\":\"0.1.0\",\"source\":\"registry+https://github.com/rust-lang/crates.io-index\",\"license\":\"UNKNOWN\",\"checksum\":\"\",\"advisoryStatus\":\"NOT_CHECKED\",\"sbomRef\":\"\",\"adapter\":\"cargo\",\"manifest\":\"Cargo.lock\",\"section\":\"lockfile\",\"versionConstraint\":\"0.1.0\",\"pinned\":true}],\"cacheRef\":\"\",\"lockfilePath\":\"Cargo.lock\",\"lockfileSha256\":\"9f227a5bd5e942d4f5c3030323b802b38b3deaa00a7f24d7bea79c36ff2659a5\",\"vendorPath\":\"vendor\",\"registry\":\"registry+https://github.com/rust-lang/crates.io-index\",\"allowedRegistries\":[\"registry+https://github.com/rust-lang/crates.io-index\",\"sparse+https://index.crates.io/\"],\"sbomRef\":\"artifacts/sbom.json\",\"evidenceRefs\":[\"Cargo.lock\",\"Cargo.toml\"],\"ownerApproval\":null,\"truncated\":false,\"skippedEntries\":0},\"stackChange\":false,\"autonomyPoints\":0,\"ownerApproval\":null,\"adrPath\":\"\"}",
+        "contentSha256": "14d85f5182e483ba541136727a8475482ca67856fdbdb2c9628d6187f611615f",
+        "createdAt": "2026-12-29T01:24:01.392191803+00:00",
+        "kind": "STACK",
+        "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+        "revision": 1
+      }
+    ],
+    "consistencyBlockingCount": 0,
+    "consistencyDigest": "a45a9a26ba9823503f1105d74f76dcb9284717b3dbfa8022be7610f1e94513d8",
+    "consistencyRequiresOwner": false,
+    "consistencyReview": {
+      "blockingCount": 0,
+      "createdAt": "2026-12-29T01:24:35.826064210+00:00",
+      "digest": "a45a9a26ba9823503f1105d74f76dcb9284717b3dbfa8022be7610f1e94513d8",
+      "findings": [],
+      "id": "d6d74370-bc2a-4bd8-b4bc-e4cdd27a8d50",
+      "inputDigest": "ff543a6643fd8264853700d3d879684cc7342c4746db42dd54258657c4805a67",
+      "model": "deepseek-v4.1-flash",
+      "modelCallId": "9f952975-045f-44e5-b1a2-8d6d521a6428",
+      "modelRequestSha256": "70b2e4608394712647c2f7babbc32510757e91472355ae3241776baddf3eb3c9",
+      "objectiveSha256": "d500d122f6c72326b454339dc7e5e9c8e086b33d409f5de25a6e781e3527484a",
+      "planRevision": 1,
+      "planSha256": "22fed5ff2b0dfff3da2f0a1b5be93fe6d3bb919f230e3c107e14a4be72ba43f7",
+      "provider": "opencode-go",
+      "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+      "role": "planner",
+      "routeRevision": 5,
+      "schemaVersion": 1,
+      "status": "COMPLETED",
+      "summary": "No contradictions were identified between the frozen objective and the plan metadata. The objectives for implementation, tests, documentation, architecture rationale, dependency restriction, and verification are reflected in the plan and review specializations. All six required specializations are present, INDEPENDENT mode is requested with independent principals, and no PlanSummary was supplied to compare.",
+      "summaryDigest": null,
+      "verdict": "CONSISTENT"
+    },
+    "consistencyReviewCurrent": true,
+    "consistencyReviews": [
+      {
+        "blockingCount": 0,
+        "createdAt": "2026-12-29T01:24:35.826064210+00:00",
+        "digest": "a45a9a26ba9823503f1105d74f76dcb9284717b3dbfa8022be7610f1e94513d8",
+        "findings": [],
+        "id": "d6d74370-bc2a-4bd8-b4bc-e4cdd27a8d50",
+        "inputDigest": "ff543a6643fd8264853700d3d879684cc7342c4746db42dd54258657c4805a67",
+        "model": "deepseek-v4.1-flash",
+        "modelCallId": "9f952975-045f-44e5-b1a2-8d6d521a6428",
+        "modelRequestSha256": "70b2e4608394712647c2f7babbc32510757e91472355ae3241776baddf3eb3c9",
+        "objectiveSha256": "d500d122f6c72326b454339dc7e5e9c8e086b33d409f5de25a6e781e3527484a",
+        "planRevision": 1,
+        "planSha256": "22fed5ff2b0dfff3da2f0a1b5be93fe6d3bb919f230e3c107e14a4be72ba43f7",
+        "provider": "opencode-go",
+        "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+        "role": "planner",
+        "routeRevision": 5,
+        "schemaVersion": 1,
+        "status": "COMPLETED",
+        "summary": "No contradictions were identified between the frozen objective and the plan metadata. The objectives for implementation, tests, documentation, architecture rationale, dependency restriction, and verification are reflected in the plan and review specializations. All six required specializations are present, INDEPENDENT mode is requested with independent principals, and no PlanSummary was supplied to compare.",
+        "summaryDigest": null,
+        "verdict": "CONSISTENT"
+      }
+    ],
+    "consistencyStatus": "COMPLETED",
+    "consistencyVerdict": "CONSISTENT",
+    "lane": "FORMAL_SPEC",
+    "materialsReady": true,
+    "missingArtifacts": [],
+    "participantPlan": {
+      "graphStale": false,
+      "missingAssignments": [],
+      "missingRoles": [],
+      "present": true,
+      "problems": [],
+      "ready": true,
+      "required": true,
+      "requiredReviewerCount": 6,
+      "requiredRoles": [
+        "FUNCTIONAL",
+        "ARCHITECTURE",
+        "CODE_QUALITY",
+        "SECURITY",
+        "TESTING",
+        "OPERABILITY"
+      ],
+      "reviewerCount": 6,
+      "reviewerRoles": [
+        "FUNCTIONAL",
+        "ARCHITECTURE",
+        "CODE_QUALITY",
+        "SECURITY",
+        "TESTING",
+        "OPERABILITY"
+      ],
+      "unexpectedRoles": [],
+      "workGraphState": "PLANNED"
+    },
+    "ready": false,
+    "review": {
+      "id": "257b4056-a9ba-4547-9beb-9b84932c0419",
+      "planRevision": 1,
+      "planSha256": "22fed5ff2b0dfff3da2f0a1b5be93fe6d3bb919f230e3c107e14a4be72ba43f7",
+      "points": 0,
+      "principalId": "core:planning",
+      "rationale": "The plan requires an authenticated owner decision under the frozen policy.",
+      "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+      "reviewedAt": "2026-12-29T01:24:35.827330231+00:00",
+      "status": "PENDING"
+    },
+    "reviewApproved": false,
+    "reviewCurrent": true,
+    "reviewRevision": 1,
+    "reviewStatus": "PENDING",
+    "signals": {
+      "architectureUncertainty": false,
+      "changedFiles": 4,
+      "crossModule": false,
+      "dataOrSchema": false,
+      "expectedUnits": 3,
+      "explicitRepair": false,
+      "greenfield": false,
+      "large": true,
+      "missingDocs": false,
+      "missingStack": false,
+      "objective": "Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use saturating integer arithmetic with consistent floor rounding for fractional cents. Add Rust unit tests covering zero percent, ten percent, one hundred percent, out-of-range percentages above 100, large subtotal values that must not overflow, and the existing boundary behavior. Preserve the existing public API where possible, keep changes inside the allowed paths, and update committed documentation with the discount rules and examples. Ensure cargo test --all-targets passes without new external dependencies or network access. Keep the change minimal and reviewable, add positive and negative acceptance coverage, and produce an architecture note explaining the single-subtraction saturating arithmetic design.",
+      "publicContract": false,
+      "securityBoundary": false
+    },
+    "startReady": false,
+    "workflow": {
+      "campaignId": null,
+      "createdAt": "2026-12-29T01:24:35.827833796+00:00",
+      "id": "workflow-8027a286-4afc-408d-9411-3b8636f5416a",
+      "planSha256": "22fed5ff2b0dfff3da2f0a1b5be93fe6d3bb919f230e3c107e14a4be72ba43f7",
+      "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+      "revision": 4,
+      "state": "PLAN_REVIEW",
+      "updatedAt": "2026-12-29T01:24:35.829107481+00:00"
+    }
+  },
+  "openspecStatus": 200,
+  "openspec": {
+    "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+    "changeId": "request-9c489d821f9c4f96",
+    "changePath": "openspec/changes/request-9c489d821f9c4f96",
+    "revision": 1,
+    "validated": true,
+    "archived": false,
+    "artifactContentSha256": "602ca7a68b5436602684d290e255f97dd383c080719016e619200c030661fbcc",
+    "hashes": {
+      "proposalSha256": "500054663e5aa28285ae56adb9ec02a118ac630218f08b83e01b1c00b522af73",
+      "specsSha256": "8d58e1e046a597566c01dd899d0b3ae50d695c58ecfd03f56d2853cf6a961e1a",
+      "designSha256": "7d503ca6bf13e32fa006f0623f276a38862295a6e06eba2510abc5579fd5e34d",
+      "tasksSha256": "6ef93c522657c9484d51510574c1f99f921976e5b92632ad711786d846365fec"
+    },
+    "manifest": {
+      "changeId": "request-9c489d821f9c4f96",
+      "revision": 1,
+      "artifacts": [
+        {
+          "path": "proposal.md",
+          "sha256": "500054663e5aa28285ae56adb9ec02a118ac630218f08b83e01b1c00b522af73"
+        },
+        {
+          "path": "specs/request-9c489d821f9c4f96/spec.md",
+          "sha256": "2a5cb7c5ec21c86b8b05318cf3ecb7555f978952a3f784c679a75c3d89dad6b8"
+        },
+        {
+          "path": "design.md",
+          "sha256": "7d503ca6bf13e32fa006f0623f276a38862295a6e06eba2510abc5579fd5e34d"
+        },
+        {
+          "path": "tasks.md",
+          "sha256": "6ef93c522657c9484d51510574c1f99f921976e5b92632ad711786d846365fec"
+        }
+      ]
+    },
+    "files": [
+      {
+        "path": "proposal.md",
+        "sha256": "500054663e5aa28285ae56adb9ec02a118ac630218f08b83e01b1c00b522af73",
+        "content": "# Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use\n\nChange: `request-9c489d821f9c4f96` (revision 1)\n\n## Why\n\nFrozen objective (Core context revision 1, repository /projects/project-64c775255f63f6c24caa065e, baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec, route FORMAL_SPEC): implement a formal, deterministic discount policy for the Rust pricing crate. In scope: (1) extend src/pricing.rs so an integer percentage discount is clamped to 0..=100 and applied exactly once using saturating integer arithmetic with consistent floor rounding for fractional cents; (2) add Rust unit tests covering 0%, 10%, 100%, out-of-range percentages above 100, large subtotals that must not overflow, and the existing boundary behavior; (3) update committed documentation in README.md and docs/ with the discount rules, examples, and an architecture note explaining the single-subtraction saturating arithmetic design; (4) keep cargo test --all-targets passing without new external dependencies or network access; (5) preserve the existing public API where possible and keep the change minimal and reviewable, with positive and negative acceptance coverage. Out of scope: new external dependencies or network access, changes outside projectConfig.allowedPaths (src, tests, docs, README.md, Cargo.toml), unrelated public API changes or refactors, and any behavior change not required by the discount policy. Requirements are mapped to WorkGraph units discount-policy-implementation and discount-policy-documentation.\n\n## What Changes\n\n- The discount operation in src/pricing.rs must clamp the integer percentage discount to the inclusive range 0..=100 before application, so any percentage greater than 100 behaves as 100 and any percentage less than 0 behaves as 0 (frozen objective; WorkGraph unit discount-policy-implementation; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\n- The discount must be applied exactly once using saturating integer arithmetic, with the discount amount computed as floor(subtotal * clampedPercentage / 100) and subtracted from the original subtotal in a single saturating subtraction, so fractional cents are consistently floored and never rounded up (frozen objective; single-subtraction saturating arithmetic design referenced by the objective and WorkGraph unit discount-policy-implementation; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\n- Rust unit tests must be added/updated to cover zero percent, ten percent, one hundred percent, out-of-range percentages above 100 and below 0, large subtotals that must not overflow, and the existing boundary behavior of the pricing crate (frozen objective; WorkGraph unit discount-policy-implementation; paths src/pricing.rs and tests).\n- The existing public API of src/pricing.rs must be preserved where possible; any signature or semantic change required by the clamped saturating discount policy must be intentional and documented in the architecture note (frozen objective; WorkGraph unit discount-policy-implementation acceptance; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\n- Committed documentation in README.md and docs/ must describe the discount rules — clamping to 0..=100, exactly-once application, saturating integer arithmetic, and floor rounding for fractional cents — with worked examples covering normal and out-of-range percentages (frozen objective; WorkGraph unit discount-policy-documentation; paths README.md and docs).\n- An architecture note under docs/ must explain the single-subtraction saturating arithmetic design, including clamping to 0..=100, exactly-once application of the discount, and consistent floor rounding for fractional cents (frozen objective; WorkGraph unit discount-policy-documentation; path docs).\n\n## Non-Goals\n\n- None recorded.\n\n## Artifacts\n\n- [Specification](specs/request-9c489d821f9c4f96/spec.md)\n- [Design](design.md)\n- [Tasks](tasks.md)\n\n---\nCore is authoritative. This OpenSpec change is a deterministic projection; edited markdown is draft context until Core validates and freezes a new revision.\n"
+      },
+      {
+        "path": "specs/request-9c489d821f9c4f96/spec.md",
+        "sha256": "2a5cb7c5ec21c86b8b05318cf3ecb7555f978952a3f784c679a75c3d89dad6b8",
+        "content": "## ADDED Requirements\n\n### Requirement: REQ-001\n\nThe discount operation in src/pricing.rs must clamp the integer percentage discount to the inclusive range 0..=100 before application, so any percentage greater than 100 behaves as 100 and any percentage less than 0 behaves as 0 (frozen objective; WorkGraph unit discount-policy-implementation; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\n\n#### Scenario: REQ-001-ACC-01\n\n- **WHEN** the acceptance case is exercised\n- **THEN** A discount percentage of 0 applies no discount: the result equals the original subtotal.\n\n#### Scenario: REQ-001-ACC-02\n\n- **WHEN** the acceptance case is exercised\n- **THEN** A discount percentage of 10 applies a 10% discount computed with floor rounding for fractional cents.\n\n#### Scenario: REQ-001-ACC-03\n\n- **WHEN** the acceptance case is exercised\n- **THEN** A discount percentage of 100 reduces the discounted result to zero.\n\n#### Scenario: REQ-001-ACC-04\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Any percentage greater than 100 (for example 150) is clamped to 100 and yields the same result as 100.\n\n#### Scenario: REQ-001-ACC-05\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Any percentage less than 0 is clamped to 0 and yields the same result as 0.\n\n#### Scenario: REQ-001-NEG-01\n\n- **WHEN** the negative case is exercised\n- **THEN** Percentages above 100 must not increase the discount beyond the full subtotal, produce a negative result, overflow, or panic.\n\n#### Scenario: REQ-001-NEG-02\n\n- **WHEN** the negative case is exercised\n- **THEN** Percentages below 0 must not increase the subtotal or cause underflow, overflow, or panic.\n\n### Requirement: REQ-002\n\nThe discount must be applied exactly once using saturating integer arithmetic, with the discount amount computed as floor(subtotal * clampedPercentage / 100) and subtracted from the original subtotal in a single saturating subtraction, so fractional cents are consistently floored and never rounded up (frozen objective; single-subtraction saturating arithmetic design referenced by the objective and WorkGraph unit discount-policy-implementation; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\n\n#### Scenario: REQ-002-ACC-01\n\n- **WHEN** the acceptance case is exercised\n- **THEN** For a subtotal whose exact discount contains a fractional cent (for example subtotal 101 at 10%), the discount is floored (10) and subtracted once, returning 91; fractional cents are never rounded up.\n\n#### Scenario: REQ-002-ACC-02\n\n- **WHEN** the acceptance case is exercised\n- **THEN** The discount is not applied more than once or compounded.\n\n#### Scenario: REQ-002-ACC-03\n\n- **WHEN** the acceptance case is exercised\n- **THEN** For subtotal values near the maximum representable value of the crate's integer amount type, the calculation completes using saturating integer arithmetic without overflow or panic.\n\n#### Scenario: REQ-002-NEG-01\n\n- **WHEN** the negative case is exercised\n- **THEN** Large subtotals near the type maximum must not wrap, panic in debug builds, or produce a negative discounted amount.\n\n#### Scenario: REQ-002-NEG-02\n\n- **WHEN** the negative case is exercised\n- **THEN** The implementation must not double-apply the discount or round fractional cents up.\n\n### Requirement: REQ-003\n\nRust unit tests must be added/updated to cover zero percent, ten percent, one hundred percent, out-of-range percentages above 100 and below 0, large subtotals that must not overflow, and the existing boundary behavior of the pricing crate (frozen objective; WorkGraph unit discount-policy-implementation; paths src/pricing.rs and tests).\n\n#### Scenario: REQ-003-ACC-01\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Tests assert behavior for 0% (no discount), 10% (floor-rounded discount), and 100% (result zero).\n\n#### Scenario: REQ-003-ACC-02\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Tests assert clamping for percentages above 100 and below 0.\n\n#### Scenario: REQ-003-ACC-03\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Tests exercise large subtotals near the type maximum without overflow or panic.\n\n#### Scenario: REQ-003-ACC-04\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Tests preserve and assert the pre-existing boundary behavior evidenced in src/pricing.rs at baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec.\n\n#### Scenario: REQ-003-ACC-05\n\n- **WHEN** the acceptance case is exercised\n- **THEN** cargo test --all-targets passes with no new external dependencies and no network access.\n\n#### Scenario: REQ-003-NEG-01\n\n- **WHEN** the negative case is exercised\n- **THEN** Tests must not require network access or add new external crates.\n\n#### Scenario: REQ-003-NEG-02\n\n- **WHEN** the negative case is exercised\n- **THEN** Tests must not encode or assert the old unclamped or overflowing behavior as expected.\n\n### Requirement: REQ-004\n\nThe existing public API of src/pricing.rs must be preserved where possible; any signature or semantic change required by the clamped saturating discount policy must be intentional and documented in the architecture note (frozen objective; WorkGraph unit discount-policy-implementation acceptance; baseCommit 30839fe131e58eece11b4559d843ba8fd9da22ec).\n\n#### Scenario: REQ-004-ACC-01\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Existing public items of src/pricing.rs keep their names and signatures unless a change is required by the corrected discount semantics.\n\n#### Scenario: REQ-004-ACC-02\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Any unavoidable public API or semantic change is recorded in the architecture note under docs/.\n\n#### Scenario: REQ-004-ACC-03\n\n- **WHEN** the acceptance case is exercised\n- **THEN** The change remains minimal and reviewable, with no unrelated refactors.\n\n#### Scenario: REQ-004-NEG-01\n\n- **WHEN** the negative case is exercised\n- **THEN** The change must not add unrelated public API items, rename existing public items without documentation, or expand scope beyond the discount policy.\n\n#### Scenario: REQ-004-NEG-02\n\n- **WHEN** the negative case is exercised\n- **THEN** The change must not modify files outside projectConfig.allowedPaths.\n\n### Requirement: REQ-005\n\nCommitted documentation in README.md and docs/ must describe the discount rules — clamping to 0..=100, exactly-once application, saturating integer arithmetic, and floor rounding for fractional cents — with worked examples covering normal and out-of-range percentages (frozen objective; WorkGraph unit discount-policy-documentation; paths README.md and docs).\n\n#### Scenario: REQ-005-ACC-01\n\n- **WHEN** the acceptance case is exercised\n- **THEN** README.md documents the 0..=100 clamping rule and includes examples for a normal percentage (for example 10%) and out-of-range percentages (above 100 and below 0).\n\n#### Scenario: REQ-005-ACC-02\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Documentation states that fractional cents are floored and arithmetic saturates rather than overflows.\n\n#### Scenario: REQ-005-ACC-03\n\n- **WHEN** the acceptance case is exercised\n- **THEN** Documentation matches the behavior implemented by the discount-policy unit.\n\n#### Scenario: REQ-005-NEG-01\n\n- **WHEN** the negative case is exercised\n- **THEN** Documentation must not describe behavior, dependencies, or public API changes not implemented by this work.\n\n#### Scenario: REQ-005-NEG-02\n\n- **WHEN** the negative case is exercised\n- **THEN** Documentation must not contradict src/pricing.rs or the architecture note.\n\n### Requirement: REQ-006\n\nAn architecture note under docs/ must explain the single-subtraction saturating arithmetic design, including clamping to 0..=100, exactly-once application of the discount, and consistent floor rounding for fractional cents (frozen objective; WorkGraph unit discount-policy-documentation; path docs).\n\n#### Scenario: REQ-006-ACC-01\n\n- **WHEN** the acceptance case is exercised\n- **THEN** A committed architecture note under docs/ explains why the discount is computed once and subtracted from the subtotal using saturating integer arithmetic.\n\n#### Scenario: REQ-006-ACC-02\n\n- **WHEN** the acceptance case is exercised\n- **THEN** The note explains the clamping and floor-rounding rationale and aligns with the implemented code and tests.\n\n#### Scenario: REQ-006-NEG-01\n\n- **WHEN** the negative case is exercised\n- **THEN** The architecture note must not claim design properties that the implementation does not have.\n\n#### Scenario: REQ-006-NEG-02\n\n- **WHEN** the negative case is exercised\n- **THEN** The note must not introduce unsupported API or dependency changes.\n\n---\nCore is authoritative. Requirement and scenario identifiers are deterministic projections of the frozen specification.\n"
+      },
+      {
+        "path": "design.md",
+        "sha256": "7d503ca6bf13e32fa006f0623f276a38862295a6e06eba2510abc5579fd5e34d",
+        "content": "# Design: Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use\n\nChange: `request-9c489d821f9c4f96` (revision 1)\n\n## Stack\n\nrust\n\n## Architecture\n\ndiscount-policy-implementation: Implement clamped saturating discount policy and tests; discount-policy-documentation: Document discount rules and architecture rationale\n\n## Design Notes\n\n## Stack\n\nrust\n\n## Architecture\n\ndiscount-policy-implementation: Implement clamped saturating discount policy and tests\ndiscount-policy-documentation: Document discount rules and architecture rationale\n\n## Dependencies\n\nThis projection does not add, remove or approve a dependency. Dependency decisions are recorded in the design notes above and in the stack decision.\n\n## ADRs\n\nThis projection does not create or approve an ADR. ADR references are recorded in the design notes above and in the architecture summary.\n"
+      },
+      {
+        "path": "tasks.md",
+        "sha256": "6ef93c522657c9484d51510574c1f99f921976e5b92632ad711786d846365fec",
+        "content": "# Tasks: Implement a formal, deterministic discount policy for the Rust pricing crate in pricing-rs. Extend src/pricing.rs so integer percentage discounts are applied exactly once, clamped to 0..=100, and use\n\nChange: `request-9c489d821f9c4f96` (revision 1)\n\n## 1. Implementation\n\n- [ ] 1.1 — Implement clamped saturating discount policy and tests\n  - Paths: `src/pricing.rs`, `tests`\n  - Acceptance:\n    - Discount percentage is clamped to the inclusive range 0..=100 before application and the discount is applied exactly once.\n    - Calculation uses saturating integer arithmetic and consistently floors fractional-cent results.\n    - Rust tests cover zero percent, ten percent, one hundred percent, out-of-range percentages, large subtotals without overflow, and existing boundary behavior.\n    - Existing public API signatures and behavior remain source-compatible where the corrected semantics allow, with any intentional change documented.\n    - cargo test --all-targets passes without adding external dependencies or requiring network access.\n    - Requirement: REQ-001\n    - Requirement: REQ-002\n    - Requirement: REQ-003\n    - Requirement: REQ-004\n  - Evidence:\n    - cargo test --all-targets\n  - Requirements: REQ-001, REQ-002, REQ-003, REQ-004\n- [ ] 1.2 — Document discount rules and architecture rationale\n  - Paths: `README.md`, `docs`\n  - Acceptance:\n    - README.md documents the discount rules and includes examples covering normal and out-of-range percentages.\n    - An architecture note under docs explains the single-subtraction saturating arithmetic design and consistent floor rounding.\n    - Documentation does not claim unsupported public API changes, new dependencies, or behavior not implemented by the discount-policy unit.\n    - Requirement: REQ-005\n    - Requirement: REQ-006\n  - Evidence:\n    - cargo test --all-targets\n  - Requirements: REQ-005, REQ-006\n\n## Traceability\n\n| Requirement | Tasks |\n|---|---|\n| REQ-001 | 1.1 |\n| REQ-002 | 1.1 |\n| REQ-003 | 1.1 |\n| REQ-004 | 1.1 |\n| REQ-005 | 1.2 |\n| REQ-006 | 1.2 |\n\n---\nA checked box is not acceptance. Core validates the task, checks and evidence; this projection never grants completion.\n"
+      }
+    ]
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-29T01:25:31.452Z"
+}

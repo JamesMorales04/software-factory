@@ -1,0 +1,44 @@
+{
+  "schema": "factory.phase2-boundaries-baseline.v1",
+  "startedAt": "2026-12-28T21:47:27.343Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "assertions": {
+    "access_status_ui": "PASS",
+    "github_unbound_ui": "PASS",
+    "no_browser_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-access-status-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-access-status-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-issues-unbound-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-issues-unbound-390.png"
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedRequests": [],
+  "access": {
+    "local": {
+      "status": "AVAILABLE"
+    },
+    "mode": "local",
+    "tailscale": {
+      "enabled": false,
+      "error": null,
+      "funnel": false,
+      "hostname": "factory-office",
+      "httpsEndpoint": null,
+      "status": "DISABLED",
+      "trustedIdentityHeaders": false
+    }
+  },
+  "githubBinding": {
+    "status": 200,
+    "payload": {
+      "binding": null,
+      "sync_state": null
+    }
+  },
+  "issuesTextSample": "Skip to main content\nSF\nFactory\nOFFICE\nNew request\nRequests\nDirector\nDecisions\nCampaigns\nProjects\nIssues\nSpecs\nSkills\nLicenses\nTool grants\nOwner charter\nAgent Office\nActivity & telemetry\nSettings\nOwner\nLocal access\nIssues\nCore healthy\nSearch\nK\nDisplay language\nEN\nES\nIssues\n\nGitHub issues in one board. Sync is automatic, and you can start a governed work request from any ready issue.\n\nRefresh issues\nGitHub setup\nNew request\nProject\nAll Projects\npricing-rs\nhandbook-docs\nledger-js\nphase2-files-folder\nphase2-files-folder\nphase2-files-folder\nphase2-files-folder\nAuto-start ready issues\nWhile Office is open, start one ready issue at a time. Review still happens before implementation.\nReady: 0\nQueued: 0\nIn progress: 0\nIn review: 0\nNeeds attention: 0\nDone: 0\nREADY\n0\n\nNothing here.\n\nQUEUED\n0\n\nNothing here.\n\nIN PROGRESS\n0\n\nNothing here.\n\nIN REVIEW\n0\n\nNothing here.\n\nNEEDS ATTENTION\n0\n\nNothing here.\n\nDONE\n0\n\nNothing here.",
+  "result": "PASS",
+  "finishedAt": "2026-12-28T21:47:30.725Z"
+}

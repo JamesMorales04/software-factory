@@ -1,0 +1,199 @@
+{
+  "schema": "factory.phase2-formal-attempt2-diagnostics.v1",
+  "capturedAt": "2026-12-29T01:14:10.696482Z",
+  "requestId": "fed5a8dd-eb17-4bb5-a767-9eb1ed5e4200",
+  "campaignId": "08fa45a4-8a92-41bf-99af-f54fc348e545",
+  "candidateId": "ab186a1a-8e9e-4d7e-81b4-0465c0b533b4",
+  "requestState": "BLOCKED",
+  "requestStateDetail": "Quality Gate requires repair; autonomous repair is disabled. Start a new authorized request or take an operator action.",
+  "gate": {
+    "candidate_id": "ab186a1a-8e9e-4d7e-81b4-0465c0b533b4",
+    "decided_at": "2026-12-29T00:23:36.468571662+00:00",
+    "environmentRevisionSeq": 0,
+    "environmentRevisionSha256": "95634596b8b097b41505586d3f088baf250f893d0e220c708732af16bf7aadf5",
+    "environmentStale": false,
+    "final_source": "MODEL_FINAL",
+    "outcome": "REPAIR_REQUIRED",
+    "reasons": [
+      "review requires changes"
+    ],
+    "repair_authorization": {
+      "blocking_count": 1,
+      "campaign_id": "08fa45a4-8a92-41bf-99af-f54fc348e545",
+      "candidate_id": "ab186a1a-8e9e-4d7e-81b4-0465c0b533b4",
+      "created_at": "2026-12-29T00:23:36.468571662+00:00",
+      "critical_count": 0,
+      "cycle_index": 0,
+      "decision": "DENIED",
+      "info_count": 0,
+      "policy_sha256": "133ea3f5a3b2fd90816e8ee6221d83fb77f35df1ac5f8bc4e59616309ef1c677",
+      "reason": "autonomous repair is disabled",
+      "reason_code": "autonomy_disabled",
+      "repair_id": "c2d816c1-ad94-4e26-9733-20127ac86b67",
+      "repair_trigger": "QUALITY_GATE",
+      "reviewer_receipt_id": "review-receipt-architecture-786b459d-3a2f-411d-842f-50177c7f09ec",
+      "risk_class": "R0",
+      "total_points": 5,
+      "warning_count": 0,
+      "work_item_id": "discount-policy-core"
+    }
+  },
+  "reviewerVerdicts": [
+    {
+      "verdictId": "verdict-9304d630-accd-46e4-be2e-57e60fb3b39f",
+      "handoffId": "handoff-a34f2e55-42a2-4cbf-b0ae-79d6d2760531",
+      "reviewerMode": "INDEPENDENT",
+      "specialization": "functional",
+      "createdAt": "2026-12-29T00:18:24.164003568+00:00",
+      "result": "PASS",
+      "evidence": "EXECUTED",
+      "findings": []
+    },
+    {
+      "verdictId": "verdict-63fc2d1b-0410-46b4-bd13-45b083173a9f",
+      "handoffId": "handoff-4e41be36-aa10-46b4-850d-f03396072317",
+      "reviewerMode": "INDEPENDENT",
+      "specialization": "architecture",
+      "createdAt": "2026-12-29T00:19:17.531516304+00:00",
+      "result": "CHANGES_REQUESTED",
+      "evidence": "EXECUTED",
+      "findings": [
+        {
+          "id": "ARCH-001",
+          "severity": "blocking",
+          "status": "OPEN",
+          "message": "REQ-007/ASR-007-ACC-01 is not satisfied in the frozen candidate: the diff adds only src/pricing.rs and vendor/.factory-supply-chain inventory files and does not add docs/architecture/discount-policy.md or any architecture note explaining the single-subtraction saturating-arithmetic design, overflow protection, and floor-rounding properties. Add the required architecture note and the related docs/discount-policy.md documentation before acceptance."
+        }
+      ]
+    },
+    {
+      "verdictId": "verdict-2ea817cb-236d-4bc3-92a0-ff278b9ae26b",
+      "handoffId": "handoff-609620dc-4bce-492c-bd88-c1462d8552ac",
+      "reviewerMode": "INDEPENDENT",
+      "specialization": "code_quality",
+      "createdAt": "2026-12-29T00:19:58.634460995+00:00",
+      "result": "PASS",
+      "evidence": "EXECUTED",
+      "findings": []
+    },
+    {
+      "verdictId": "verdict-7a9458e3-f16e-41f7-96a3-f9802002ca6d",
+      "handoffId": "handoff-ed03e9e2-4a96-401e-a05d-b5982637e243",
+      "reviewerMode": "INDEPENDENT",
+      "specialization": "security",
+      "createdAt": "2026-12-29T00:20:30.307539162+00:00",
+      "result": "PASS",
+      "evidence": "EXECUTED",
+      "findings": []
+    },
+    {
+      "verdictId": "verdict-0d4caba1-1fbe-4379-9f94-023199b7304a",
+      "handoffId": "handoff-7134a65f-6721-4895-bd33-12c6a13b4e6c",
+      "reviewerMode": "INDEPENDENT",
+      "specialization": "testing",
+      "createdAt": "2026-12-29T00:23:02.925234544+00:00",
+      "result": "PASS",
+      "evidence": "EXECUTED",
+      "findings": []
+    },
+    {
+      "verdictId": "verdict-4eff153d-90b4-46d0-a4f1-ba8f5b523224",
+      "handoffId": "handoff-ce7a3bcb-f434-49be-b35c-b73e984bff81",
+      "reviewerMode": "INDEPENDENT",
+      "specialization": "operability",
+      "createdAt": "2026-12-29T00:23:36.461587255+00:00",
+      "result": "PASS",
+      "evidence": "EXECUTED",
+      "findings": []
+    }
+  ],
+  "workUnits": [
+    {
+      "unitId": "discount-policy-docs",
+      "status": "PENDING",
+      "attemptId": null,
+      "candidateId": null,
+      "objective": "Add committed documentation describing the discount rules, clamping to 0..=100, floor rounding, saturating arithmetic and worked examples. Add an architecture note explaining why the design applies the discount through a single subtraction with saturating arithmetic, including overflow and precision considerations.",
+      "allowedPaths": [
+        "docs/discount-policy.md",
+        "docs/architecture/discount-policy.md"
+      ],
+      "dependsOn": [
+        "discount-policy-core"
+      ],
+      "graphRevision": 1
+    },
+    {
+      "unitId": "discount-policy-core",
+      "status": "RUNNING",
+      "attemptId": "781e80ac-096d-4b0a-b11d-4578c59459a3",
+      "candidateId": "ab186a1a-8e9e-4d7e-81b4-0465c0b533b4",
+      "objective": "Modify src/pricing.rs so integer percentage discounts are applied exactly once, percentages are clamped to 0..=100, saturating integer arithmetic is used, and fractional cents are rounded consistently toward floor. Preserve the existing public API where possible. Add Rust unit coverage for zero, ten and one hundred percent discounts, percentages above 100, large subtotals that could overflow, floor-rounding boundaries, and existing boundary behavior. Keep the implementation minimal, avoid new external dependencies or network access, and ensure the crate tests can run with cargo test --all-targets under the frozen environment.",
+      "allowedPaths": [
+        "src/pricing.rs",
+        "tests/pricing_discount.rs"
+      ],
+      "dependsOn": [],
+      "graphRevision": 1
+    }
+  ],
+  "campaignSpecRequirements": [
+    {
+      "id": "REQ-001",
+      "workUnitId": "discount-policy-core",
+      "statement": "For WorkGraph unit `discount-policy-core`, `src/pricing.rs` must implement integer percentage discounts so the percentage is clamped to the inclusive range 0..=100 and the resulting discount is applied exactly once (WorkGraph revision 1, sha256 43d3d7c5105278be5f090c12d1c14cba1550f13f8a747ea951e032368a81bc5c)."
+    },
+    {
+      "id": "REQ-002",
+      "workUnitId": "discount-policy-core",
+      "statement": "The discount calculation for `discount-policy-core` must use saturating integer arithmetic so large subtotal values do not overflow, and fractional-cent results must be rounded consistently toward floor."
+    },
+    {
+      "id": "REQ-003",
+      "workUnitId": "discount-policy-core",
+      "statement": "The implementation for `discount-policy-core` must preserve the existing public API and existing boundary behavior where they do not conflict with the frozen clamp, single-application, saturating-arithmetic, and floor-rounding rules, while keeping the change minimal and reviewable."
+    },
+    {
+      "id": "REQ-004",
+      "workUnitId": "discount-policy-core",
+      "statement": "Rust unit coverage for `discount-policy-core` must include positive and negative cases for zero, ten, and one hundred percent discounts, percentages above 100, large subtotal values that must not overflow, floor-rounding boundaries, and existing boundary behavior."
+    },
+    {
+      "id": "REQ-005",
+      "workUnitId": "discount-policy-core",
+      "statement": "The completed implementation for `discount-policy-core` must pass `cargo test --all-targets` without adding external dependencies or using network access, and all changes must stay within the frozen allowed paths."
+    },
+    {
+      "id": "REQ-006",
+      "workUnitId": "discount-policy-docs",
+      "statement": "For WorkGraph unit `discount-policy-docs`, committed documentation in `docs/discount-policy.md` must describe the deterministic discount rules, including clamping to 0..=100, single application, saturating integer arithmetic, floor rounding, and worked examples consistent with the implementation (WorkGraph revision 1, sha256 43d3d7c5105278be5f090c12d1c14cba1550f13f8a747ea951e032368a81bc5c)."
+    },
+    {
+      "id": "REQ-007",
+      "workUnitId": "discount-policy-docs",
+      "statement": "For WorkGraph unit `discount-policy-docs`, a committed architecture note in `docs/architecture/discount-policy.md` must explain the single-subtraction saturating-arithmetic design and its overflow and fractional-cent precision properties."
+    }
+  ],
+  "rootCause": {
+    "summary": "Architecture reviewer evaluated the candidate for core unit discount-policy-core against campaign-wide specification requirement REQ-007 assigned to dependent unit discount-policy-docs; review bundle spec was unscoped and the reviewer handoff had work_unit_id=null.",
+    "candidateAttemptActionSpecSha256": "ddfacf1859bfb98d87c51543f48365e3d12c0696c28828a9565bcddd8bdb32fd",
+    "reviewHandoffWorkUnitId": null,
+    "blockingRequirement": "REQ-007 (workUnitId=discount-policy-docs)",
+    "reviewerModes": [
+      "INDEPENDENT"
+    ],
+    "reviewerRoles": [
+      "architecture",
+      "code_quality",
+      "functional",
+      "operability",
+      "security",
+      "testing"
+    ],
+    "independentReviewSucceededCount": 5,
+    "gateOutcome": "REPAIR_REQUIRED",
+    "repairDecision": "DENIED",
+    "repairReasonCode": "autonomy_disabled"
+  },
+  "finding": "#58 canonical reviewer scope for multi-unit WorkGraph; fixed in commit 3b0fd4c6"
+}

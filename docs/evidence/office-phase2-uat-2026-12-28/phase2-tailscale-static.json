@@ -1,0 +1,22 @@
+{
+  "schema": "factory.phase2-tailscale-static.v1",
+  "result": "PASS",
+  "scope": "static configuration/projection only; real tailnet Serve/remote device is BLOCKED absent tailnet credentials",
+  "checks": {
+    "compose_render_ok": true,
+    "core_access_mode_tailscale": true,
+    "exact_trusted_origin": true,
+    "tailscale_no_published_ports": true,
+    "tailscale_no_added_capabilities": true,
+    "tailscale_not_on_control_network": true,
+    "tailscale_no_custom_command": true,
+    "serve_https_only": true,
+    "serve_funnel_disabled": true,
+    "serve_unix_socket_only": true,
+    "serve_no_http_tcp": true
+  },
+  "serveSha256": "54a63b431b2022145c6ac3e28109b278fd1de4dc89fa687823cf4444bf57faa6",
+  "evidenceFiles": [
+    "tailscale-compose.yaml"
+  ]
+}

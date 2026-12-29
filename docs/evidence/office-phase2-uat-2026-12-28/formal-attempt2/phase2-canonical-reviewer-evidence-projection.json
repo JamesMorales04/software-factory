@@ -1,0 +1,100 @@
+{
+  "schema": "factory.phase2-canonical-reviewer-evidence-projection.v1",
+  "capturedAt": "2026-12-29T01:36:01.367464+00:00",
+  "requestId": "fed5a8dd-eb17-4bb5-a767-9eb1ed5e4200",
+  "candidateId": "ab186a1a-8e9e-4d7e-81b4-0465c0b533b4",
+  "reviewerEvidence": {
+    "assignedPrincipals": [
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:functional",
+        "provider": "opencode-go",
+        "role": "FUNCTIONAL"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:architecture",
+        "provider": "opencode-go",
+        "role": "ARCHITECTURE"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:code_quality",
+        "provider": "opencode-go",
+        "role": "CODE_QUALITY"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:security",
+        "provider": "opencode-go",
+        "role": "SECURITY"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:testing",
+        "provider": "opencode-go",
+        "role": "TESTING"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:operability",
+        "provider": "opencode-go",
+        "role": "OPERABILITY"
+      }
+    ],
+    "independentReviewerCount": 5,
+    "receipts": [
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:functional",
+        "receiptId": "verdict-9304d630-accd-46e4-be2e-57e60fb3b39f",
+        "result": "PASS",
+        "role": "FUNCTIONAL"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:architecture",
+        "receiptId": "verdict-63fc2d1b-0410-46b4-bd13-45b083173a9f",
+        "result": "CHANGES_REQUESTED",
+        "role": "ARCHITECTURE"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:code_quality",
+        "receiptId": "verdict-2ea817cb-236d-4bc3-92a0-ff278b9ae26b",
+        "result": "PASS",
+        "role": "CODE_QUALITY"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:security",
+        "receiptId": "verdict-7a9458e3-f16e-41f7-96a3-f9802002ca6d",
+        "result": "PASS",
+        "role": "SECURITY"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:testing",
+        "receiptId": "verdict-0d4caba1-1fbe-4379-9f94-023199b7304a",
+        "result": "PASS",
+        "role": "TESTING"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:operability",
+        "receiptId": "verdict-4eff153d-90b4-46d0-a4f1-ba8f5b523224",
+        "result": "PASS",
+        "role": "OPERABILITY"
+      }
+    ],
+    "requiredReviewerCount": 6,
+    "requiredRoles": [
+      "FUNCTIONAL",
+      "ARCHITECTURE",
+      "CODE_QUALITY",
+      "SECURITY",
+      "TESTING",
+      "OPERABILITY"
+    ]
+  }
+}

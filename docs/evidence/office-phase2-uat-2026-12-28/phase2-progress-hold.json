@@ -1,0 +1,38 @@
+{
+  "schema": "factory.phase2-progress-hold.v1",
+  "startedAt": "2026-12-28T21:44:19.743Z",
+  "officeUrl": "http://127.0.0.1:8893",
+  "assertions": {
+    "reason_required": "PASS",
+    "resolve_hold_ui": "PASS",
+    "persists_reload": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-progress-hold-before-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-progress-hold-before-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-progress-hold-after-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-progress-hold-after-390.png"
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedRequests": [],
+  "openHoldsBefore": [
+    {
+      "campaignId": "663adc1f-0cce-4b2d-8eab-4b9554032d6c",
+      "checkpointId": "verify-pricing-rs/f4e682f9-3f4d-4bcb-9aeb-b4fa96961d36-g1-393c199d6d4d45dca686f1f0903f79cb-turn-6",
+      "createdAt": "2026-12-25T18:24:00.206317833+00:00",
+      "holdId": "c10e0472-67dc-44b2-9937-0a46362e8a12",
+      "reason": "deterministic progress supervision: stagnant=4 unsuccessfulReplans=0",
+      "resolution": null,
+      "resolvedAt": null,
+      "resolvedBy": null,
+      "state": "DIAGNOSE",
+      "workItemId": "verify-pricing-rs"
+    }
+  ],
+  "workItemId": "verify-pricing-rs",
+  "holdId": "c10e0472-67dc-44b2-9937-0a46362e8a12",
+  "openHoldsAfter": [],
+  "result": "PASS",
+  "finishedAt": "2026-12-28T21:44:26.820Z"
+}

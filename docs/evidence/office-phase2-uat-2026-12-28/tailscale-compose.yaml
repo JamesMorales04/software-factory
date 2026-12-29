@@ -1,0 +1,562 @@
+name: software-factory
+networks:
+  factory-control:
+    driver_opts:
+      isolate: 'true'
+      no_default_route: 'true'
+    internal: false
+  factory-egress:
+    driver_opts:
+      isolate: 'true'
+  factory-tailscale-uplink:
+    driver_opts:
+      isolate: 'true'
+    internal: false
+services:
+  core:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/Containerfile
+      target: core
+    cap_drop:
+    - ALL
+    command:
+    - /bin/sh
+    - -c
+    - until [ -f /config/.ready ]; do sleep 1; done; i=0; until [ -f /bundles/environment-builder.digest
+      ] || [ "$i" -ge 900 ]; do i=$((i+1)); sleep 1; done; exec /usr/local/bin/factory-core
+    environment:
+      FACTORY_ACCESS_MODE: tailscale
+      FACTORY_ATTEMPT_GRANT_KEY_FILE: /config/attempt-grant.key
+      FACTORY_BIND: core-control:8765,core-egress:8765
+      FACTORY_CONTAINER_MODE: '1'
+      FACTORY_DATABASE: /data/factory.sqlite
+      FACTORY_ENABLE_AUTONOMOUS_START: '1'
+      FACTORY_ENVIRONMENT_BUILDER_DIGEST_FILE: /bundles/environment-builder.digest
+      FACTORY_ENVIRONMENT_BUILDER_IMAGE: localhost/software-factory-environment-builder:dev
+      FACTORY_ENVIRONMENT_BUILDER_PLATFORM: x86_64-linux
+      FACTORY_ENVIRONMENT_DEVENV_VERSION: 1.11.2
+      FACTORY_ENVIRONMENT_FETCH_ALLOWLIST: https://cache.nixos.org,https://github.com,https://codeload.github.com,https://objects.githubusercontent.com,https://raw.githubusercontent.com,https://api.github.com,https://cachix.org,https://devenv.cachix.org,https://nix-community.cachix.org,https://channels.nixos.org,https://tarballs.nixos.org,https://releases.nixos.org,https://index.crates.io,https://static.crates.io,https://static.rust-lang.org,https://registry.npmjs.org,https://registry.yarnpkg.com,https://pypi.org,https://files.pythonhosted.org,https://proxy.golang.org,https://sum.golang.org
+      FACTORY_ENVIRONMENT_NIX_VERSION: 2.28.3
+      FACTORY_LEAD_FIXTURE_ASSESSOR: '0'
+      FACTORY_OFFICE_ACCESS_SOCKET: /office-socket/office.sock
+      FACTORY_OFFICE_DIR: /app/office
+      FACTORY_PROJECTS_ROOT: /projects
+      FACTORY_REVIEWER_IDENTITIES_FILE: /config/reviewer-identities.json
+      FACTORY_RUNTIME_BROKER_TOKEN_FILE: /config/runtime-broker-environment.token
+      FACTORY_RUNTIME_BROKER_URL: http://runtime:8770
+      FACTORY_TAILSCALE_ENABLED: 'true'
+      FACTORY_TAILSCALE_HOSTNAME: factory-office
+      FACTORY_TAILSCALE_ORIGIN: https://factory-office.example.ts.net
+      FACTORY_TRUSTED_ORIGINS: https://factory-office.example.ts.net
+      FACTORY_VERIFIER_PRINCIPAL: verifier-process
+      FACTORY_VERIFIER_TOKEN_FILE: /config/verifier.token
+      FACTORY_WORKER_BOOTSTRAP_TOKEN_FILE: /config/worker-bootstrap.token
+    healthcheck:
+      interval: 5s
+      retries: 20
+      start_period: 20s
+      test:
+      - CMD-SHELL
+      - 'curl -fsS -H ''Host: localhost:8765'' http://core-control:8765/health >/dev/null'
+      timeout: 3s
+    image: software-factory-core:dev
+    init: true
+    networks:
+      factory-control:
+        aliases:
+        - core-control
+      factory-egress:
+        aliases:
+        - core-egress
+    ports:
+    - 127.0.0.1:18999:8765
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    stop_grace_period: 20s
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=256m
+    user: 10001:10001
+    volumes:
+    - factory-data:/data
+    - factory-config-core:/config:ro
+    - factory-projects:/projects
+    - factory-office-socket:/office-socket
+    - factory-image-bundle:/bundles:ro
+  dependency-bundle:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/Containerfile
+      target: dependency
+    cap_add:
+    - DAC_OVERRIDE
+    cap_drop:
+    - ALL
+    entrypoint:
+    - /bin/sh
+    - -ec
+    - "mkdir -p /bundle\nrm -f /bundle/dependency-rootfs.tar /bundle/dependency-rootfs.tar.tmp\
+      \ /bundle/dependency-rootfs.tar.ready\ntar --one-file-system \\\n  --exclude=./proc\
+      \ --exclude=./sys --exclude=./dev \\\n  --exclude=./bundle --exclude=./run --exclude=./tmp\
+      \ \\\n  -C / -cf /bundle/dependency-rootfs.tar.tmp .\nsync /bundle/dependency-rootfs.tar.tmp\
+      \ || true\nmv /bundle/dependency-rootfs.tar.tmp /bundle/dependency-rootfs.tar\n\
+      touch /bundle/dependency-rootfs.tar.ready\n"
+    image: localhost/software-factory-dependency:dev
+    network_mode: none
+    read_only: true
+    restart: 'no'
+    security_opt:
+    - no-new-privileges:true
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+    user: 0:0
+    volumes:
+    - factory-image-bundle:/bundle
+  environment-builder-bundle:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/environment-builder/Containerfile
+    cap_add:
+    - DAC_OVERRIDE
+    cap_drop:
+    - ALL
+    entrypoint:
+    - /bin/sh
+    - -ec
+    - "mkdir -p /bundle\n# /cache is a VOLUME mountpoint, not image content. Normalize\
+      \ its mode\n# so the bundle digest cannot depend on the volume backend or umask.\n\
+      mkdir -p /cache\nchmod 0755 /cache\nexport PATH=/home/factory/.nix-profile/bin:$PATH\n\
+      rm -f /bundle/environment-builder-rootfs.tar /bundle/environment-builder-rootfs.tar.tmp\
+      \ /bundle/environment-builder.digest /bundle/environment-builder-rootfs.tar.ready\n\
+      tar --one-file-system \\\n  --sort=name --mtime=@0 --format=gnu \\\n  --exclude=./proc\
+      \ --exclude=./sys --exclude=./dev \\\n  --exclude=./bundle --exclude=./run --exclude=./tmp\
+      \ \\\n  --exclude=./etc/hosts --exclude=./etc/hostname --exclude=./etc/resolv.conf\
+      \ \\\n  -C / -cf /bundle/environment-builder-rootfs.tar.tmp .\nsync /bundle/environment-builder-rootfs.tar.tmp\
+      \ || true\nmv /bundle/environment-builder-rootfs.tar.tmp /bundle/environment-builder-rootfs.tar\n\
+      digest=\"$(sha256sum /bundle/environment-builder-rootfs.tar | cut -d' ' -f1)\"\
+      \nprintf 'sha256:%s\\n' \"$digest\" > /bundle/environment-builder.digest.tmp\n\
+      mv /bundle/environment-builder.digest.tmp /bundle/environment-builder.digest\n\
+      touch /bundle/environment-builder-rootfs.tar.ready\n"
+    image: localhost/software-factory-environment-builder:dev
+    network_mode: none
+    read_only: true
+    restart: 'no'
+    security_opt:
+    - no-new-privileges:true
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+    user: 0:0
+    volumes:
+    - factory-image-bundle:/bundle
+  init:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/Containerfile
+      target: core
+    cap_add:
+    - CHOWN
+    - DAC_OVERRIDE
+    - FOWNER
+    cap_drop:
+    - ALL
+    entrypoint:
+    - /usr/local/bin/factory-compose-init
+    environment:
+      FACTORY_CONFIG_CORE_DIR: /config-core
+      FACTORY_CONFIG_OPENSPEC_DIR: /config-openspec
+      FACTORY_CONFIG_REVIEWER_DIR: /config-reviewer
+      FACTORY_CONFIG_RUNTIME_DIR: /config-runtime
+      FACTORY_CONFIG_SUPERVISOR_DIR: /config-supervisor
+      FACTORY_CONFIG_UID: '10001'
+      FACTORY_CONFIG_VERIFIER_DIR: /config-verifier
+      FACTORY_CONFIG_WORKER_DIR: /config-worker
+      FACTORY_CORE_CONFIG_DIR: /config
+      FACTORY_DATA_DIR: /data
+      FACTORY_OFFICE_SOCKET_DIR: /office-socket
+      FACTORY_PROJECTS_DIR: /projects
+      FACTORY_PROVIDER_SESSIONS_DIR: /provider-sessions
+    image: software-factory-core:dev
+    network_mode: none
+    read_only: true
+    restart: 'no'
+    security_opt:
+    - no-new-privileges:true
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+    user: 0:0
+    volumes:
+    - factory-config-core:/config-core
+    - factory-config-worker:/config-worker
+    - factory-config-supervisor:/config-supervisor
+    - factory-config-verifier:/config-verifier
+    - factory-config-reviewer:/config-reviewer
+    - factory-config-runtime:/config-runtime
+    - factory-config-openspec:/config-openspec
+    - factory-data:/data
+    - factory-projects:/projects
+    - factory-provider-sessions:/provider-sessions
+    - factory-office-socket:/office-socket
+  provider-bundle:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/Containerfile
+      target: provider
+    cap_add:
+    - DAC_OVERRIDE
+    cap_drop:
+    - ALL
+    entrypoint:
+    - /bin/sh
+    - -ec
+    - "mkdir -p /bundle\nrm -f /bundle/provider-rootfs.tar /bundle/provider-rootfs.tar.tmp\
+      \ /bundle/provider-rootfs.tar.ready\ntar --one-file-system \\\n  --exclude=./proc\
+      \ --exclude=./sys --exclude=./dev \\\n  --exclude=./bundle --exclude=./run --exclude=./tmp\
+      \ \\\n  -C / -cf /bundle/provider-rootfs.tar.tmp .\nsync /bundle/provider-rootfs.tar.tmp\
+      \ || true\nmv /bundle/provider-rootfs.tar.tmp /bundle/provider-rootfs.tar\n\
+      touch /bundle/provider-rootfs.tar.ready\n"
+    image: localhost/software-factory-provider:dev
+    network_mode: none
+    read_only: true
+    restart: 'no'
+    security_opt:
+    - no-new-privileges:true
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+    user: 0:0
+    volumes:
+    - factory-image-bundle:/bundle
+  reviewer:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/Containerfile
+      target: reviewer
+    cap_drop:
+    - ALL
+    command:
+    - /bin/sh
+    - -c
+    - until [ -f /config/.ready ]; do sleep 1; done; until curl -fsS http://runtime:8770/health
+      >/dev/null 2>&1; do sleep 1; done; exec /usr/local/bin/factory-reviewer
+    environment:
+      FACTORY_CONTAINER_MODE: '1'
+      FACTORY_CORE_URL: http://core-control:8765
+      FACTORY_REVIEWER_PRINCIPAL: reviewer-process
+      FACTORY_REVIEWER_TOKEN_FILE: /config/reviewer.token
+      FACTORY_REVIEWER_WATCH: '1'
+    image: software-factory-reviewer:dev
+    init: true
+    networks:
+    - factory-control
+    - factory-egress
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    stop_grace_period: 20s
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=512m
+    user: 10001:10001
+    volumes:
+    - factory-projects:/projects:ro
+    - factory-reviewer-state:/state
+    - factory-config-reviewer:/config:ro
+  runtime:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/Containerfile
+      target: runtime
+    cap_add:
+    - CHOWN
+    - DAC_OVERRIDE
+    - FOWNER
+    - FSETID
+    - KILL
+    - NET_BIND_SERVICE
+    - SETFCAP
+    - SETGID
+    - SETPCAP
+    - SETUID
+    - SYS_CHROOT
+    - SYS_ADMIN
+    - NET_ADMIN
+    cap_drop:
+    - ALL
+    environment:
+      FACTORY_BIND: 0.0.0.0:8770
+      FACTORY_CONTAINER_MODE: '1'
+      FACTORY_RUNTIME_BROKER_TOKEN_DIR: /config
+      FACTORY_RUNTIME_DEPENDENCY_BUNDLE: /bundles/dependency-rootfs.tar
+      FACTORY_RUNTIME_DEPENDENCY_EGRESS_ALLOW: index.crates.io:443,static.crates.io:443,github.com:443,codeload.github.com:443,registry.npmjs.org:443,registry.yarnpkg.com:443,pypi.org:443,files.pythonhosted.org:443,proxy.golang.org:443,sum.golang.org:443
+      FACTORY_RUNTIME_DEPENDENCY_EGRESS_GATEWAY: 10.90.0.1
+      FACTORY_RUNTIME_DEPENDENCY_EGRESS_NETWORK: factory-deps-egress
+      FACTORY_RUNTIME_DEPENDENCY_EGRESS_PORT: '18080'
+      FACTORY_RUNTIME_DEPENDENCY_EGRESS_SUBNET: 10.90.0.0/24
+      FACTORY_RUNTIME_DEPENDENCY_IMAGE: localhost/software-factory-dependency:dev
+      FACTORY_RUNTIME_DEPENDENCY_REGISTRIES: sparse+https://index.crates.io/,registry+https://github.com/rust-lang/crates.io-index,https://registry.npmjs.org/,https://registry.yarnpkg.com/,https://pypi.org/simple/,https://files.pythonhosted.org/,https://proxy.golang.org/,https://sum.golang.org/
+      FACTORY_RUNTIME_ENVIRONMENT_BUILDER_BUNDLE: /bundles/environment-builder-rootfs.tar
+      FACTORY_RUNTIME_ENVIRONMENT_BUILDER_DIGEST_FILE: /bundles/environment-builder.digest
+      FACTORY_RUNTIME_ENVIRONMENT_BUILDER_IMAGE: localhost/software-factory-environment-builder:dev
+      FACTORY_RUNTIME_ENVIRONMENT_BUILDER_IMAGES: localhost/software-factory-environment-builder:dev
+      FACTORY_RUNTIME_ENVIRONMENT_BUILDER_PLATFORM: x86_64-linux
+      FACTORY_RUNTIME_ENVIRONMENT_BUILDER_POLICY_REVISION: nix-devenv-environment-v1
+      FACTORY_RUNTIME_IMAGES: docker.io/library/rust:1.90.0-bookworm
+      FACTORY_RUNTIME_IMPORT_IMAGES: localhost/software-factory-provider:dev=/bundles/provider-rootfs.tar
+      FACTORY_RUNTIME_PROVIDER_IMAGES: localhost/software-factory-provider:dev
+      FACTORY_RUNTIME_PROVIDER_KIND: openai-chat-completions
+      FACTORY_RUNTIME_PROVIDER_SESSION_ROOT: /provider-sessions
+      TMPDIR: /var/lib/containers/tmp
+    group_add:
+    - '10001'
+    healthcheck:
+      interval: 10s
+      retries: 12
+      start_period: 600s
+      test:
+      - CMD-SHELL
+      - curl -fsS http://127.0.0.1:8770/health >/dev/null
+      timeout: 5s
+    image: software-factory-runtime:dev
+    init: true
+    networks:
+    - factory-control
+    - factory-egress
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    stop_grace_period: 30s
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=1g
+    - /run:rw,noexec,nosuid,size=256m
+    - /var/tmp:rw,noexec,nosuid,size=1g
+    volumes:
+    - factory-engine:/var/lib/containers
+    - factory-provider-sessions:/provider-sessions
+    - factory-image-bundle:/bundles:ro
+    - factory-config-runtime:/config:ro
+  supervisor:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/Containerfile
+      target: supervisor
+    cap_drop:
+    - ALL
+    command:
+    - /bin/sh
+    - -c
+    - until [ -f /config/.ready ]; do sleep 1; done; until curl -fsS http://runtime:8770/health
+      >/dev/null 2>&1; do sleep 1; done; exec /usr/local/bin/factory-supervisor
+    environment:
+      FACTORY_ATTEMPT_GRANT_KEY_FILE: /config/attempt-grant.key
+      FACTORY_CONTAINER_MODE: '1'
+      FACTORY_CORE_URL: http://core-control:8765
+      FACTORY_RUNTIME_BROKER_TOKEN_FILE: /config/runtime-broker-supervisor.token
+      FACTORY_RUNTIME_BROKER_URL: http://runtime:8770
+      FACTORY_SUPERVISOR_BIND: 0.0.0.0:8766
+      FACTORY_SUPERVISOR_CAPABILITY_KEY_FILE: /config/supervisor-capability.key
+      FACTORY_SUPERVISOR_ENVIRONMENT_BUILDER_DIGEST_FILE: /bundles/environment-builder.digest
+      FACTORY_SUPERVISOR_ENVIRONMENT_BUILDER_IMAGE: localhost/software-factory-environment-builder:dev
+      FACTORY_SUPERVISOR_IMAGES: docker.io/library/rust:1.90.0-bookworm
+      FACTORY_SUPERVISOR_PROJECT_ROOTS: /projects
+      FACTORY_SUPERVISOR_STATE_ROOT: /state
+      FACTORY_SUPERVISOR_TOKEN_FILE: /config/supervisor.token
+      FACTORY_SUPERVISOR_WORKER_TOKEN_FILE: /config/supervisor-worker.token
+      FACTORY_SUPERVISOR_WORKSPACE_ROOT: /state/workspaces
+    healthcheck:
+      interval: 5s
+      retries: 20
+      start_period: 20s
+      test:
+      - CMD-SHELL
+      - curl -fsS http://127.0.0.1:8766/health >/dev/null
+      timeout: 3s
+    image: software-factory-supervisor:dev
+    init: true
+    networks:
+    - factory-control
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    stop_grace_period: 20s
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=256m
+    user: 10001:10001
+    volumes:
+    - factory-projects:/projects
+    - factory-supervisor-state:/state
+    - factory-config-supervisor:/config:ro
+    - factory-image-bundle:/bundles:ro
+  tailscale:
+    cap_drop:
+    - ALL
+    cpus: 0.5
+    environment:
+      TS_ACCEPT_DNS: 'false'
+      TS_AUTH_ONCE: 'true'
+      TS_ENABLE_HEALTH_CHECK: 'true'
+      TS_HOSTNAME: factory-office
+      TS_LOCAL_ADDR_PORT: 0.0.0.0:9002
+      TS_SERVE_CONFIG: /etc/factory/serve.json
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: 'true'
+    image: docker.io/tailscale/tailscale@sha256:ed6480b33c6eb67c9cbd203ed42b9fb57e361986725b6856def71b7a3d9e276c
+    init: true
+    mem_limit: 256m
+    networks:
+    - factory-tailscale-uplink
+    pids_limit: 128
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    stop_grace_period: 30s
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+    - /run:rw,noexec,nosuid,size=64m
+    volumes:
+    - factory-tailscale-state:/var/lib/tailscale
+    - factory-office-socket:/office-socket:ro
+    - ./deploy/tailscale/serve.json:/etc/factory/serve.json:ro
+  verifier:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/Containerfile
+      target: verifier
+    cap_drop:
+    - ALL
+    command:
+    - /bin/sh
+    - -c
+    - until [ -f /config/.ready ]; do sleep 1; done; until curl -fsS http://runtime:8770/health
+      >/dev/null 2>&1; do sleep 1; done; exec /usr/local/bin/factory-verifier
+    environment:
+      FACTORY_CONTAINER_MODE: '1'
+      FACTORY_CORE_URL: http://core-control:8765
+      FACTORY_RUNTIME_BROKER_TOKEN_FILE: /config/runtime-broker-verifier.token
+      FACTORY_RUNTIME_BROKER_URL: http://runtime:8770
+      FACTORY_VERIFIER_IMAGE: docker.io/library/rust:1.90.0-bookworm
+      FACTORY_VERIFIER_TOKEN_FILE: /config/verifier.token
+      FACTORY_VERIFIER_WATCH: '1'
+      FACTORY_VERIFIER_WORKSPACE: /state
+    image: software-factory-verifier:dev
+    init: true
+    networks:
+    - factory-control
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    stop_grace_period: 20s
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=512m
+    user: 10001:10001
+    volumes:
+    - factory-projects:/projects
+    - factory-verifier-state:/state
+    - factory-config-verifier:/config:ro
+  worker:
+    build:
+      context: /home/james/Escritorio/Development/software-factory
+      dockerfile: deploy/Containerfile
+      target: worker
+    cap_drop:
+    - ALL
+    command:
+    - /bin/sh
+    - -c
+    - until [ -f /config/.ready ]; do sleep 1; done; until curl -fsS http://supervisor:8766/health
+      >/dev/null 2>&1; do sleep 1; done; until curl -fsS http://runtime:8770/health
+      >/dev/null 2>&1; do sleep 1; done; exec /usr/local/bin/factory-worker
+    environment:
+      FACTORY_CONTAINER_MODE: '1'
+      FACTORY_CORE_URL: http://core-control:8765
+      FACTORY_FIXTURE_CONTENT: 'fixture candidate
+
+        '
+      FACTORY_FIXTURE_FILE: src/fixture.txt
+      FACTORY_PROVIDER_KIND: openai-chat-completions
+      FACTORY_PROVIDER_SANDBOX: container
+      FACTORY_PROVIDER_SESSION_ROOT: /provider-sessions
+      FACTORY_RUNTIME_BROKER_TOKEN_FILE: /config/runtime-broker-provider.token
+      FACTORY_RUNTIME_BROKER_URL: http://runtime:8770
+      FACTORY_SUPERVISOR_URL: http://supervisor:8766
+      FACTORY_SUPERVISOR_WORKER_TOKEN_FILE: /config/supervisor-worker.token
+      FACTORY_WORKER_BOOTSTRAP_TOKEN_FILE: /config/worker-bootstrap.token
+      FACTORY_WORKER_FIXTURE_IMAGE: docker.io/library/rust:1.90.0-bookworm
+      FACTORY_WORKER_ID: compose-worker
+      FACTORY_WORKER_RECOVER_ON_START: '1'
+      FACTORY_WORKER_REGISTRATION_KEY_FILE: /config/worker-registration.key
+    image: software-factory-worker:dev
+    init: true
+    networks:
+    - factory-control
+    - factory-egress
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    stop_grace_period: 20s
+    tmpfs:
+    - /tmp:rw,noexec,nosuid,size=512m
+    user: 10001:10001
+    volumes:
+    - factory-provider-sessions:/provider-sessions
+    - factory-config-worker:/config:ro
+    - factory-projects:/projects:ro
+volumes:
+  factory-config-core: null
+  factory-config-openspec: null
+  factory-config-reviewer: null
+  factory-config-runtime: null
+  factory-config-supervisor: null
+  factory-config-verifier: null
+  factory-config-worker: null
+  factory-data: null
+  factory-engine: null
+  factory-image-bundle: null
+  factory-office-socket: null
+  factory-projects: null
+  factory-provider-sessions: null
+  factory-reviewer-state: null
+  factory-supervisor-state: null
+  factory-tailscale-state: null
+  factory-verifier-state: null
+x-control-env:
+  FACTORY_CONTAINER_MODE: '1'
+  FACTORY_CORE_URL: http://core-control:8765
+x-restricted:
+  cap_drop:
+  - ALL
+  init: true
+  restart: unless-stopped
+  security_opt:
+  - no-new-privileges:true
+x-reviewer-base:
+  build:
+    context: .
+    dockerfile: deploy/Containerfile
+    target: reviewer
+  cap_drop:
+  - ALL
+  command:
+  - /bin/sh
+  - -c
+  - until [ -f /config/.ready ]; do sleep 1; done; until curl -fsS http://runtime:8770/health
+    >/dev/null 2>&1; do sleep 1; done; exec /usr/local/bin/factory-reviewer
+  image: software-factory-reviewer:dev
+  init: true
+  networks:
+  - factory-control
+  - factory-egress
+  read_only: true
+  restart: unless-stopped
+  security_opt:
+  - no-new-privileges:true
+  stop_grace_period: 20s
+  tmpfs:
+  - /tmp:rw,noexec,nosuid,size=512m
+  user: 10001:10001
+

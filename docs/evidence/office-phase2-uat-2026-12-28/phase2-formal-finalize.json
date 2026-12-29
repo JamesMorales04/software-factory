@@ -1,0 +1,415 @@
+{
+  "schema": "factory.phase2-formal-finalize.v1",
+  "startedAt": "2026-12-29T02:24:27.073Z",
+  "requestId": "9c489d82-1f9c-4f96-a78d-81719bc3137e",
+  "campaignId": "cbfd75c9-5366-4475-b781-03b0400790eb",
+  "assertions": {
+    "dependent_unit_inherits_accepted_base": "PASS",
+    "no_open_holds": "PASS",
+    "final_six_pass_reviewers": "PASS",
+    "six_independent_reviewer_sessions": "PASS",
+    "frozen_plan_six_roles": "PASS",
+    "security_override_configured": "PASS",
+    "openspec_archive_ui": "PASS",
+    "no_page_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-request-completed-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-request-completed-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-openspec-archived-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-openspec-archived-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-gate-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-gate-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-reviewers-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-reviewers-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-workgraph-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-formal-campaign-workgraph-390.png"
+  ],
+  "pageErrors": [],
+  "failedRequests": [],
+  "requestState": "COMPLETED",
+  "finalCandidate": {
+    "id": "9ef89293-0a03-4a0e-8483-24456c821ddf",
+    "commitSha": "66c1eeee7696225f7558313f274dfaa3b24b241c",
+    "lineage": []
+  },
+  "finalGate": {
+    "outcome": "ACCEPTED",
+    "decidedAt": "2026-12-29T02:13:51.140196974+00:00",
+    "reasons": [
+      "independent executed evidence accepts exact candidate"
+    ]
+  },
+  "tasks": [
+    {
+      "taskId": "work-unit:discount-policy-core",
+      "unitId": "discount-policy-core",
+      "status": "SUCCEEDED",
+      "baseCommit": "30839fe131e58eece11b4559d843ba8fd9da22ec",
+      "candidateCommit": "5aa504eea9c031510e4bd5fb42de577ccb20d89b",
+      "candidateId": "19932f42-0236-49f4-8533-64b361c14358",
+      "dependsOn": []
+    },
+    {
+      "taskId": "work-unit:discount-policy-docs",
+      "unitId": "discount-policy-docs",
+      "status": "SUCCEEDED",
+      "baseCommit": "5aa504eea9c031510e4bd5fb42de577ccb20d89b",
+      "candidateCommit": "66c1eeee7696225f7558313f274dfaa3b24b241c",
+      "candidateId": "9ef89293-0a03-4a0e-8483-24456c821ddf",
+      "dependsOn": [
+        "discount-policy-core"
+      ]
+    }
+  ],
+  "dependentUnitBaseInherited": true,
+  "openHolds": [],
+  "candidates": [
+    {
+      "id": "19932f42-0236-49f4-8533-64b361c14358",
+      "commitSha": "5aa504eea9c031510e4bd5fb42de577ccb20d89b",
+      "lineage": [],
+      "gate": {
+        "outcome": "ACCEPTED",
+        "decidedAt": "2026-12-29T02:00:41.557190264+00:00"
+      },
+      "verifier": [
+        {
+          "receipt_id": "f302cb50-64cf-4e2c-9bed-8425ca9ddc49",
+          "result": "PASS",
+          "evidence": "EXECUTED"
+        }
+      ],
+      "reviewer": []
+    },
+    {
+      "id": "9ef89293-0a03-4a0e-8483-24456c821ddf",
+      "commitSha": "66c1eeee7696225f7558313f274dfaa3b24b241c",
+      "lineage": [],
+      "gate": {
+        "outcome": "ACCEPTED",
+        "decidedAt": "2026-12-29T02:13:51.140196974+00:00"
+      },
+      "verifier": [
+        {
+          "receipt_id": "3dcffdcd-62fc-4401-8a82-b219295413bd",
+          "result": "PASS",
+          "evidence": "EXECUTED"
+        }
+      ],
+      "reviewer": [
+        {
+          "receipt_id": "verdict-50982d67-1986-4789-8f48-eacd5cd6b3bf",
+          "principal_id": "reviewer-process:functional",
+          "reviewer_role": "FUNCTIONAL",
+          "result": "PASS",
+          "evidence": "EXECUTED"
+        },
+        {
+          "receipt_id": "verdict-a662d1c2-6d1b-429e-809d-ba8ca1ad1d0f",
+          "principal_id": "reviewer-process:architecture",
+          "reviewer_role": "ARCHITECTURE",
+          "result": "PASS",
+          "evidence": "EXECUTED"
+        },
+        {
+          "receipt_id": "verdict-50080b8e-2c3f-495e-9790-36de73278b69",
+          "principal_id": "reviewer-process:code_quality",
+          "reviewer_role": "CODE_QUALITY",
+          "result": "PASS",
+          "evidence": "EXECUTED"
+        },
+        {
+          "receipt_id": "verdict-94da7dec-04fd-4913-a837-80cc4eb6b0e3",
+          "principal_id": "reviewer-process:security",
+          "reviewer_role": "SECURITY",
+          "result": "PASS",
+          "evidence": "EXECUTED"
+        },
+        {
+          "receipt_id": "verdict-2e07cdda-daf2-4d71-b648-e70f0a44633e",
+          "principal_id": "reviewer-process:testing",
+          "reviewer_role": "TESTING",
+          "result": "PASS",
+          "evidence": "EXECUTED"
+        },
+        {
+          "receipt_id": "verdict-feb711fb-c96a-4c31-9a5f-650dd9c811cf",
+          "principal_id": "reviewer-process:operability",
+          "reviewer_role": "OPERABILITY",
+          "result": "PASS",
+          "evidence": "EXECUTED"
+        }
+      ]
+    }
+  ],
+  "reviewerEvidence": {
+    "assignedPrincipals": [
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:functional",
+        "provider": "opencode-go",
+        "role": "FUNCTIONAL"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:architecture",
+        "provider": "opencode-go",
+        "role": "ARCHITECTURE"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:code_quality",
+        "provider": "opencode-go",
+        "role": "CODE_QUALITY"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:security",
+        "provider": "opencode-go",
+        "role": "SECURITY"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:testing",
+        "provider": "opencode-go",
+        "role": "TESTING"
+      },
+      {
+        "model": "deepseek-v4.1-flash",
+        "principalId": "reviewer-process:operability",
+        "provider": "opencode-go",
+        "role": "OPERABILITY"
+      }
+    ],
+    "independentReviewerCount": 6,
+    "receipts": [
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:functional",
+        "receiptId": "verdict-50982d67-1986-4789-8f48-eacd5cd6b3bf",
+        "result": "PASS",
+        "role": "FUNCTIONAL"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:architecture",
+        "receiptId": "verdict-a662d1c2-6d1b-429e-809d-ba8ca1ad1d0f",
+        "result": "PASS",
+        "role": "ARCHITECTURE"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:code_quality",
+        "receiptId": "verdict-50080b8e-2c3f-495e-9790-36de73278b69",
+        "result": "PASS",
+        "role": "CODE_QUALITY"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:security",
+        "receiptId": "verdict-94da7dec-04fd-4913-a837-80cc4eb6b0e3",
+        "result": "PASS",
+        "role": "SECURITY"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:testing",
+        "receiptId": "verdict-2e07cdda-daf2-4d71-b648-e70f0a44633e",
+        "result": "PASS",
+        "role": "TESTING"
+      },
+      {
+        "evidence": "EXECUTED",
+        "principalId": "reviewer-process:operability",
+        "receiptId": "verdict-feb711fb-c96a-4c31-9a5f-650dd9c811cf",
+        "result": "PASS",
+        "role": "OPERABILITY"
+      }
+    ],
+    "requiredReviewerCount": 6,
+    "requiredRoles": [
+      "FUNCTIONAL",
+      "ARCHITECTURE",
+      "CODE_QUALITY",
+      "SECURITY",
+      "TESTING",
+      "OPERABILITY"
+    ]
+  },
+  "reviewerSessions": [
+    {
+      "sessionId": "session-1f9cdd15-cd8c-4242-bcc0-9304b0291205",
+      "identityId": "reviewer-specialization:functional",
+      "principalId": "reviewer-process:functional",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "functional",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-07f1fbc4-a754-4f9d-a956-1b5ef7c3abc4",
+      "identityId": "reviewer-specialization:architecture",
+      "principalId": "reviewer-process:architecture",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "architecture",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-f7ea73f5-1793-45aa-9d9f-dad366b603d7",
+      "identityId": "reviewer-specialization:code_quality",
+      "principalId": "reviewer-process:code_quality",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "code_quality",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-12258272-39a5-46ed-880c-59c8e52df02e",
+      "identityId": "reviewer-specialization:security",
+      "principalId": "reviewer-process:security",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "security",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-f842e011-d8ed-4bcc-b251-666ed16653a3",
+      "identityId": "reviewer-specialization:testing",
+      "principalId": "reviewer-process:testing",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "testing",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-8bea7bb5-ec82-47f3-9093-081e2c23dfe2",
+      "identityId": "reviewer-specialization:operability",
+      "principalId": "reviewer-process:operability",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "operability",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-4b476b8d-b945-44f9-8799-78e6aa0c16fc",
+      "identityId": "reviewer-specialization:functional",
+      "principalId": "reviewer-process:functional",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "functional",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-be329c4a-2d14-45bc-82df-c22eab38e8c1",
+      "identityId": "reviewer-specialization:architecture",
+      "principalId": "reviewer-process:architecture",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "architecture",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-858eea1c-38a3-4fd3-a1e0-94f19f143aac",
+      "identityId": "reviewer-specialization:code_quality",
+      "principalId": "reviewer-process:code_quality",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "code_quality",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-b3f576a5-cab0-4d2f-85ad-d8969a043d80",
+      "identityId": "reviewer-specialization:security",
+      "principalId": "reviewer-process:security",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "security",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-1df0cd5f-2389-4db6-83a1-e662c69a7e10",
+      "identityId": "reviewer-specialization:testing",
+      "principalId": "reviewer-process:testing",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "testing",
+      "state": "IDLE"
+    },
+    {
+      "sessionId": "session-291fbf34-7c1b-4a4e-8950-a6a320edcf14",
+      "identityId": "reviewer-specialization:operability",
+      "principalId": "reviewer-process:operability",
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash",
+      "reviewerMode": "INDEPENDENT",
+      "reviewerSpecialization": "operability",
+      "state": "IDLE"
+    }
+  ],
+  "reviewerSpecializations": [
+    "architecture",
+    "code_quality",
+    "functional",
+    "operability",
+    "security",
+    "testing"
+  ],
+  "reviewerOverrides": [
+    {
+      "model": "deepseek-v4.1-flash",
+      "provider": "opencode-go",
+      "revision": 3,
+      "source": "EXPLICIT",
+      "specialization": "security",
+      "thinking": "high",
+      "updatedAt": "2026-12-25T01:01:32.004613123+00:00"
+    }
+  ],
+  "frozenReviewerPlan": {
+    "independentPrincipals": true,
+    "required": [
+      "FUNCTIONAL",
+      "ARCHITECTURE",
+      "CODE_QUALITY",
+      "SECURITY",
+      "TESTING",
+      "OPERABILITY"
+    ],
+    "roles": [
+      "FUNCTIONAL",
+      "ARCHITECTURE",
+      "CODE_QUALITY",
+      "SECURITY",
+      "TESTING",
+      "OPERABILITY"
+    ]
+  },
+  "openspecBefore": {
+    "changeId": "request-9c489d821f9c4f96",
+    "revision": 1,
+    "validated": true,
+    "archived": true,
+    "artifactContentSha256": "602ca7a68b5436602684d290e255f97dd383c080719016e619200c030661fbcc"
+  },
+  "openspecAfter": {
+    "changeId": "request-9c489d821f9c4f96",
+    "revision": 1,
+    "validated": true,
+    "archived": true
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-29T02:24:42.613Z"
+}
