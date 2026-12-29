@@ -5516,7 +5516,11 @@ async fn resolve_progress_hold_in_tx(
             .bind(&attempt_id)
             .execute(&mut *connection)
             .await?;
-            sqlx::query::query("DELETE FROM worker_leases WHERE attempt_id=?1")
+            // Keep the lease row so the next claim advances the generation
+            // beyond any provider session already recorded for this Attempt.
+            // Deleting it would reuse generation 1 and collide with the
+            // terminal provider session of the previous generation.
+            sqlx::query::query("UPDATE worker_leases SET expires_at_ms=1 WHERE attempt_id=?1")
                 .bind(&attempt_id)
                 .execute(&mut *connection)
                 .await?;
@@ -5531,6 +5535,47 @@ async fn resolve_progress_hold_in_tx(
                 &format!("progress hold requeued attempt resolution={resolution} reason={reason}"),
             )
             .await?;
+        }
+        // An operator-authorized retry gets a fresh deterministic observation
+        // window. Otherwise the preserved counters Diagnose the requeued
+        // Attempt on its very next checkpoint before it can produce a verified
+        // advance. Verified progress still requires durable evidence; this only
+        // counts the replan and resets the window.
+        let state_row: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT state_json FROM campaign_progress_state WHERE campaign_id=?1",
+        )
+        .bind(campaign_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+        if let Some((state_json,)) = state_row {
+            let mut state: crate::progress::ProgressSupervisorState =
+                serde_json::from_str(&state_json)
+                    .map_err(|_| Error::Invalid("stored progress state encoding"))?;
+            if let Some(item) = state.work_items.get_mut(work_item_id) {
+                item.stagnant_checkpoints = 0;
+                item.identical_failures = 0;
+                item.last_failure_fingerprint = None;
+                item.provisional_candidate = None;
+                item.provisional_age = 0;
+                item.unsuccessful_replans = item
+                    .unsuccessful_replans
+                    .checked_add(1)
+                    .ok_or(Error::Invalid("progress replan counter"))?;
+                let state_json = serde_json::to_string(&state)
+                    .map_err(|_| Error::Invalid("progress state encoding"))?;
+                let state_sha256 = sha256_hex(state_json.as_bytes());
+                sqlx::query::query(
+                    "UPDATE campaign_progress_state
+                     SET state_json=?1,state_sha256=?2,updated_at=?3
+                     WHERE campaign_id=?4",
+                )
+                .bind(&state_json)
+                .bind(&state_sha256)
+                .bind(now)
+                .bind(campaign_id)
+                .execute(&mut *connection)
+                .await?;
+            }
         }
     }
     Ok(true)
@@ -9435,7 +9480,34 @@ mod tests {
             claim.is_some(),
             "resolution must requeue the blocked attempt"
         );
-        assert_eq!(claim.unwrap().work_item_id, campaign_id);
+        let claim = claim.unwrap();
+        assert_eq!(claim.work_item_id, campaign_id);
+        assert_eq!(
+            claim.lease.generation, 2,
+            "operator requeue must advance the Worker generation"
+        );
+        let after_operator = reopened
+            .record_progress_checkpoint(
+                &campaign_id,
+                &progress_checkpoint(&campaign_id, 3, &[]),
+                &[],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            after_operator.decision,
+            crate::execution_policy::ContinuationDecision::Continue
+        );
+        assert_eq!(after_operator.stagnant_checkpoints, 1);
+        assert_eq!(after_operator.unsuccessful_replans, 1);
+        assert!(
+            reopened
+                .progress_hold(&campaign_id, &campaign_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
         db.close().await;
         reopened.close().await;
         let _ = std::fs::remove_file(path);

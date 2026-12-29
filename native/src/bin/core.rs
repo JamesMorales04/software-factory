@@ -699,11 +699,14 @@ struct RevokeLicenseDelegationRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct RepairCampaignRequest {
     #[serde(default)]
     confirm: bool,
     #[serde(default)]
     reason: String,
+    #[serde(default)]
+    in_place: bool,
 }
 
 #[derive(Deserialize)]
@@ -10749,6 +10752,7 @@ async fn repair_campaign(
         RepairCampaignRequest {
             confirm: false,
             reason: String::new(),
+            in_place: false,
         }
     } else {
         match serde_json::from_slice::<RepairCampaignRequest>(&body) {
@@ -10766,6 +10770,12 @@ async fn repair_campaign(
         return api_error(Error::Forbidden(
             "repair requires explicit operator confirmation".into(),
         ));
+    }
+    if input.in_place {
+        return match prepare_v3_repair_in_place(&app, &id, &input.reason).await {
+            Ok(value) => Json(value).into_response(),
+            Err(response) => response,
+        };
     }
     let principal_id = local_owner_actor();
     let principal_label: Option<String> = None;
@@ -10786,6 +10796,121 @@ async fn repair_campaign(
         }
         Err(response) => response,
     }
+}
+
+async fn prepare_v3_repair_in_place(
+    app: &Arc<App>,
+    campaign_id: &str,
+    repair_reason: &str,
+) -> Result<Value, Response> {
+    if repair_reason.len() > 1_000 {
+        return Err(api_error(Error::Invalid("repair reason")));
+    }
+    app.db.campaign(campaign_id).await.map_err(api_error)?;
+    match app
+        .db
+        .require_campaign_inference_envelope(campaign_id)
+        .await
+    {
+        Ok(factory_native::inference_ledger::CampaignInferenceRequirement::Subscription) => {}
+        Ok(_) => {
+            return Err(api_error(Error::Forbidden(
+                "in-place Repairer V3 requires a subscription Campaign".into(),
+            )));
+        }
+        Err(error) => return Err(api_error(error)),
+    }
+    let candidate = app
+        .db
+        .latest_candidate_for_campaign(campaign_id)
+        .await
+        .map_err(api_error)?;
+    let gate = match app.db.gate_for_candidate(&candidate.id).await {
+        Ok(Some(gate)) => gate,
+        Ok(None) => {
+            return Err(api_error(Error::Conflict(
+                "repair requires a decided Quality Gate",
+            )));
+        }
+        Err(error) => return Err(api_error(error)),
+    };
+    if gate.outcome != GateOutcome::RepairRequired {
+        return Err(api_error(Error::Conflict(
+            "repair is available only for REPAIR_REQUIRED candidates",
+        )));
+    }
+    let facts = app
+        .db
+        .agent_campaign_facts(campaign_id)
+        .await
+        .map_err(api_error)?;
+    if matches!(
+        facts.risk,
+        factory_native::lead::RiskClass::R2 | factory_native::lead::RiskClass::R3
+    ) && app
+        .db
+        .get_latest_active_autonomy_charter(&facts.project_id)
+        .await
+        .map_err(api_error)?
+        .is_none()
+    {
+        return Err(api_error(Error::Forbidden(
+            "R2 and R3 repair requires an owner decision or a delegated owner charter".into(),
+        )));
+    }
+    app.db
+        .ensure_attempt_work_unit_binding_for_candidate(&candidate.id)
+        .await
+        .map_err(api_error)?;
+    let packet = app
+        .db
+        .create_agent_repair_packet(factory_native::db::NewAgentRepairPacket {
+            campaign_id,
+            rejected_candidate_id: &candidate.id,
+        })
+        .await
+        .map_err(api_error)?;
+    let (attempt_id, run_id) = match app
+        .db
+        .schedule_v3_repair_attempt(&packet, repair_reason)
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = app.db.cancel_agent_repair_packet(&packet.packet_id).await;
+            return Err(api_error(error));
+        }
+    };
+    let request_id = app
+        .db
+        .intake_request_for_campaign(campaign_id)
+        .await
+        .map(|record| record.id)
+        .unwrap_or_default();
+    let _ = app
+        .db
+        .record_event_once(
+            campaign_id,
+            "repair.in_place_scheduled",
+            &format!(
+                "packet={} attempt={} run={} rejected={} commit={}",
+                packet.packet_id, attempt_id, run_id, candidate.id, candidate.commit_sha
+            ),
+        )
+        .await;
+    Ok(json!({
+        "requestId": request_id,
+        "projectId": facts.project_id,
+        "candidateId": candidate.id,
+        "baseCommit": candidate.commit_sha,
+        "profileId": "",
+        "grantDelegationId": "",
+        "replayed": false,
+        "mode": "IN_PLACE",
+        "repairPacketId": packet.packet_id,
+        "attemptId": attempt_id,
+        "runId": run_id,
+    }))
 }
 
 /// Create the repair request for a Gate-authorized autonomy repair without
@@ -11230,11 +11355,16 @@ async fn configure_campaign_agent_tool_pack(
         }
         Err(error) => return api_error(error),
     }
-    if input.role != "implementer" {
-        return api_error(Error::Forbidden(
-            "AGENT_V3_TOOL_PACK_ROLE_UNSUPPORTED: only the implementer pack is projected".into(),
-        ));
-    }
+    let gateway_role = match input.role.as_str() {
+        "implementer" => factory_native::tool_gateway::GatewayRole::Implementer,
+        "repairer" => factory_native::tool_gateway::GatewayRole::Repairer,
+        _ => {
+            return api_error(Error::Forbidden(
+                "AGENT_V3_TOOL_PACK_ROLE_UNSUPPORTED: only implementer and repairer packs are supported"
+                    .into(),
+            ));
+        }
+    };
     let gateway_tools = if input.gateway_tools.is_empty() {
         Vec::new()
     } else {
@@ -11243,8 +11373,7 @@ async fn configure_campaign_agent_tool_pack(
                 "a V3 pack declares gateway tools but the tool gateway is not configured".into(),
             ));
         };
-        let available =
-            gateway.tools_for_role(factory_native::tool_gateway::GatewayRole::Implementer);
+        let available = gateway.tools_for_role(gateway_role);
         match canonical_gateway_tools(&input.gateway_tools, &available) {
             Ok(tools) => tools,
             Err(error) => return api_error(error),
@@ -11588,8 +11717,16 @@ async fn worker_claim(
                     Err(error) => return api_error(error),
                 };
                 let github_scope = github_repository_scope(&grant).is_some();
-                let available =
-                    gateway.tools_for_role(factory_native::tool_gateway::GatewayRole::Implementer);
+                let gateway_role = match assignment.prompt_bundle.role.as_str() {
+                    "implementer" => factory_native::tool_gateway::GatewayRole::Implementer,
+                    "repairer" => factory_native::tool_gateway::GatewayRole::Repairer,
+                    role => {
+                        return api_error(Error::Forbidden(format!(
+                            "AGENT_V3_GATEWAY_ROLE_UNSUPPORTED: role {role} cannot use the tool gateway"
+                        )));
+                    }
+                };
+                let available = gateway.tools_for_role(gateway_role);
                 assignment.gateway_tools = if assignment.tool_grant_required {
                     // The database compiler already intersected the declared
                     // pack with the trusted catalog and ACTIVE grants. This is
@@ -12285,6 +12422,15 @@ async fn worker_tool_gateway(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let worker_role = match app.db.worker_role_for_attempt(&input.attempt_id).await {
+        Ok(role) => role,
+        Err(error) => return api_error(error),
+    };
+    let gateway_role = match worker_role.as_str() {
+        "implementer" => factory_native::tool_gateway::GatewayRole::Implementer,
+        "repairer" => factory_native::tool_gateway::GatewayRole::Repairer,
+        _ => return StatusCode::FORBIDDEN.into_response(),
+    };
     let tool_grant = match app.db.has_agent_v3_tool_pack(&grant.campaign_id).await {
         Ok(false) => None,
         Ok(true) => {
@@ -12311,7 +12457,19 @@ async fn worker_tool_gateway(
                 )
                 .await
             {
-                Ok(authorization) => Some(authorization),
+                Ok(authorization) => {
+                    if authorization.grant.role != worker_role {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({
+                                "error": "gateway grant role does not match the Attempt role",
+                                "code": "AGENT_TOOL_GRANT_BINDING_MISMATCH"
+                            })),
+                        )
+                            .into_response();
+                    }
+                    Some(authorization)
+                }
                 Err(error) => return api_error(error),
             }
         }
@@ -12323,7 +12481,7 @@ async fn worker_tool_gateway(
         });
         if denied {
             let audit = factory_native::tool_gateway::GatewayAuditRecord {
-                role: factory_native::tool_gateway::GatewayRole::Implementer,
+                role: gateway_role,
                 tool: input.tool.clone(),
                 args_sha256: factory_native::tool_gateway::arguments_sha256(&input.arguments),
                 decision: "DENY".into(),
@@ -12370,11 +12528,7 @@ async fn worker_tool_gateway(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let report = gateway
-        .call_audited(
-            factory_native::tool_gateway::GatewayRole::Implementer,
-            &input.tool,
-            input.arguments,
-        )
+        .call_audited(gateway_role, &input.tool, input.arguments)
         .await;
     if let Err(error) = app
         .db
@@ -50612,7 +50766,7 @@ mod tests {
             "gatewayTools": [],
             "skills": []
         });
-        let unsupported_role = router
+        let accepted_repairer = router
             .clone()
             .oneshot(
                 axum::http::Request::builder()
@@ -50623,6 +50777,29 @@ mod tests {
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
                         serde_json::to_vec(&repairer).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(accepted_repairer.status(), StatusCode::OK);
+        let unsupported = serde_json::json!({
+            "role": "reviewer",
+            "allowedTools": ["read_file"],
+            "gatewayTools": [],
+            "skills": []
+        });
+        let unsupported_role = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&unsupported).unwrap(),
                     ))
                     .unwrap(),
             )
@@ -50650,6 +50827,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pack.source, "OWNER_CONFIGURED");
+        let repairer_pack = app
+            .db
+            .agent_v3_tool_pack("campaign-v3-e2e", "repairer")
+            .await
+            .unwrap();
+        assert_eq!(repairer_pack.source, "OWNER_CONFIGURED");
+        assert_eq!(repairer_pack.allowed_tools, vec!["write_file".to_string()]);
         let _ = std::fs::remove_file(path);
     }
 
@@ -50719,6 +50903,99 @@ mod tests {
         assert_eq!(gateway.len(), 1);
         assert_eq!(gateway[0]["id"], "playwright.browser_snapshot");
         assert_eq!(gateway[0]["readOnly"], true);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn in_place_v3_repair_binds_packet_and_schedules_repairer_attempt() {
+        use tower::ServiceExt;
+        let path = std::env::temp_dir().join(format!(
+            "factory-core-v3-repair-in-place-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let app = test_app_with_gateway(&path).await;
+        app.db.seed_agent_v3_bridge_fixture_frozen().await.unwrap();
+        app.db
+            .materialize_agent_work_graph("campaign-v3-e2e", "owner")
+            .await
+            .unwrap();
+        let candidate_sha = "e".repeat(40);
+        let tree_sha = "f".repeat(40);
+        let candidate = app
+            .db
+            .seed_agent_rejected_candidate_with_tree_fixture(
+                "campaign-v3-e2e",
+                &candidate_sha,
+                &tree_sha,
+            )
+            .await
+            .unwrap();
+        app.db
+            .seed_agent_repair_context_fixture(
+                "campaign-v3-e2e",
+                &candidate,
+                "unit-v3-e2e",
+                "campaign-v3-e2e",
+                "native/src/v3_e2e.rs",
+                &["true".to_string()],
+                true,
+            )
+            .await
+            .unwrap();
+        let router = build_router(app.clone());
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/campaigns/campaign-v3-e2e/repair")
+                    .header("host", "localhost:8765")
+                    .header("origin", "http://localhost:8765")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "confirm": true,
+                            "reason": "resolve the failed frozen check",
+                            "inPlace": true
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["mode"], "IN_PLACE");
+        assert_eq!(body["candidateId"], candidate);
+        assert_eq!(body["baseCommit"], candidate_sha);
+        let attempt_id = body["attemptId"].as_str().expect("attempt id").to_owned();
+        assert_eq!(
+            app.db.worker_role_for_attempt(&attempt_id).await.unwrap(),
+            "repairer"
+        );
+        let packet = app
+            .db
+            .agent_repair_packet(body["repairPacketId"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(packet.work_unit_id, "unit-v3-e2e");
+        assert_eq!(
+            packet.allowed_paths,
+            vec!["native/src/v3_e2e.rs".to_string()]
+        );
+        assert_eq!(packet.allowed_commands, vec!["true".to_string()]);
+        let pack = app
+            .db
+            .agent_v3_tool_pack("campaign-v3-e2e", "repairer")
+            .await
+            .unwrap();
+        assert!(pack.allowed_tools.contains(&"write_file".into()));
         let _ = std::fs::remove_file(path);
     }
 

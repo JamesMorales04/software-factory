@@ -6,8 +6,10 @@ import type {
 } from "../../coreApi";
 import { CoreApiError, coreApi } from "../../coreApi";
 import { useI18n } from "../../i18n";
-import { Select } from "../ui/Field";
+import { Button } from "../ui/Button";
+import { Input, Select } from "../ui/Field";
 import { Panel } from "../ui/Surface";
+import { CampaignToolPackEditor } from "./CampaignToolPackEditor";
 import { ToolGrantList } from "./ToolGrantList";
 import { ToolOwnerRequestList } from "./ToolOwnerRequestList";
 import { ToolRequestList } from "./ToolRequestList";
@@ -30,7 +32,19 @@ function errorText(cause: unknown, t: ReturnType<typeof useI18n>["t"]): string {
   return t("toolGrants.error.unknown");
 }
 
-export function AgentRuntimeToolGrants({ campaignId }: { campaignId: string }) {
+export interface ToolAttemptOption {
+  unitId: string;
+  attemptId: string;
+  status: string;
+}
+
+export function AgentRuntimeToolGrants({
+  campaignId,
+  attempts = [],
+}: {
+  campaignId: string;
+  attempts?: ToolAttemptOption[];
+}) {
   const { t } = useI18n();
   const [grants, setGrants] = useState<AgentToolGrant[]>([]);
   const [requests, setRequests] = useState<AgentToolRequestRecord[]>([]);
@@ -45,8 +59,89 @@ export function AgentRuntimeToolGrants({ campaignId }: { campaignId: string }) {
   const [busy, setBusy] = useState<"grant" | "owner" | null>(null);
   const [grantNotice, setGrantNotice] = useState<string | null>(null);
   const [ownerNotice, setOwnerNotice] = useState<string | null>(null);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [requestCatalog, setRequestCatalog] = useState<
+    Awaited<ReturnType<typeof coreApi.listToolCatalog>>["entries"] | null
+  >(null);
+  const [requestAttemptId, setRequestAttemptId] = useState(
+    attempts[0]?.attemptId ?? "",
+  );
+  const [requestRole, setRequestRole] = useState<"implementer" | "repairer">(
+    "implementer",
+  );
+  const [requestToolId, setRequestToolId] = useState("");
+  const [requestReason, setRequestReason] = useState("");
+  const [requestBusy, setRequestBusy] = useState(false);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const [requestNotice, setRequestNotice] = useState<string | null>(null);
   const mounted = useRef(true);
   const requestId = useRef(0);
+
+  async function openToolRequest() {
+    setRequestOpen(true);
+    setRequestError(null);
+    setRequestNotice(null);
+    if (!requestAttemptId && attempts[0]) {
+      setRequestAttemptId(attempts[0].attemptId);
+    }
+    if (requestCatalog !== null) return;
+    try {
+      const catalog = await coreApi.listToolCatalog();
+      if (!mounted.current) return;
+      setRequestCatalog(catalog.entries);
+    } catch (cause) {
+      if (mounted.current) setRequestError(errorText(cause, t));
+    }
+  }
+
+  async function submitToolRequest() {
+    const attempt = attempts.find(
+      (candidate) => candidate.attemptId === requestAttemptId,
+    );
+    if (
+      !attempt ||
+      requestToolId.trim() === "" ||
+      requestReason.trim() === ""
+    ) {
+      setRequestError(t("toolGrants.requestForm.required"));
+      return;
+    }
+    setRequestBusy(true);
+    setRequestError(null);
+    setRequestNotice(null);
+    try {
+      const resolution = await coreApi.resolveToolRequest({
+        campaignId,
+        operationId: null,
+        role: requestRole,
+        sessionId: null,
+        attemptId: attempt.attemptId,
+        workUnitId: attempt.unitId,
+        toolId: requestToolId.trim(),
+        capabilityClass: null,
+        requestedScope: null,
+        reason: requestReason.trim(),
+      });
+      if (!mounted.current) return;
+      setRequestNotice(
+        resolution.ownerRequest
+          ? t("toolGrants.requestForm.ownerPending", {
+              state: resolution.ownerRequest.state,
+            })
+          : resolution.grant
+            ? t("toolGrants.requestForm.granted")
+            : t("toolGrants.requestForm.recorded", {
+                state: resolution.request.state,
+              }),
+      );
+      setRequestReason("");
+      await load();
+    } catch (cause) {
+      if (mounted.current) setRequestError(errorText(cause, t));
+    } finally {
+      if (mounted.current) setRequestBusy(false);
+    }
+  }
 
   const load = useCallback(async () => {
     const current = requestId.current + 1;
@@ -170,8 +265,128 @@ export function AgentRuntimeToolGrants({ campaignId }: { campaignId: string }) {
       ? grants
       : grants.filter((grant) => grant.state === stateFilter);
 
+  const availableTools = (requestCatalog ?? []).filter(
+    (entry) =>
+      entry.enabled &&
+      entry.toolKind === "MCP_TOOL" &&
+      entry.roles.includes(requestRole),
+  );
+
   return (
     <div className="tool-grants-runtime">
+      <CampaignToolPackEditor campaignId={campaignId} />
+      <Panel data-testid="campaign-tool-request-create">
+        <div className="tool-grants-section-head">
+          <div>
+            <h2>{t("toolGrants.requestForm.title")}</h2>
+            <p className="muted">{t("toolGrants.requestForm.description")}</p>
+          </div>
+          {!requestOpen && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={attempts.length === 0}
+              onClick={() => void openToolRequest()}
+            >
+              {t("toolGrants.requestForm.open")}
+            </Button>
+          )}
+        </div>
+        {attempts.length === 0 ? (
+          <p className="muted">{t("toolGrants.requestForm.noAttempt")}</p>
+        ) : (
+          requestOpen && (
+            <form
+              className="settings-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitToolRequest();
+              }}
+            >
+              {requestError && (
+                <p className="ui-callout ui-callout--danger" role="alert">
+                  {requestError}
+                </p>
+              )}
+              {requestNotice && (
+                <p className="notice" role="status">
+                  {requestNotice}
+                </p>
+              )}
+              <Select
+                label={t("toolGrants.requestForm.attempt")}
+                value={requestAttemptId}
+                onChange={(event) => setRequestAttemptId(event.target.value)}
+                disabled={requestBusy}
+              >
+                {attempts.map((attempt) => (
+                  <option key={attempt.attemptId} value={attempt.attemptId}>
+                    {attempt.unitId} · {attempt.status} ·{" "}
+                    {attempt.attemptId.slice(0, 8)}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                label={t("toolGrants.requestForm.role")}
+                value={requestRole}
+                onChange={(event) =>
+                  setRequestRole(
+                    event.target.value === "repairer"
+                      ? "repairer"
+                      : "implementer",
+                  )
+                }
+                disabled={requestBusy}
+              >
+                <option value="implementer">implementer</option>
+                <option value="repairer">repairer</option>
+              </Select>
+              <Select
+                label={t("toolGrants.requestForm.tool")}
+                value={requestToolId}
+                onChange={(event) => setRequestToolId(event.target.value)}
+                disabled={requestBusy || requestCatalog === null}
+              >
+                <option value="">
+                  {requestCatalog === null
+                    ? t("toolGrants.requestForm.catalogLoading")
+                    : t("toolGrants.requestForm.toolPlaceholder")}
+                </option>
+                {availableTools.map((entry) => (
+                  <option key={entry.toolId} value={entry.toolId}>
+                    {entry.toolId} · {entry.capabilityClass}
+                  </option>
+                ))}
+              </Select>
+              <Input
+                label={t("toolGrants.requestForm.reason")}
+                value={requestReason}
+                onChange={(event) => setRequestReason(event.target.value)}
+                disabled={requestBusy}
+                autoComplete="off"
+              />
+              <div className="row">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  busy={requestBusy}
+                  disabled={requestBusy || requestCatalog === null}
+                >
+                  {t("toolGrants.requestForm.submit")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={requestBusy}
+                  onClick={() => setRequestOpen(false)}
+                >
+                  {t("toolGrants.requestForm.close")}
+                </Button>
+              </div>
+            </form>
+          )
+        )}
+      </Panel>
       <Panel data-testid="campaign-tool-grants">
         <div className="tool-grants-section-head">
           <div>

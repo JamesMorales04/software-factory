@@ -3228,7 +3228,7 @@ capabilities:
   implementation_status: in_progress
   verification:
     deterministic: verified
-    live_agent: not_tested
+    live_agent: verified
     uat: not_tested
     deployment: not_tested
     isolation: not_tested
@@ -3243,22 +3243,33 @@ capabilities:
     - docs/architecture/decisions/ADR-0037-agent-topology-context-and-composition.md
     - docs/architecture/decisions/ADR-0036-owner-granted-autonomous-r0-intake.md
     contract: []
-    source: []
-    test: []
+    source:
+    - native/src/db/agent_runtime.rs
+    - native/src/db/agent_workgraph.rs
+    - native/src/db/quality.rs
+    - native/src/db/workers.rs
+    - native/src/bin/core.rs
+    - office/src/views/RequestWorkspace.tsx
+    test:
+    - native/src/bin/core.rs
+    - native/src/db/agent_workgraph.rs
+    - native/src/db/agent_runtime.rs
+    - office/src/views/RequestWorkspace.test.tsx
   acceptance:
     deterministic: A RepairPacket binds the exact rejected candidate, findings, failed checks, allowed paths, risk and budget; the Repairer cannot widen scope; Core creates candidate C+1, invalidates C evidence and reruns affected checks plus the full Gate; R0 autonomous repair and at most one R1 cycle follow the policy; critical findings and R2/R3 reserved effects require the owner.
     real: A browser operation turns a real REPAIR_REQUIRED into an accepted candidate without starting from the base commit, or blocks with the exact reason.
   evidence:
     deterministic:
     - docs/evidence/repair-from-candidate-2026-11-08/manifest.json
-    live_agent: []
+    live_agent:
+    - docs/evidence/office-phase2-uat-2026-12-28/phase2-inplace-repair-6da1.json
     uat: []
     deployment: []
     isolation: []
   limitations:
-  - The operator-confirmed repair path is implemented and exercised; the Core consumer creates a linked autonomous repair request for AUTHORIZED R0/R1 Gate decisions after revalidating candidate, Gate, profile and charter. Live provider repair acceptance and independent verification remain NOT_TESTED.
-  blockers:
-  - RepairPacket, Repairer execution and candidate-based workspace remain pending.
+  - The operator-confirmed repair path is implemented and exercised; the Core consumer creates a linked autonomous repair request for AUTHORIZED R0/R1 Gate decisions after revalidating candidate, Gate, profile and charter. The additive in-place V3 Repairer route reuses the rejected Campaign WorkUnit, RepairPacket, Repairer role/tool pack and Core attempt scheduling; live implementer UAT on 2026-12-29 produced a C+1 candidate from the rejected candidate with Gate ACCEPTED. Independent verification remains NOT_TESTED.
+  - Retrying an in-place repair whose WorkUnit already failed is not exposed; a failed repair is followed by a new authorized request or a new campaign. Runtime restart evicts environment per-spec caches by design, so an existing frozen environment check needs its cache rebuilt before reuse.
+  blockers: []
 
 - id: CAP-065
   name: Owner charter and delegated autonomy
@@ -3512,6 +3523,7 @@ capabilities:
     - office/src/views/ProjectDetail.tsx
     - office/src/components/agent-runtime/AgentRuntimePlanPaths.tsx
     - office/src/components/agent-tools/AgentRuntimeToolGrants.tsx
+    - office/src/components/agent-tools/CampaignToolPackEditor.tsx
     - office/src/components/agent-tools/ToolGrantPolicyEditor.tsx
     - office/src/components/agent-tools/ToolCatalogPanel.tsx
     - office/src/components/agent-tools/ToolGrantList.tsx
@@ -3540,6 +3552,7 @@ capabilities:
     - office/src/views/Projects.test.tsx
     - office/src/views/ProjectDetail.test.tsx
     - office/src/components/agent-tools/AgentRuntimeToolGrants.test.tsx
+    - office/src/components/agent-tools/CampaignToolPackEditor.test.tsx
     - office/src/components/agent-tools/toolGrantResolution.test.ts
     - office/src/coreApi.agentTools.msw.test.ts
     - office/e2e-browser/tool-grants-acceptance.mjs

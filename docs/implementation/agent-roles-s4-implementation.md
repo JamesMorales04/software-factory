@@ -278,3 +278,46 @@ acceptance, real provider inference or Office acceptance.
 - A missing writer bundle performs no provider call.
 - A bound repair packet cannot remain indefinite: expiry closes it and consume
   requires a distinct C+1 commit/tree created after the packet.
+
+## Phase 2 live integration update (2026-12-29)
+
+The internal S4 foundation above is now wired into the live V3 Worker/Office
+path used by Phase 2 UAT:
+
+- **Core/DB repair wiring.** `POST /campaigns/{id}/repair` keeps the existing
+  new-request route and adds the operator-confirmed additive `inPlace:true`
+  route. `prepare_v3_repair_in_place` derives one RepairPacket from the current
+  `REPAIR_REQUIRED` candidate (canonical reviewer findings are first-class
+  repair evidence when no legacy failed-check/quality-receipt findings exist),
+  copies the implementer V3 tool pack to the `repairer` role, binds the
+  rejected Attempt/WorkUnit, creates the exact repair Attempt/run/spec and
+  schedules the WorkUnit through Core. Candidate C+1 records lineage
+  `[rejectedCommit]` and the RepairPacket result candidate atomically.
+- **Role-aware Worker/gateway claims.** The claim/assignment role is derived
+  from the exact active RepairPacket and Attempt base commit, so the Repairer
+  role receives the Repairer tool pack and gateway authorization/audit while an
+  implementer continues to use the implementer pack. The scheduler also writes
+  the exact `agent_attempt_work_units` binding for each scheduled attempt.
+- **Office.** RequestWorkspace selects new-request or in-place V3 repair;
+  Campaign Agent runtime edits the V3 tool pack (local + role-filtered gateway
+  tools) and issues exact-Attempt MCP tool requests. Core derives the request
+  session from the latest role session or explicit `attempt:<id>` so an Owner
+  grant binds the exact Worker claim path.
+- **Live evidence.** `docs/evidence/office-phase2-uat-2026-12-28/phase2-inplace-repair-6da1.json`
+  records the in-place V3 Repairer Attempt producing candidate
+  `7ba45a49-dcf8-43fd-b94f-3873caa6ef88` (commit
+  `dcaca26ee63a244899fcd6426c2104e953456387`, lineage `[174ab0d...]`) with
+  deterministic Gate `ACCEPTED` after six canonical reviewers. The first live
+  attempt exposed two requeue defects (operator hold resolution preserved the
+  exhausted stagnation counters; requeue deleted the Worker lease and reused
+  generation 1, colliding with the prior terminal provider session); both are
+  fixed and covered by
+  `db::lead::tests::diagnose_hold_blocks_redispatch_across_restart_until_resolved`.
+  The runtime cache epoch sweep also evicted the frozen environment's per-spec
+  fetch cache after a runtime restart; that is recorded as an infrastructure
+  limitation in the Phase 2 report.
+
+Remaining gaps: independent verification remains NOT_TESTED; retry of an
+in-place repair whose WorkUnit already failed is not exposed (a new authorized
+request is required); and a frozen environment check after a runtime restart
+requires its per-spec cache to be rebuilt.

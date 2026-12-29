@@ -59,10 +59,12 @@ export function CampaignAgentRuntime({
   campaignId,
   campaignStatus,
   planRequestId = null,
+  attempts = [],
 }: {
   campaignId: string;
   campaignStatus: string;
   planRequestId?: string | null;
+  attempts?: Array<{ unitId: string; attemptId: string; status: string }>;
 }) {
   const { t, locale } = useI18n();
   const [data, setData] = useState<RuntimeProjection | null>(null);
@@ -527,6 +529,7 @@ export function CampaignAgentRuntime({
       <AgentRuntimeToolGrants
         key={`${campaignId}:${toolRefreshToken}`}
         campaignId={campaignId}
+        attempts={attempts}
       />
       <AgentRuntimeHandoffs
         handoffs={handoffs}

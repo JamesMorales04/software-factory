@@ -19,6 +19,7 @@ import type {
 import type { AgentToolGrantProjection } from "../../generated/agentTools";
 import { I18nProvider } from "../../i18n";
 import {
+  toolCatalogEntriesFixture,
   toolGrantsFixture,
   toolOwnerRequestsFixture,
   toolRequestsFixture,
@@ -66,6 +67,72 @@ const server = setupServer(
   http.get("*/core-api/agent-tools/owner-requests", () =>
     HttpResponse.json({ requests: ownerRequests }),
   ),
+  http.get("*/core-api/agent-tools/catalog", () =>
+    HttpResponse.json({ entries: toolCatalogEntriesFixture }),
+  ),
+  http.post("*/core-api/agent-tools/requests/resolve", async ({ request }) => {
+    const body = (await request.json()) as {
+      campaignId: string;
+      role: string;
+      attemptId: string;
+      sessionId: string | null;
+      workUnitId: string | null;
+      toolId: string;
+      reason: string;
+    };
+    const requestRecord: AgentToolRequestRecord = {
+      requestId: "request-owner-pending",
+      campaignId: body.campaignId,
+      operationId: body.campaignId,
+      role: body.role,
+      sessionId: body.sessionId ?? `attempt:${body.attemptId}`,
+      attemptId: body.attemptId,
+      workUnitId: body.workUnitId,
+      toolId: body.toolId,
+      capabilityClass: "MCP_READONLY",
+      requestedScope: {
+        paths: [],
+        argv: [],
+        urls: [],
+        leaseId: null,
+        network: false,
+      },
+      requestKey: `tool:${body.toolId}`,
+      reason: body.reason,
+      reasonCode: "OWNER_GRANT_REQUIRED",
+      state: "OWNER_PENDING",
+      replanCount: 0,
+      policyRevision: 4,
+      grantId: null,
+      ownerRequestId: "owner-new",
+      replanHandoffId: null,
+      createdAt: "2026-11-26T12:00:00Z",
+      updatedAt: "2026-11-26T12:00:00Z",
+    };
+    const owner: AgentToolOwnerRequestRecord = {
+      ownerRequestId: "owner-new",
+      requestId: requestRecord.requestId,
+      campaignId: body.campaignId,
+      toolId: body.toolId,
+      capabilityClass: "MCP_READONLY",
+      requestedScope: requestRecord.requestedScope,
+      policyRevision: 4,
+      state: "PENDING",
+      decidedBy: null,
+      decidedAt: null,
+      decisionReason: null,
+      createdAt: "2026-11-26T12:00:00Z",
+      expiresAt: "2026-11-27T12:00:00Z",
+    };
+    requests = [...requests, requestRecord];
+    ownerRequests = [...ownerRequests, owner];
+    return HttpResponse.json({
+      request: requestRecord,
+      grant: null,
+      ownerRequest: owner,
+      fallbackPermitted: false,
+    });
+  }),
   http.post(
     "*/core-api/agent-tools/grants/:grant/revoke",
     async ({ params, request }) => {
@@ -169,10 +236,11 @@ beforeEach(resetState);
 function renderIntegration(
   campaignId = "campaign-1",
   locale: "en" | "es" = "en",
+  attempts: Array<{ unitId: string; attemptId: string; status: string }> = [],
 ) {
   return render(
     <I18nProvider initialLocale={locale}>
-      <AgentRuntimeToolGrants campaignId={campaignId} />
+      <AgentRuntimeToolGrants campaignId={campaignId} attempts={attempts} />
     </I18nProvider>,
   );
 }
@@ -435,6 +503,36 @@ describe("AgentRuntimeToolGrants", () => {
     expect(
       screen.getByText(/No Owner requests are recorded for this Campaign/),
     ).toBeDefined();
+  });
+
+  it("submits an exact-attempt MCP tool request and shows the pending Owner request", async () => {
+    const user = userEvent.setup();
+    renderIntegration("campaign-1", "en", [
+      { unitId: "unit-1", attemptId: "attempt-1", status: "RUNNING" },
+    ]);
+    await waitForSections();
+    await user.click(
+      screen.getByRole("button", { name: "Request tool access" }),
+    );
+    await user.selectOptions(
+      screen.getByLabelText("Catalog MCP tool"),
+      "context7.query-docs",
+    );
+    await user.type(screen.getByLabelText("Reason"), "consult exact docs");
+    await user.click(
+      screen.getByRole("button", { name: "Submit tool request" }),
+    );
+    expect(
+      await screen.findByText(
+        "Core recorded the request as PENDING. An Owner must approve it before a grant exists.",
+      ),
+    ).toBeDefined();
+    const ownerPanel = screen.getByTestId("campaign-owner-requests");
+    expect(await within(ownerPanel).findByTitle("owner-new")).toBeDefined();
+    expect(
+      requests.find((entry) => entry.requestId === "request-owner-pending")
+        ?.sessionId,
+    ).toBe("attempt:attempt-1");
   });
 
   it("renders the Campaign tool surface in Spanish", async () => {

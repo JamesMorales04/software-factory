@@ -1059,6 +1059,17 @@ export function CampaignDetail() {
                 campaignId={campaignId}
                 campaignStatus={campaign.status}
                 planRequestId={lead?.request.id ?? null}
+                attempts={detail.tasks.flatMap((task) =>
+                  task.attempt_id
+                    ? [
+                        {
+                          unitId: task.unit_id,
+                          attemptId: task.attempt_id,
+                          status: task.status,
+                        },
+                      ]
+                    : [],
+                )}
               />
             </TabPanel>
           )}

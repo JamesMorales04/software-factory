@@ -249,6 +249,38 @@ impl Database {
         })
     }
 
+    /// Role of the Worker assignment for one exact Attempt. A repair Attempt
+    /// carries the rejected candidate SHA as its frozen base; the matching
+    /// active RepairPacket is the Core-owned proof that this is a Repairer
+    /// attempt rather than an ordinary Implementer unit.
+    pub async fn worker_role_for_attempt(&self, attempt_id: &str) -> Result<String, Error> {
+        if attempt_id.trim().is_empty() {
+            return Err(Error::Invalid("worker attempt role identity"));
+        }
+        let repair: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT rp.packet_id
+             FROM attempts a
+             JOIN runs r ON r.id=a.run_id
+             JOIN attempt_specs aps ON aps.attempt_id=a.id
+             JOIN agent_repair_packets rp
+               ON rp.campaign_id=r.campaign_id
+              AND rp.rejected_candidate_sha=aps.base_commit
+              AND rp.state IN ('OPEN','BOUND')
+              AND rp.result_candidate_id IS NULL
+             WHERE a.id=?1
+             ORDER BY rp.created_at DESC,rp.packet_id DESC
+             LIMIT 1",
+        )
+        .bind(attempt_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(if repair.is_some() {
+            "repairer".into()
+        } else {
+            "implementer".into()
+        })
+    }
+
     async fn assigned_provider_binding(
         &self,
         worker_id: &str,
@@ -259,6 +291,7 @@ impl Database {
         if worker_id.trim().is_empty() || attempt_id.trim().is_empty() || generation <= 0 {
             return Err(Error::Invalid("provider assignment identity"));
         }
+        let worker_role = self.worker_role_for_attempt(attempt_id).await?;
         type ProviderBindingRow = (String, String, String, String, String, String, String);
         let row: Option<ProviderBindingRow> = sqlx::query_as::query_as(
             "SELECT COALESCE(ca.provider,''),COALESCE(ca.model,''),
@@ -330,7 +363,7 @@ impl Database {
             };
             provider = binding.route.as_str().to_owned();
             model = binding.model_id.clone();
-            let pack = self.agent_v3_tool_pack(&campaign_id, "implementer").await?;
+            let pack = self.agent_v3_tool_pack(&campaign_id, &worker_role).await?;
             allowed_tools = serde_json::to_string(&pack.allowed_tools)
                 .map_err(|_| Error::Invalid("agent V3 allowed tools encoding"))?;
         }
@@ -890,10 +923,15 @@ impl Database {
             });
         }
         let repair_packet: Option<(String,)> = sqlx::query_as::query_as(
-            "SELECT packet_id FROM agent_repair_packets
-             WHERE campaign_id=?1 AND work_unit_id=?2 AND state IN ('OPEN','BOUND')
-             ORDER BY created_at DESC,packet_id DESC LIMIT 1",
+            "SELECT rp.packet_id FROM agent_repair_packets rp
+             JOIN attempt_specs aps ON aps.attempt_id=?1
+             WHERE rp.campaign_id=?2 AND rp.work_unit_id=?3
+               AND rp.state IN ('OPEN','BOUND')
+               AND rp.result_candidate_id IS NULL
+               AND rp.rejected_candidate_sha=aps.base_commit
+             ORDER BY rp.created_at DESC,rp.packet_id DESC LIMIT 1",
         )
+        .bind(attempt_id)
         .bind(&campaign_id)
         .bind(&work_item_id)
         .fetch_optional(&self.pool)
@@ -904,7 +942,7 @@ impl Database {
             ("implementer", "implement")
         };
         let v3_tool_pack = if has_subscription_policy {
-            Some(self.agent_v3_tool_pack(&campaign_id, "implementer").await?)
+            Some(self.agent_v3_tool_pack(&campaign_id, worker_role).await?)
         } else {
             None
         };

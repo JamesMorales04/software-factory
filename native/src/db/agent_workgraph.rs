@@ -988,7 +988,7 @@ pub(super) async fn schedule_ready_agent_units_tx(
         ));
     };
     let rows = sqlx::query::query(
-        "SELECT unit_id,unit_spec_json,unit_spec_sha256,depends_on_json
+        "SELECT unit_id,graph_revision,unit_spec_json,unit_spec_sha256,depends_on_json
          FROM agent_campaign_work_units
          WHERE campaign_id=?1 AND status='PENDING' ORDER BY sequence,unit_id",
     )
@@ -999,6 +999,7 @@ pub(super) async fn schedule_ready_agent_units_tx(
     let mut scheduled = 0u64;
     for row in rows {
         let unit_id: String = row.try_get("unit_id")?;
+        let graph_revision: i64 = row.try_get("graph_revision")?;
         let unit_spec_json: String = row.try_get("unit_spec_json")?;
         let unit_spec_sha256: String = row.try_get("unit_spec_sha256")?;
         let depends_json: String = row.try_get("depends_on_json")?;
@@ -1098,6 +1099,21 @@ pub(super) async fn schedule_ready_agent_units_tx(
         .bind(&now)
         .bind(campaign_id)
         .bind(&unit_id)
+        .execute(&mut *connection)
+        .await?;
+        // Durably bind every scheduled Attempt to its exact frozen WorkGraph
+        // revision/unit so repair-packet derivation never depends on the latest
+        // graph revision or on test-only fixture rows.
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO agent_attempt_work_units
+             (attempt_id,campaign_id,work_graph_revision,work_unit_id,created_by,created_at)
+             VALUES (?1,?2,?3,?4,'core-scheduler',?5)",
+        )
+        .bind(&attempt_id)
+        .bind(campaign_id)
+        .bind(graph_revision)
+        .bind(&unit_id)
+        .bind(&now)
         .execute(&mut *connection)
         .await?;
         scheduled = scheduled.saturating_add(1);
@@ -3971,6 +3987,78 @@ mod tests {
                 if detail.contains("AGENT_WORKGRAPH_MATERIALIZATION_BLOCKED")
         ));
         assert!(db.agent_work_units("campaign-1").await.unwrap().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn v3_repair_scheduler_creates_exact_repairer_attempt_and_pack() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-repair-scheduler-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        db.seed_agent_v3_bridge_fixture_frozen().await.unwrap();
+        db.materialize_agent_work_graph("campaign-v3-e2e", "owner")
+            .await
+            .unwrap();
+        let candidate_sha = "c".repeat(40);
+        let tree_sha = "d".repeat(40);
+        let candidate = db
+            .seed_agent_rejected_candidate_with_tree_fixture(
+                "campaign-v3-e2e",
+                &candidate_sha,
+                &tree_sha,
+            )
+            .await
+            .unwrap();
+        db.seed_agent_repair_context_fixture(
+            "campaign-v3-e2e",
+            &candidate,
+            "unit-v3-e2e",
+            "campaign-v3-e2e",
+            "native/src/v3_e2e.rs",
+            &["true".to_string()],
+            true,
+        )
+        .await
+        .unwrap();
+        let packet = db
+            .create_agent_repair_packet(crate::db::NewAgentRepairPacket {
+                campaign_id: "campaign-v3-e2e",
+                rejected_candidate_id: &candidate,
+            })
+            .await
+            .unwrap();
+        let (attempt_id, _run_id) = db
+            .schedule_v3_repair_attempt(&packet, "fix the recorded failure")
+            .await
+            .unwrap();
+        assert_eq!(
+            db.worker_role_for_attempt(&attempt_id).await.unwrap(),
+            "repairer"
+        );
+        let pack = db
+            .agent_v3_tool_pack("campaign-v3-e2e", "repairer")
+            .await
+            .unwrap();
+        assert!(pack.allowed_tools.contains(&"write_file".into()));
+        let (spec_json,): (String,) =
+            sqlx::query_as::query_as("SELECT spec_json FROM attempt_specs WHERE attempt_id=?1")
+                .bind(&attempt_id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let spec: crate::db::ActionSpec = serde_json::from_str(&spec_json).unwrap();
+        assert_eq!(spec.base_commit, candidate_sha);
+        assert_eq!(spec.allowed_paths, vec!["native/src/v3_e2e.rs".to_string()]);
+        assert_eq!(spec.checks.len(), 1);
+        assert!(spec.objective.contains("Repair the rejected candidate"));
+        assert!(
+            spec.objective
+                .contains("Operator context: fix the recorded failure")
+        );
+        let units = db.agent_work_units("campaign-v3-e2e").await.unwrap();
+        assert_eq!(units[0].attempt_id.as_deref(), Some(attempt_id.as_str()));
         let _ = std::fs::remove_file(path);
     }
 }

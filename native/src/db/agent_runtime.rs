@@ -1380,6 +1380,56 @@ impl Database {
         Ok(descendants)
     }
 
+    /// Ensure the rejected candidate's Attempt has its immutable WorkGraph
+    /// binding. New materializations write it when scheduling; this repairs a
+    /// legacy row created before the binding was written and never widens it.
+    pub async fn ensure_attempt_work_unit_binding_for_candidate(
+        &self,
+        candidate_id: &str,
+    ) -> Result<(), Error> {
+        let existing: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT b.attempt_id FROM agent_attempt_work_units b
+             JOIN candidates cd ON cd.attempt_id=b.attempt_id
+             WHERE cd.id=?1",
+        )
+        .bind(candidate_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if existing.is_some() {
+            return Ok(());
+        }
+        let row: Option<(String, String, i64, String, String)> = sqlx::query_as::query_as(
+            "SELECT cd.attempt_id,w.campaign_id,w.graph_revision,w.unit_id,w.updated_at
+             FROM candidates cd
+             JOIN runs r ON r.id=(SELECT run_id FROM attempts WHERE id=cd.attempt_id)
+             JOIN agent_campaign_work_units w ON w.campaign_id=r.campaign_id
+             WHERE cd.id=?1 AND (w.candidate_id=cd.id OR w.attempt_id=cd.attempt_id)
+             LIMIT 1",
+        )
+        .bind(candidate_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((attempt_id, campaign_id, graph_revision, unit_id, updated_at)) = row else {
+            return Err(Error::Forbidden(
+                "the rejected candidate has no frozen WorkGraph/WorkUnit binding".into(),
+            ));
+        };
+        let _write = self.write_lock.lock().await;
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO agent_attempt_work_units
+             (attempt_id,campaign_id,work_graph_revision,work_unit_id,created_by,created_at)
+             VALUES (?1,?2,?3,?4,'core:repair-scheduler',?5)",
+        )
+        .bind(&attempt_id)
+        .bind(&campaign_id)
+        .bind(graph_revision)
+        .bind(&unit_id)
+        .bind(&updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Exact attempt -> frozen WorkGraph revision -> WorkUnit binding.
     pub async fn agent_attempt_work_unit(
         &self,
@@ -1583,18 +1633,33 @@ impl Database {
         let next_candidate_ordinal = candidate_ordinal
             .checked_add(1)
             .ok_or_else(|| Error::Invalid("agent repair packet candidate ordinal"))?;
-        let checks = self
-            .repair_failed_checks(input.campaign_id, &attempt_id, &rejected_sha)
-            .await?;
         let (mapped_campaign, graph_revision, mapped_unit) =
             self.agent_attempt_work_unit(&attempt_id).await?;
-        if mapped_campaign != input.campaign_id || mapped_unit != checks.work_unit_id {
+        if mapped_campaign != input.campaign_id {
             return Err(Error::Forbidden(
-                "the failed check WorkUnit differs from the Attempt binding".into(),
+                "the failed Attempt binding names another Campaign".into(),
             ));
         }
+        let checks = match self
+            .repair_failed_checks(input.campaign_id, &attempt_id, &rejected_sha)
+            .await?
+        {
+            Some(checks) => {
+                if mapped_unit != checks.work_unit_id {
+                    return Err(Error::Forbidden(
+                        "the failed check WorkUnit differs from the Attempt binding".into(),
+                    ));
+                }
+                checks
+            }
+            None => RepairCheckSet {
+                work_unit_id: mapped_unit.clone(),
+                refs: Vec::new(),
+                commands: Vec::new(),
+            },
+        };
         let work_unit = self
-            .agent_frozen_work_unit(input.campaign_id, graph_revision, &checks.work_unit_id)
+            .agent_frozen_work_unit(input.campaign_id, graph_revision, &mapped_unit)
             .await?;
         if work_unit.paths.is_empty() {
             return Err(Error::Forbidden(
@@ -1652,8 +1717,31 @@ impl Database {
         let finding_refs = self
             .repair_finding_refs(input.rejected_candidate_id)
             .await?;
+        if checks.refs.is_empty() && finding_refs.is_empty() {
+            return Err(Error::Forbidden(
+                "agent repair packet requires a commit-bound durable failed check or an open finding"
+                    .into(),
+            ));
+        }
+        let allowed_commands = if checks.commands.is_empty() {
+            let mut commands = spec_commands
+                .iter()
+                .filter(|command| !command.trim().is_empty())
+                .map(|command| (*command).to_owned())
+                .collect::<Vec<_>>();
+            commands.sort();
+            commands.dedup();
+            commands
+        } else {
+            checks.commands.clone()
+        };
+        if allowed_commands.is_empty() {
+            return Err(Error::Forbidden(
+                "repair packet has no frozen commands".into(),
+            ));
+        }
         let operation_id = self
-            .repair_operation(input.campaign_id, &checks.work_unit_id, &attempt_id)
+            .repair_operation(input.campaign_id, &mapped_unit, &attempt_id)
             .await?;
         let mut rejected_evidence_refs = checks.refs.clone();
         rejected_evidence_refs.extend(finding_refs.iter().cloned());
@@ -1667,7 +1755,7 @@ impl Database {
             .map_err(|_| Error::Invalid("agent repair packet paths"))?;
         let forbidden_json = serde_json::to_string(&campaign_forbidden)
             .map_err(|_| Error::Invalid("agent repair packet paths"))?;
-        let commands_json = serde_json::to_string(&checks.commands)
+        let commands_json = serde_json::to_string(&allowed_commands)
             .map_err(|_| Error::Invalid("agent repair packet commands"))?;
         let evidence_json = serde_json::to_string(&rejected_evidence_refs)
             .map_err(|_| Error::Invalid("agent repair packet evidence"))?;
@@ -1709,7 +1797,7 @@ impl Database {
         .bind(&packet_id)
         .bind(input.campaign_id)
         .bind(&operation_id)
-        .bind(&checks.work_unit_id)
+        .bind(&mapped_unit)
         .bind(input.rejected_candidate_id)
         .bind(&rejected_sha)
         .bind(&parent_candidate_sha)
@@ -1728,6 +1816,243 @@ impl Database {
         .await
         .map_err(map_sql)?;
         self.agent_repair_packet(&packet_id).await
+    }
+
+    /// Schedule the production V3 Repairer Attempt for an OPEN repair packet.
+    /// The rejected candidate is the exact base commit; the frozen WorkUnit
+    /// paths and packet commands remain the only write/check scope. The new
+    /// Attempt is bound to the same WorkGraph unit and gets a persisted repairer
+    /// tool pack copied from the Campaign's implementer pack.
+    pub async fn schedule_v3_repair_attempt(
+        &self,
+        packet: &AgentRepairPacket,
+        repair_reason: &str,
+    ) -> Result<(String, String), Error> {
+        if packet.state != "OPEN" || packet.result_candidate_id.is_some() {
+            return Err(Error::Conflict(
+                "only an OPEN repair packet without a result can be scheduled",
+            ));
+        }
+        let rejected: Option<(String, String)> = sqlx::query_as::query_as(
+            "SELECT aps.attempt_id,aps.spec_json
+             FROM candidates cd
+             JOIN attempt_specs aps ON aps.attempt_id=cd.attempt_id
+             WHERE cd.id=?1",
+        )
+        .bind(&packet.rejected_candidate_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((rejected_attempt_id, rejected_spec_json)) = rejected else {
+            return Err(Error::Forbidden(
+                "repair scheduling requires the rejected Attempt spec".into(),
+            ));
+        };
+        let original: super::ActionSpec = serde_json::from_str(&rejected_spec_json)
+            .map_err(|_| Error::Invalid("stored rejected Attempt ActionSpec"))?;
+        let findings = self
+            .repair_finding_entries(&packet.rejected_candidate_id)
+            .await?;
+        let mut finding_messages = Vec::new();
+        for (_, value) in &findings {
+            let message = value
+                .pointer("/finding/message")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| value.get("message").and_then(serde_json::Value::as_str));
+            if let Some(message) = message {
+                let bounded = message.chars().take(500).collect::<String>();
+                if !finding_messages.contains(&bounded) {
+                    finding_messages.push(bounded);
+                }
+            }
+        }
+        let findings_summary = if finding_messages.is_empty() {
+            "Resolve every failed frozen check and preserve the frozen scope.".to_owned()
+        } else {
+            finding_messages
+                .iter()
+                .take(6)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ")
+                .chars()
+                .take(2_000)
+                .collect::<String>()
+        };
+        let reason = repair_reason.trim().chars().take(800).collect::<String>();
+        let mut objective = format!(
+            "Repair the rejected candidate {} for WorkUnit {}. Work from this exact candidate base and stay inside the frozen allowed paths. Resolve the recorded findings or failed checks, add regression coverage for every fix, and run the frozen checks before returning final. Findings: {}",
+            packet.rejected_candidate_sha, packet.work_unit_id, findings_summary
+        );
+        if !reason.is_empty() {
+            objective.push_str(&format!(" Operator context: {reason}"));
+        }
+        if objective.chars().count() > 3_900 {
+            objective = objective.chars().take(3_900).collect::<String>();
+        }
+        let allowed_commands = packet
+            .allowed_commands
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut spec = original;
+        spec.base_commit = packet.rejected_candidate_sha.clone();
+        spec.allowed_paths = packet.allowed_paths.clone();
+        for forbidden in &packet.forbidden_paths {
+            if !spec.excluded_paths.contains(forbidden) {
+                spec.excluded_paths.push(forbidden.clone());
+            }
+        }
+        spec.checks
+            .retain(|check| allowed_commands.contains(&check.command.join(" ")));
+        if spec.checks.is_empty() {
+            return Err(Error::Forbidden(
+                "repair packet commands do not match the frozen Attempt checks".into(),
+            ));
+        }
+        spec.objective = objective.clone();
+        spec.objective_sha256 = super::sha256_hex(objective.as_bytes());
+        let spec_json = serde_json::to_string(&spec)
+            .map_err(|_| Error::Invalid("repair Attempt ActionSpec encoding"))?;
+        let spec_sha256 = super::sha256_hex(spec_json.as_bytes());
+        let pack = self
+            .agent_v3_tool_pack(&packet.campaign_id, "implementer")
+            .await?;
+        let catalog = self.agent_tool_catalog().await?;
+        crate::tool_registry::validate_tool_pack(
+            &pack.allowed_tools,
+            &spec,
+            &pack.gateway_tools,
+            &pack.skills,
+            &catalog,
+        )
+        .map_err(Error::Forbidden)?;
+        let unit: Option<(i64, String, String)> = sqlx::query_as::query_as(
+            "SELECT w.graph_revision,w.status,c.action_id
+             FROM agent_campaign_work_units w
+             JOIN campaigns c ON c.id=w.campaign_id
+             WHERE w.campaign_id=?1 AND w.unit_id=?2",
+        )
+        .bind(&packet.campaign_id)
+        .bind(&packet.work_unit_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((graph_revision, status, campaign_action_id)) = unit else {
+            return Err(Error::NotFound);
+        };
+        if status != "RUNNING" {
+            return Err(Error::Conflict(
+                "the repair WorkUnit is not in the RUNNING state",
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        let _write = self.write_lock.lock().await;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let current_packet: Option<(String, Option<String>)> = sqlx::query_as::query_as(
+            "SELECT state,result_candidate_id FROM agent_repair_packets WHERE packet_id=?1",
+        )
+        .bind(&packet.packet_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if current_packet != Some(("OPEN".to_owned(), None)) {
+            return Err(Error::Conflict(
+                "repair packet changed before the repair Attempt was scheduled",
+            ));
+        }
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO agent_attempt_work_units
+             (attempt_id,campaign_id,work_graph_revision,work_unit_id,created_by,created_at)
+             VALUES (?1,?2,?3,?4,'core:repair-scheduler',?5)",
+        )
+        .bind(&rejected_attempt_id)
+        .bind(&packet.campaign_id)
+        .bind(graph_revision)
+        .bind(&packet.work_unit_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT OR IGNORE INTO agent_v3_tool_packs
+             (campaign_id,role,allowed_tools_json,gateway_tools_json,skills_json,source,
+              created_by,created_at)
+             SELECT campaign_id,'repairer',allowed_tools_json,gateway_tools_json,skills_json,
+                    source,'core:repair-scheduler',?2
+             FROM agent_v3_tool_packs WHERE campaign_id=?1 AND role='implementer'",
+        )
+        .bind(&packet.campaign_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        let active_repair: Option<(String,)> = sqlx::query_as::query_as(
+            "SELECT a.id FROM attempts a
+             JOIN runs r ON r.id=a.run_id
+             JOIN attempt_specs aps ON aps.attempt_id=a.id
+             WHERE r.campaign_id=?1 AND aps.base_commit=?2
+               AND r.status IN ('QUEUED','RUNNING','REPAIR_REQUIRED')
+               AND a.status IN ('QUEUED','LEASED')
+             LIMIT 1",
+        )
+        .bind(&packet.campaign_id)
+        .bind(&packet.rejected_candidate_sha)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if active_repair.is_some() {
+            return Err(Error::Conflict(
+                "a repair Attempt is already active for this rejected candidate",
+            ));
+        }
+        let run_id = Uuid::new_v4().to_string();
+        let attempt_id = Uuid::new_v4().to_string();
+        sqlx::query::query("INSERT INTO runs VALUES (?1,?2,'QUEUED',?3)")
+            .bind(&run_id)
+            .bind(&packet.campaign_id)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query::query(
+            "INSERT INTO attempts(id,run_id,status,created_at) VALUES (?1,?2,'QUEUED',?3)",
+        )
+        .bind(&attempt_id)
+        .bind(&run_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO attempt_specs(attempt_id,action_id,base_commit,spec_json,spec_sha256)
+             VALUES (?1,?2,?3,?4,?5)",
+        )
+        .bind(&attempt_id)
+        .bind(&campaign_action_id)
+        .bind(&packet.rejected_candidate_sha)
+        .bind(&spec_json)
+        .bind(&spec_sha256)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "INSERT INTO agent_attempt_work_units
+             (attempt_id,campaign_id,work_graph_revision,work_unit_id,created_by,created_at)
+             VALUES (?1,?2,?3,?4,'core:repair-scheduler',?5)",
+        )
+        .bind(&attempt_id)
+        .bind(&packet.campaign_id)
+        .bind(graph_revision)
+        .bind(&packet.work_unit_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query::query(
+            "UPDATE agent_campaign_work_units
+             SET status='RUNNING',run_id=?1,attempt_id=?2,updated_at=?3
+             WHERE campaign_id=?4 AND unit_id=?5 AND status='RUNNING'",
+        )
+        .bind(&run_id)
+        .bind(&attempt_id)
+        .bind(&now)
+        .bind(&packet.campaign_id)
+        .bind(&packet.work_unit_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok((attempt_id, run_id))
     }
 
     pub async fn agent_repair_packet(&self, packet_id: &str) -> Result<AgentRepairPacket, Error> {
@@ -2108,14 +2433,12 @@ impl Database {
         campaign_id: &str,
         attempt_id: &str,
         candidate_sha: &str,
-    ) -> Result<RepairCheckSet, Error> {
+    ) -> Result<Option<RepairCheckSet>, Error> {
         let rows = self
             .repair_check_rows(campaign_id, attempt_id, candidate_sha)
             .await?;
         if rows.is_empty() {
-            return Err(Error::Forbidden(
-                "agent repair packet requires a commit-bound durable failed check".into(),
-            ));
+            return Ok(None);
         }
         let mut work_unit_id: Option<String> = None;
         let mut refs = Vec::new();
@@ -2168,11 +2491,11 @@ impl Database {
                 sha256: digest,
             });
         }
-        Ok(RepairCheckSet {
+        Ok(Some(RepairCheckSet {
             work_unit_id: work_unit_id.ok_or_else(|| Error::Invalid("repair check WorkUnit"))?,
             refs,
             commands: commands.into_iter().collect(),
-        })
+        }))
     }
 
     async fn repair_check_rows(
@@ -2279,6 +2602,69 @@ impl Database {
                     },
                     value,
                 ));
+            }
+        }
+        if entries.is_empty() {
+            // Canonical V3 review evidence lives in role_verdicts, not the
+            // legacy quality_receipts table. Derive repair evidence from the
+            // exact Gate-selected reviewer verdicts so a finding-only Gate
+            // repair still carries durable, hashed finding references.
+            let verdicts = sqlx::query::query(
+                "SELECT rv.verdict_id,rv.reviewer_specialization,rv.output_json
+                 FROM role_verdicts rv
+                 JOIN gate_decision_role_verdicts gv ON gv.verdict_id=rv.verdict_id
+                 WHERE gv.candidate_id=?1 AND rv.validation='VALID'
+                 ORDER BY rv.created_at,rv.verdict_id",
+            )
+            .bind(candidate_id)
+            .fetch_all(&self.pool)
+            .await?;
+            for row in verdicts {
+                let verdict_id: String = row.try_get("verdict_id")?;
+                let specialization: String = row.try_get("reviewer_specialization")?;
+                let output_json: String = row.try_get("output_json")?;
+                let output: serde_json::Value = serde_json::from_str(&output_json)
+                    .map_err(|_| Error::Invalid("agent repair packet reviewer verdict"))?;
+                if output.get("result").and_then(serde_json::Value::as_str) == Some("PASS") {
+                    continue;
+                }
+                let receipt_id = output
+                    .get("receiptId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&verdict_id)
+                    .to_owned();
+                let Some(findings) = output.get("findings").and_then(serde_json::Value::as_array)
+                else {
+                    continue;
+                };
+                for finding in findings {
+                    let status = finding
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("OPEN");
+                    if matches!(status, "RESOLVED" | "REFUTED") {
+                        continue;
+                    }
+                    let finding_id = finding
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| Error::Invalid("agent repair packet finding id"))?;
+                    let value = serde_json::json!({
+                        "verdictId": verdict_id,
+                        "receiptId": receipt_id,
+                        "candidateId": candidate_id,
+                        "reviewerSpecialization": specialization,
+                        "finding": finding,
+                    });
+                    let digest = evidence_digest(&value);
+                    entries.push((
+                        AgentRepairEvidence {
+                            r#ref: format!("{verdict_id}:{finding_id}"),
+                            sha256: digest,
+                        },
+                        value,
+                    ));
+                }
             }
         }
         entries.sort_by(|left, right| left.0.r#ref.cmp(&right.0.r#ref));

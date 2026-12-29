@@ -3015,9 +3015,22 @@ export const es: Catalog = {
   "request.repair.confirm":
     "Confirmo el candidato exacto, el avance de la base del Proyecto y el objetivo de reparación acotado.",
   "request.repair.start": "Iniciar reparación",
+  "request.repair.startInPlace": "Iniciar reparación V3 en el sitio",
   "request.repair.starting": "Iniciando reparación…",
   "request.repair.cancel": "Cancelar",
   "request.repair.error": "No se pudo iniciar la reparación.",
+  "request.repair.mode": "Ruta de reparación",
+  "request.repair.modeNewRequest":
+    "Nueva solicitud gobernada desde este candidato",
+  "request.repair.modeInPlace": "Reparador V3 en el sitio en esta Campaña",
+  "request.repair.modeNewRequestHelp":
+    "Crea una nueva solicitud gobernada basada en el candidato rechazado exacto y avanza la base del Proyecto.",
+  "request.repair.modeInPlaceHelp":
+    "Vincula un RepairPacket desde este candidato exacto y programa un Attempt Repairer V3 en la misma Campaña. Requiere una Campaña de suscripción con WorkGraph materializado.",
+  "request.repair.confirmInPlace":
+    "Confirmo el candidato rechazado exacto, el alcance acotado del RepairPacket y el Attempt Repairer V3 en el sitio.",
+  "request.repair.inPlaceNotice":
+    "Se programó el Attempt Repairer V3 en el sitio para el candidato rechazado.",
   "director.operation.title": "Operation manager",
   "director.operation.notRecorded": "No registrado",
   "director.operation.director": "Director",
@@ -4825,6 +4838,53 @@ export const es: Catalog = {
     "La aprobación del Owner no concede autorización de entrega, PR o merge y no amplía el techo de TTL de la política.",
   "toolGrants.runtime.ownerEmpty":
     "No hay solicitudes del Owner registradas para esta Campaña.",
+  "toolGrants.pack.title": "Paquete de herramientas V3",
+  "toolGrants.pack.description":
+    "Configura el paquete congelado de Implementer o Repairer antes de materializar el WorkGraph. El paquete es inmutable una vez persistido.",
+  "toolGrants.pack.open": "Configurar paquete V3",
+  "toolGrants.pack.loading": "Cargando catálogo y gateway en vivo…",
+  "toolGrants.pack.role": "Rol",
+  "toolGrants.pack.roleImplementer": "Implementer",
+  "toolGrants.pack.roleRepairer": "Repairer",
+  "toolGrants.pack.localTools": "Herramientas locales del Worker",
+  "toolGrants.pack.localHelp":
+    "Solo las herramientas locales declaradas pueden compilarse en la asignación exacta del Worker. Los comandos siguen necesitando checks congelados.",
+  "toolGrants.pack.gatewayTools": "Herramientas del gateway MCP",
+  "toolGrants.pack.gatewayHelp":
+    "Seleccionar cualquier herramienta del gateway en vivo también añade gateway_call. El catálogo en vivo canonicaliza cada servidor y marca de solo lectura.",
+  "toolGrants.pack.gatewayDisabled":
+    "No hay gateway MCP configurado; no se pueden seleccionar herramientas del gateway.",
+  "toolGrants.pack.save": "Guardar paquete",
+  "toolGrants.pack.close": "Cerrar",
+  "toolGrants.pack.saved":
+    "El paquete de herramientas V3 se persistió para esta Campaña.",
+  "toolGrants.requestForm.title":
+    "Solicitar herramienta para un intento exacto",
+  "toolGrants.requestForm.description":
+    "Crea la solicitud de adquisición en Core para un intento exacto de WorkUnit. Las clases que requieren Owner pasan a PENDING; no se concede nada hasta que el Owner aprueba.",
+  "toolGrants.requestForm.open": "Solicitar acceso a herramienta",
+  "toolGrants.requestForm.noAttempt":
+    "Materializa primero el WorkGraph para que exista un intento exacto para la solicitud.",
+  "toolGrants.requestForm.attempt": "Intento",
+  "toolGrants.requestForm.role": "Rol",
+  "toolGrants.requestForm.tool": "Herramienta MCP del catálogo",
+  "toolGrants.requestForm.toolPlaceholder":
+    "Selecciona una herramienta del catálogo",
+  "toolGrants.requestForm.catalogLoading": "Cargando catálogo…",
+  "toolGrants.requestForm.reason": "Motivo",
+  "toolGrants.requestForm.submit": "Enviar solicitud",
+  "toolGrants.requestForm.close": "Cerrar",
+  "toolGrants.requestForm.required":
+    "Selecciona un intento y una herramienta e introduce un motivo.",
+  "toolGrants.requestForm.ownerPending":
+    "Core registró la solicitud como {state}. El Owner debe aprobarla antes de que exista un permiso.",
+  "toolGrants.requestForm.granted":
+    "Core resolvió la solicitud con un permiso temporal para el intento exacto.",
+  "toolGrants.requestForm.recorded":
+    "Core registró la solicitud en estado {state}.",
+  "toolGrants.requestForm.error":
+    "La solicitud a Core falló ({status}): {message}",
+  "toolGrants.requestForm.unknownError": "La solicitud de herramienta falló.",
   "campaignDetail.attention.progressHold":
     "{count} retenciones de progreso abiertas",
   "campaignDetail.attention.progressHoldOne": "1 retención de progreso abierta",

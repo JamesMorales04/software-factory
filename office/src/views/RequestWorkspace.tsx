@@ -78,6 +78,9 @@ export function RequestWorkspace() {
   const [messageBody, setMessageBody] = useState("");
   const [cancelOpen, setCancelOpen] = useState(false);
   const [repairOpen, setRepairOpen] = useState(false);
+  const [repairMode, setRepairMode] = useState<"new_request" | "in_place">(
+    "new_request",
+  );
   const [repairReason, setRepairReason] = useState("");
   const [repairConfirmed, setRepairConfirmed] = useState(false);
   const [repairBusy, setRepairBusy] = useState(false);
@@ -539,11 +542,21 @@ export function RequestWorkspace() {
     setRepairBusy(true);
     setRepairError(null);
     try {
+      const inPlace = repairMode === "in_place";
       const result = await coreApi.repairCampaign(data.campaignId, {
         confirm: true,
         reason: repairReason.trim(),
+        ...(inPlace ? { inPlace: true } : {}),
       });
-      void navigate(`/requests/${encodeURIComponent(result.requestId)}`);
+      if (inPlace) {
+        setRepairOpen(false);
+        setRepairMode("new_request");
+        setRepairConfirmed(false);
+        setNotice(t("request.repair.inPlaceNotice"));
+        await load(true);
+      } else {
+        void navigate(`/requests/${encodeURIComponent(result.requestId)}`);
+      }
     } catch (cause) {
       setRepairError(errorMessage(cause, t("request.repair.error")));
     } finally {
@@ -1277,6 +1290,30 @@ export function RequestWorkspace() {
                   className="request-cancel-form"
                   onSubmit={(event) => void repairFromCandidate(event)}
                 >
+                  <Select
+                    label={t("request.repair.mode")}
+                    value={repairMode}
+                    onChange={(event) =>
+                      setRepairMode(
+                        event.target.value === "in_place"
+                          ? "in_place"
+                          : "new_request",
+                      )
+                    }
+                    disabled={repairBusy || offline}
+                    help={t(
+                      repairMode === "in_place"
+                        ? "request.repair.modeInPlaceHelp"
+                        : "request.repair.modeNewRequestHelp",
+                    )}
+                  >
+                    <option value="new_request">
+                      {t("request.repair.modeNewRequest")}
+                    </option>
+                    <option value="in_place">
+                      {t("request.repair.modeInPlace")}
+                    </option>
+                  </Select>
                   <Textarea
                     label={t("request.repair.reason")}
                     value={repairReason}
@@ -1284,7 +1321,11 @@ export function RequestWorkspace() {
                     disabled={repairBusy || offline}
                   />
                   <Checkbox
-                    label={t("request.repair.confirm")}
+                    label={t(
+                      repairMode === "in_place"
+                        ? "request.repair.confirmInPlace"
+                        : "request.repair.confirm",
+                    )}
                     checked={repairConfirmed}
                     onChange={(event) =>
                       setRepairConfirmed(event.target.checked)
@@ -1299,7 +1340,11 @@ export function RequestWorkspace() {
                     >
                       {repairBusy
                         ? t("request.repair.starting")
-                        : t("request.repair.start")}
+                        : t(
+                            repairMode === "in_place"
+                              ? "request.repair.startInPlace"
+                              : "request.repair.start",
+                          )}
                     </Button>
                     <Button
                       type="button"

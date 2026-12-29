@@ -177,6 +177,38 @@ impl Database {
             .as_ref()
             .map(|(sha, seq)| (sha.clone(), u32::try_from(*seq).unwrap_or(0)))
             .unwrap_or_default();
+        // A V3 Repairer Attempt is identified by its exact frozen base (the
+        // rejected candidate SHA) plus the active repair packet. Core derives
+        // the C+1 lineage and closes the packet result in the same transaction.
+        let repair_context: Option<(String, String, String)> = sqlx::query_as::query_as(
+            "SELECT rp.packet_id,rp.rejected_candidate_sha,parent.lineage_json
+             FROM attempts a
+             JOIN attempt_specs aps ON aps.attempt_id=a.id
+             JOIN agent_repair_packets rp
+               ON rp.campaign_id=?2
+              AND rp.rejected_candidate_sha=aps.base_commit
+              AND rp.state IN ('OPEN','BOUND')
+              AND rp.result_candidate_id IS NULL
+             JOIN candidates parent ON parent.id=rp.rejected_candidate_id
+             WHERE a.id=?1
+             ORDER BY rp.created_at DESC,rp.packet_id DESC
+             LIMIT 1",
+        )
+        .bind(&input.attempt_id)
+        .bind(&current.campaign_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let (lineage, repair_packet_id) = match repair_context {
+            Some((packet_id, rejected_sha, parent_lineage_json)) => {
+                let mut lineage: Vec<String> = serde_json::from_str(&parent_lineage_json)
+                    .map_err(|_| Error::Invalid("rejected candidate lineage encoding"))?;
+                lineage.push(rejected_sha);
+                (lineage, Some(packet_id))
+            }
+            None => (Vec::new(), None),
+        };
+        let lineage_json = serde_json::to_string(&lineage)
+            .map_err(|_| Error::Invalid("candidate lineage encoding"))?;
         let candidate = CandidateRecord {
             id: Uuid::new_v4().to_string(),
             attempt_id: input.attempt_id.clone(),
@@ -186,7 +218,7 @@ impl Database {
             implementer_id: input.worker_id.clone(),
             created_at: Utc::now().to_rfc3339(),
             integration: false,
-            lineage: Vec::new(),
+            lineage,
             final_source: input.final_source,
             environment_revision_sha256: environment_revision_sha256.clone(),
             environment_revision_seq,
@@ -194,7 +226,7 @@ impl Database {
         sqlx::query::query(
             "INSERT INTO candidates
              (id,attempt_id,action_spec_sha256,commit_sha,tree_sha,implementer_id,created_at,integration,lineage_json,final_source,environment_revision_sha256,environment_revision_seq)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,0,'[]',?8,?9,?10)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9,?10,?11)",
         )
             .bind(&candidate.id)
             .bind(&candidate.attempt_id)
@@ -203,11 +235,27 @@ impl Database {
             .bind(&candidate.tree_sha)
             .bind(&candidate.implementer_id)
             .bind(&candidate.created_at)
+            .bind(&lineage_json)
             .bind(candidate.final_source.as_str())
             .bind(&candidate.environment_revision_sha256)
             .bind(i64::from(candidate.environment_revision_seq))
             .execute(&mut *transaction)
             .await?;
+        if let Some(packet_id) = repair_packet_id.as_deref() {
+            let now_text = Utc::now().to_rfc3339();
+            sqlx::query::query(
+                "UPDATE agent_repair_packets
+                 SET result_candidate_id=?1,result_candidate_sha=?2,updated_at=?3
+                 WHERE packet_id=?4 AND result_candidate_id IS NULL
+                   AND state IN ('OPEN','BOUND')",
+            )
+            .bind(&candidate.id)
+            .bind(&candidate.commit_sha)
+            .bind(&now_text)
+            .bind(packet_id)
+            .execute(&mut *transaction)
+            .await?;
+        }
         if !environment_revision_sha256.is_empty() {
             sqlx::query::query(
                 "INSERT INTO candidate_environment_revisions

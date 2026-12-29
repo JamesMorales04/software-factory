@@ -1664,8 +1664,25 @@ impl Database {
             input.operation_id.as_deref(),
         )
         .await?;
-        let session_id = input.session_id.clone().unwrap_or_default();
         let attempt_id = input.attempt_id.clone().unwrap_or_default();
+        let session_id = match input.session_id.clone() {
+            Some(session_id) if !session_id.trim().is_empty() => session_id,
+            _ if !attempt_id.trim().is_empty() => {
+                let latest: Option<(String,)> = sqlx::query_as::query_as(
+                    "SELECT session_id FROM agent_sessions
+                     WHERE campaign_id=?1 AND role=?2
+                     ORDER BY created_at DESC,session_id DESC LIMIT 1",
+                )
+                .bind(&input.campaign_id)
+                .bind(&input.role)
+                .fetch_optional(&mut *connection)
+                .await?;
+                latest
+                    .map(|(session_id,)| session_id)
+                    .unwrap_or_else(|| format!("attempt:{attempt_id}"))
+            }
+            _ => String::new(),
+        };
         let request_key = input.request_key();
         let view = active_policy_view(
             connection,
@@ -4944,6 +4961,120 @@ mod tests {
             )
             .is_err()
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn owner_granted_mcp_tool_request_binds_to_claim_session_and_unlocks_gateway_call() {
+        let (path, db) = temp_db("factory-agent-tools-owner-mcp-claim").await;
+        db.seed_agent_v3_bridge_fixture().await.unwrap();
+        let (attempt_id,): (String,) = sqlx::query_as::query_as(
+            "SELECT attempt_id FROM agent_campaign_work_units
+             WHERE campaign_id='campaign-v3-e2e' AND unit_id='unit-v3-e2e'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let view = db
+            .agent_tool_grant_policy_view(&ToolPolicyScopeRef::Deployment)
+            .await
+            .unwrap();
+        let mut policy = view.policy.clone();
+        policy
+            .auto_grant_classes
+            .retain(|class| *class != ToolCapabilityClass::McpReadonly);
+        policy
+            .owner_grant_classes
+            .push(ToolCapabilityClass::McpReadonly);
+        db.update_agent_tool_grant_policy(
+            &ToolPolicyScopeRef::Deployment,
+            view.revision,
+            &policy,
+            "owner",
+            "Owner-grant MCP tools for the UAT flow",
+        )
+        .await
+        .unwrap();
+        db.overwrite_agent_v3_tool_pack_fixture(
+            "campaign-v3-e2e",
+            "implementer",
+            &["write_file", "run_command", "gateway_call"],
+            &[crate::tool_gateway::GatewayToolSummary {
+                id: "context7.query-docs".into(),
+                server: "context7".into(),
+                read_only: true,
+                hint: "{\"libraryId\": string, \"query\": string}".into(),
+            }],
+        )
+        .await
+        .unwrap();
+        let requested = db
+            .resolve_agent_tool_request_without_runner(
+                &AgentToolRequestInput {
+                    campaign_id: "campaign-v3-e2e".into(),
+                    operation_id: None,
+                    role: "implementer".into(),
+                    session_id: None,
+                    attempt_id: Some(attempt_id.clone()),
+                    work_unit_id: Some("unit-v3-e2e".into()),
+                    tool_id: Some("context7.query-docs".into()),
+                    capability_class: None,
+                    requested_scope: None,
+                    reason: "consult exact library documentation".into(),
+                },
+                "owner",
+            )
+            .await
+            .unwrap();
+        assert_eq!(requested.request.state, AgentToolRequestState::OwnerPending);
+        assert_eq!(
+            requested.request.session_id,
+            format!("attempt:{attempt_id}")
+        );
+        assert!(requested.grant.is_none());
+        let owner = requested.owner_request.expect("Owner request");
+        let approved = db
+            .decide_agent_tool_owner_request(
+                &owner.owner_request_id,
+                true,
+                "owner",
+                "approved exact MCP read-only tool",
+            )
+            .await
+            .unwrap();
+        assert_eq!(approved.request.state, AgentToolRequestState::Resolved);
+        assert!(approved.grant.is_some());
+        let assignment = db
+            .claim_assignment("worker-owner-mcp", Utc::now().timestamp_millis(), 30_000)
+            .await
+            .unwrap()
+            .expect("approved grant unlocks the exact V3 claim");
+        assert_eq!(
+            db.worker_role_for_attempt(&attempt_id).await.unwrap(),
+            "implementer"
+        );
+        assert_eq!(assignment.agent_session_id, format!("attempt:{attempt_id}"));
+        assert!(assignment.allowed_tools.contains(&"gateway_call".into()));
+        assert_eq!(assignment.gateway_tools.len(), 1);
+        assert_eq!(assignment.gateway_tools[0].id, "context7.query-docs");
+        let grant = assignment
+            .tool_grants
+            .iter()
+            .find(|grant| grant.tool_id == "context7.query-docs")
+            .expect("gateway tool grant");
+        let authorized = db
+            .authorize_agent_tool_gateway_call(
+                "worker-owner-mcp",
+                &assignment.lease.attempt_id,
+                assignment.lease.generation,
+                &grant.grant_id,
+                Some(&assignment.agent_session_id),
+                "context7.query-docs",
+                &serde_json::json!({"libraryId":"/org/project","query":"discount"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(authorized.grant.role, "implementer");
         let _ = std::fs::remove_file(path);
     }
 

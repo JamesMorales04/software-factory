@@ -1557,7 +1557,7 @@ export const coreApi = {
     ),
   repairCampaign: (
     campaignId: string,
-    input: { confirm: boolean; reason: string },
+    input: { confirm: boolean; reason: string; inPlace?: boolean },
   ) =>
     request<RepairCampaignResult>(
       `/campaigns/${encodeURIComponent(campaignId)}/repair`,
@@ -1590,6 +1590,31 @@ export const coreApi = {
   getObservability: () => request<ObservabilityStatus>("/observability"),
   getToolGatewayStatus: () =>
     request<ToolGatewayStatus>("/tool_gateway/status"),
+  configureCampaignToolPack: (
+    campaignId: string,
+    input: {
+      role: "implementer" | "repairer";
+      allowedTools: string[];
+      gatewayTools: Array<{
+        id: string;
+        server: string;
+        readOnly: boolean;
+        hint: string;
+      }>;
+      skills: Array<Record<string, unknown>>;
+    },
+  ) =>
+    request<{
+      campaignId: string;
+      role: string;
+      allowedTools: string[];
+      gatewayTools: ToolGatewayStatus["tools"];
+      skills: Array<Record<string, unknown>>;
+      source: string;
+    }>(`/campaigns/${encodeURIComponent(campaignId)}/agent-runtime/tool-pack`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   getOverview: () => request<OfficeOverview>("/office/overview"),
   getGitHubConnection: () =>
     request<GitHubConnectionState>("/integrations/github"),

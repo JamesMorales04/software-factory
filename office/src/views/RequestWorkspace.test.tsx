@@ -949,6 +949,47 @@ describe("RequestWorkspace", () => {
     });
   });
 
+  it("starts an in-place V3 Repairer attempt from the exact rejected candidate", async () => {
+    mocks.getIntakeRequest.mockResolvedValue(
+      makeProjection({
+        campaignId: "campaign-1",
+        campaignStatus: "AUTHORIZED",
+        gateOutcome: "REPAIR_REQUIRED",
+      }),
+    );
+    renderRequest();
+    await screen.findByText("Keep the API backward compatible.");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Repair this candidate…" }),
+    );
+    await userEvent.selectOptions(
+      screen.getByLabelText("Repair route"),
+      "in_place",
+    );
+    await userEvent.type(
+      screen.getByLabelText("Operator context for the repair"),
+      "Fix the exact frozen check in place.",
+    );
+    await userEvent.click(
+      screen.getByRole("checkbox", {
+        name: /I confirm the exact rejected candidate, the bounded RepairPacket scope/,
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start in-place V3 repair" }),
+    );
+    expect(mocks.repairCampaign).toHaveBeenCalledWith("campaign-1", {
+      confirm: true,
+      reason: "Fix the exact frozen check in place.",
+      inPlace: true,
+    });
+    expect(
+      await screen.findByText(
+        "The in-place Repairer V3 Attempt was scheduled for the rejected candidate.",
+      ),
+    ).toBeDefined();
+  });
+
   it("does not accept amendments through the message composer after freeze", async () => {
     renderRequest();
     await screen.findByText("Keep the API backward compatible.");

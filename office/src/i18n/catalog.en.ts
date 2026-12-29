@@ -2908,9 +2908,21 @@ export const en = {
   "request.repair.confirm":
     "I confirm the exact candidate, the advanced Project base and the bounded repair objective.",
   "request.repair.start": "Start repair",
+  "request.repair.startInPlace": "Start in-place V3 repair",
   "request.repair.starting": "Starting repair…",
   "request.repair.cancel": "Cancel",
   "request.repair.error": "The repair request could not be started.",
+  "request.repair.mode": "Repair route",
+  "request.repair.modeNewRequest": "New governed request from this candidate",
+  "request.repair.modeInPlace": "In-place V3 Repairer in this Campaign",
+  "request.repair.modeNewRequestHelp":
+    "Creates a new governed request based on the exact rejected candidate and advances the Project base.",
+  "request.repair.modeInPlaceHelp":
+    "Binds a RepairPacket from this exact candidate and schedules a Repairer V3 Attempt in the same Campaign. Requires a subscription Campaign with a materialized WorkGraph.",
+  "request.repair.confirmInPlace":
+    "I confirm the exact rejected candidate, the bounded RepairPacket scope and the in-place Repairer V3 Attempt.",
+  "request.repair.inPlaceNotice":
+    "The in-place Repairer V3 Attempt was scheduled for the rejected candidate.",
   "director.operation.title": "Operation manager",
   "director.operation.notRecorded": "Not recorded",
   "director.operation.director": "Director",
@@ -4668,6 +4680,49 @@ export const en = {
     "Owner approval does not grant delivery, PR or merge authorization and does not extend the policy TTL ceiling.",
   "toolGrants.runtime.ownerEmpty":
     "No Owner requests are recorded for this Campaign.",
+  "toolGrants.pack.title": "V3 tool pack",
+  "toolGrants.pack.description":
+    "Configure the frozen Implementer or Repairer tool pack before WorkGraph materialization. The pack is immutable once persisted.",
+  "toolGrants.pack.open": "Configure V3 tool pack",
+  "toolGrants.pack.loading": "Loading tool catalog and live gateway…",
+  "toolGrants.pack.role": "Role",
+  "toolGrants.pack.roleImplementer": "Implementer",
+  "toolGrants.pack.roleRepairer": "Repairer",
+  "toolGrants.pack.localTools": "Local Worker tools",
+  "toolGrants.pack.localHelp":
+    "Only declared local tools can be compiled into the exact Worker assignment. Commands still need frozen checks.",
+  "toolGrants.pack.gatewayTools": "MCP gateway tools",
+  "toolGrants.pack.gatewayHelp":
+    "Selecting any live gateway tool also adds gateway_call. The live catalog canonicalizes every server and read-only flag.",
+  "toolGrants.pack.gatewayDisabled":
+    "No MCP tool gateway is configured; gateway tools cannot be selected.",
+  "toolGrants.pack.save": "Save tool pack",
+  "toolGrants.pack.close": "Close",
+  "toolGrants.pack.saved": "The V3 tool pack was persisted for this Campaign.",
+  "toolGrants.requestForm.title": "Request a tool for an exact Attempt",
+  "toolGrants.requestForm.description":
+    "Create the Core tool acquisition request for an exact WorkUnit attempt. Owner-granted classes become PENDING Owner requests; nothing is granted until the Owner approves.",
+  "toolGrants.requestForm.open": "Request tool access",
+  "toolGrants.requestForm.noAttempt":
+    "Materialize the WorkGraph first so an exact Attempt exists for the tool request.",
+  "toolGrants.requestForm.attempt": "Attempt",
+  "toolGrants.requestForm.role": "Role",
+  "toolGrants.requestForm.tool": "Catalog MCP tool",
+  "toolGrants.requestForm.toolPlaceholder": "Select a catalog tool",
+  "toolGrants.requestForm.catalogLoading": "Loading catalog…",
+  "toolGrants.requestForm.reason": "Reason",
+  "toolGrants.requestForm.submit": "Submit tool request",
+  "toolGrants.requestForm.close": "Close",
+  "toolGrants.requestForm.required":
+    "Select an attempt and tool and enter a reason.",
+  "toolGrants.requestForm.ownerPending":
+    "Core recorded the request as {state}. An Owner must approve it before a grant exists.",
+  "toolGrants.requestForm.granted":
+    "Core resolved the request with a temporary grant for the exact attempt.",
+  "toolGrants.requestForm.recorded":
+    "Core recorded the request in state {state}.",
+  "toolGrants.requestForm.error": "Core request failed ({status}): {message}",
+  "toolGrants.requestForm.unknownError": "The tool request failed.",
   "campaignDetail.attention.progressHold": "{count} open progress holds",
   "campaignDetail.attention.progressHoldOne": "1 open progress hold",
   "campaignProgress.title": "Progress holds",
