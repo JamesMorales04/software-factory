@@ -1,12 +1,24 @@
 {
   "schema": "factory.phase2-findings-ui.v1",
   "scope": "real Core debug test-support fixture + real Chromium/Office UI; no paid inference",
-  "startedAt": "2026-12-28T22:45:28.212Z",
-  "assertions": {},
-  "screenshots": [],
+  "startedAt": "2026-12-29T15:54:12.241Z",
+  "assertions": {
+    "resolve_requires_evidence": "PASS",
+    "resolve_with_evidence_ui": "PASS",
+    "refute_requires_owner_decision": "PASS",
+    "refute_invalid_decision_rejected": "PASS",
+    "refute_with_approved_owner_decision_ui": "PASS",
+    "core_dispositions_persisted": "PASS",
+    "no_page_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-findings-disposed-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-findings-disposed-390.png"
+  ],
   "consoleErrors": [
     "Failed to load resource: the server responded with a status of 409 (Conflict)",
-    "Failed to load resource: the server responded with a status of 409 (Conflict)"
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)"
   ],
   "pageErrors": [],
   "fixture": {
@@ -18,8 +30,44 @@
     "ownerDecision": "decision-refute-001",
     "authority": "test-support fixture; no paid inference and no model authority"
   },
-  "result": "FAIL",
-  "error": "locator.waitFor: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('.ui-panel').filter({ has: getByRole('heading', { name: 'Reviewer findings', exact: true }) }) to be visible\u001b[22m\n\n    at /tmp/opencode/uat-2026-12-24/scripts/flow_findings_ui.mjs:107:15",
-  "bodyText": "Skip to main content\nSF\nFactory\nOFFICE\nNew request\nRequests\nDirector\nDecisions\nCampaigns\nProjects\nIssues\nSpecs\nSkills\nLicenses\nTool grants\nOwner charter\nAgent Office\nActivity & telemetry\nSettings\nOwner\nLocal access\nDirector\nCore healthy\nSearch\nK\nDisplay language\nEN\nES\nDirector\n\nOwner-level operations, route and assurance, the compiled agent team and the frozen specification projection.\n\nUpdated Dec 28, 2026, 5:45 PM\nRefresh\nSomething went wrong\n\nconflict: stored execution profile content is invalid\n\nRetry",
-  "finishedAt": "2026-12-28T22:46:05.336Z"
+  "findingsProjection": {
+    "findings": [
+      {
+        "candidateId": "candidate-11111111-1111-4111-8111-111111111111",
+        "createdAt": "2026-12-29T15:54:18.632760360+00:00",
+        "evidenceRefs": [
+          "phase2-uat:repro-log#1"
+        ],
+        "findingId": "finding-resolve-001",
+        "id": "df88c74a-dfaf-462a-ad57-4f86c3bfbee8",
+        "ownerDecision": null,
+        "ownerPrincipal": null,
+        "requestId": "11111111-1111-4111-8111-111111111111",
+        "resolvedBy": "local-owner",
+        "reviewerPrincipal": "reviewer-specialty-functional",
+        "route": "REPAIRER",
+        "status": "RESOLVED",
+        "updatedAt": "2026-12-29T15:54:19.367394773+00:00"
+      },
+      {
+        "candidateId": "candidate-11111111-1111-4111-8111-111111111111",
+        "createdAt": "2026-12-29T15:54:18.633478878+00:00",
+        "evidenceRefs": [
+          "phase2-uat:manual-review#2"
+        ],
+        "findingId": "finding-refute-001",
+        "id": "a603a087-625b-4113-8174-ca29fee711ac",
+        "ownerDecision": "decision-refute-001",
+        "ownerPrincipal": "local-owner",
+        "requestId": "11111111-1111-4111-8111-111111111111",
+        "resolvedBy": "",
+        "reviewerPrincipal": "reviewer-specialty-functional",
+        "route": "SECURITY_REVIEWER",
+        "status": "REFUTED",
+        "updatedAt": "2026-12-29T15:54:19.834517425+00:00"
+      }
+    ]
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-29T15:54:21.347Z"
 }
