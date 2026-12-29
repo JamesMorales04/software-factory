@@ -899,7 +899,7 @@ impl Database {
                 .fetch_optional(&self.pool)
                 .await?
                 .ok_or(Error::NotFound)?;
-        let gate: Option<(String,)> = sqlx::query_as::query_as(
+        let mut gate: Option<String> = sqlx::query_as::query_as(
             "SELECT gd.outcome FROM gate_decisions_current gd
              JOIN candidates c ON c.id=gd.candidate_id
              JOIN attempts a ON a.id=c.attempt_id
@@ -909,8 +909,14 @@ impl Database {
         )
         .bind(campaign_id)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok((status.0, gate.map(|(outcome,)| outcome)))
+        .await?
+        .map(|(outcome,)| outcome);
+        if matches!(gate.as_deref(), Some("ACCEPTED"))
+            && self.campaign_workgraph_complete(campaign_id).await? == Some(false)
+        {
+            gate = None;
+        }
+        Ok((status.0, gate))
     }
 
     /// Re-read and validate the exact frozen identity for an explicit approval.
@@ -1060,7 +1066,7 @@ async fn load_intake_state_in_tx(
         }
         None => None,
     };
-    let gate_outcome = match &lead.campaign_id {
+    let mut gate_outcome = match &lead.campaign_id {
         Some(campaign_id) => {
             let row: Option<(String,)> = sqlx::query_as::query_as(
                 "SELECT gd.outcome FROM gate_decisions_current gd
@@ -1077,6 +1083,13 @@ async fn load_intake_state_in_tx(
         }
         None => None,
     };
+    if matches!(gate_outcome.as_deref(), Some("ACCEPTED"))
+        && let Some(campaign_id) = lead.campaign_id.as_deref()
+        && super::agent_workgraph::workgraph_units_complete_in_tx(connection, campaign_id).await?
+            == Some(false)
+    {
+        gate_outcome = None;
+    }
     let withdrawn = withdrawal_in_tx(connection, &lead.id).await?;
     let projection = project_lead_request_state_with_reason(
         lead.state,

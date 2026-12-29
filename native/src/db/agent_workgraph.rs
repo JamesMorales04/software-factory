@@ -154,6 +154,16 @@ impl Database {
         }))
     }
 
+    /// `None` when this Campaign has no materialized WorkGraph; otherwise true
+    /// only when every WorkGraph unit is SUCCEEDED.
+    pub async fn campaign_workgraph_complete(
+        &self,
+        campaign_id: &str,
+    ) -> Result<Option<bool>, Error> {
+        let mut connection = self.pool.acquire().await?;
+        workgraph_units_complete_in_tx(&mut connection, campaign_id).await
+    }
+
     pub async fn agent_v3_tool_pack(
         &self,
         campaign_id: &str,
@@ -1130,6 +1140,41 @@ pub(super) async fn advance_agent_work_unit_tx(
 /// its WorkGraph unit SUCCEEDED and schedule ready dependents; pending Gate
 /// decisions, REPAIR_REQUIRED and every other non-accepted outcome leave the
 /// unit and dependents unchanged.
+/// Whether a materialized WorkGraph has no unfinished active work. `None`
+/// means the Campaign has no materialized work units (legacy Campaign
+/// projection keeps its existing behavior). An accepted parent candidate does
+/// not complete the request while a dependent unit is PENDING or has an active
+/// Run. A legacy residual `RUNNING` unit whose Run is `BLOCKED` by a progress
+/// hold that an operator already resolved is settled history, not active work.
+pub(super) async fn workgraph_units_complete_in_tx(
+    connection: &mut SqliteConnection,
+    campaign_id: &str,
+) -> Result<Option<bool>, Error> {
+    let (total, active): (i64, i64) = sqlx::query_as::query_as(
+        "SELECT COUNT(*),
+                COALESCE(SUM(CASE
+                  WHEN w.status <> 'SUCCEEDED'
+                   AND NOT (
+                     w.status='RUNNING'
+                     AND r.status='BLOCKED'
+                     AND NOT EXISTS (
+                       SELECT 1 FROM progress_holds ph
+                       WHERE ph.campaign_id=w.campaign_id
+                         AND ph.work_item_id=w.unit_id
+                         AND ph.resolved_at IS NULL
+                     )
+                   )
+                  THEN 1 ELSE 0 END),0)
+         FROM agent_campaign_work_units w
+         LEFT JOIN runs r ON r.id=w.run_id
+         WHERE w.campaign_id=?1",
+    )
+    .bind(campaign_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok((total > 0).then_some(active == 0))
+}
+
 pub(super) async fn apply_gate_outcome_tx(
     connection: &mut SqliteConnection,
     candidate_id: &str,
@@ -2917,6 +2962,137 @@ mod tests {
         let tasks = db.campaign_work_unit_tasks("campaign-1").await.unwrap();
         let dependent_task = tasks.iter().find(|task| task.unit_id == "unit-b").unwrap();
         assert_eq!(dependent_task.base_commit, parent_commit);
+        assert_eq!(
+            db.campaign_workgraph_complete("campaign-1").await.unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            db.campaign_status_and_gate("campaign-1").await.unwrap().1,
+            None,
+            "an accepted parent unit must not project ACCEPTED/COMPLETED while the dependent unit is RUNNING"
+        );
+        let dependent_candidate_commit = "1".repeat(40);
+        let dependent_candidate_tree = "2".repeat(40);
+        let dependent_spec_sha256 = dependent.unit_spec_sha256.clone();
+        record_parent_candidate(
+            &db,
+            dependent,
+            "candidate-b",
+            &dependent_candidate_commit,
+            &dependent_candidate_tree,
+        )
+        .await;
+        assert!(
+            record_verifier_gate(
+                &db,
+                "candidate-b",
+                &dependent_spec_sha256,
+                &dependent_candidate_commit,
+                &dependent_candidate_tree,
+                ReceiptResult::Pass,
+            )
+            .await
+            .is_none(),
+            "dependent verifier alone cannot decide the Gate"
+        );
+        let dependent_gate = record_reviewer_gate(
+            &db,
+            "candidate-b",
+            &dependent_spec_sha256,
+            &dependent_candidate_commit,
+            &dependent_candidate_tree,
+            ReceiptResult::Pass,
+        )
+        .await
+        .expect("dependent reviewer PASS decides its Gate");
+        assert_eq!(dependent_gate.outcome, GateOutcome::Accepted);
+        assert_eq!(
+            db.campaign_workgraph_complete("campaign-1").await.unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            db.campaign_status_and_gate("campaign-1")
+                .await
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("ACCEPTED")
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn resolved_progress_hold_on_blocked_legacy_unit_keeps_accepted_projection() {
+        let path = std::env::temp_dir().join(format!(
+            "factory-agent-workgraph-resolved-hold-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).await.unwrap();
+        let materialized = setup(&db).await;
+        let root = materialized
+            .units
+            .iter()
+            .find(|unit| unit.unit_id == "unit-a")
+            .unwrap()
+            .clone();
+        let commit = "3".repeat(40);
+        let tree = "4".repeat(40);
+        record_parent_candidate(&db, &root, "candidate-held-parent", &commit, &tree).await;
+        assert!(
+            record_verifier_gate(
+                &db,
+                "candidate-held-parent",
+                &root.unit_spec_sha256,
+                &commit,
+                &tree,
+                ReceiptResult::Pass,
+            )
+            .await
+            .is_none()
+        );
+        let gate = record_reviewer_gate(
+            &db,
+            "candidate-held-parent",
+            &root.unit_spec_sha256,
+            &commit,
+            &tree,
+            ReceiptResult::Pass,
+        )
+        .await
+        .expect("accepted parent gate");
+        assert_eq!(gate.outcome, GateOutcome::Accepted);
+        let dependent = db
+            .agent_work_units("campaign-1")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|unit| unit.unit_id == "unit-b")
+            .unwrap();
+        sqlx::query::query("UPDATE runs SET status='BLOCKED' WHERE id=?1")
+            .bind(dependent.run_id.as_deref())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query::query(
+            "INSERT INTO progress_holds(hold_id,campaign_id,work_item_id,state,reason,created_at,resolved_at,resolution,resolved_by)
+             VALUES ('hold-resolved','campaign-1','unit-b','DIAGNOSE','stalled','2026-12-25T00:00:00Z','2026-12-28T00:00:00Z','CANCELLED','owner')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            db.campaign_workgraph_complete("campaign-1").await.unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            db.campaign_status_and_gate("campaign-1")
+                .await
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("ACCEPTED"),
+            "a resolved blocked legacy unit must not keep the request executing forever"
+        );
         let _ = std::fs::remove_file(path);
     }
 

@@ -706,7 +706,7 @@ impl Database {
             }
             None => None,
         };
-        let gate_outcome = match &request.campaign_id {
+        let mut gate_outcome = match &request.campaign_id {
             Some(campaign_id) => {
                 let row: Option<(String,)> = sqlx::query_as::query_as(
                     "SELECT gd.outcome FROM gate_decisions_current gd
@@ -723,6 +723,14 @@ impl Database {
             }
             None => None,
         };
+        if matches!(gate_outcome.as_deref(), Some("ACCEPTED"))
+            && let Some(campaign_id) = request.campaign_id.as_deref()
+            && self.campaign_workgraph_complete(campaign_id).await? == Some(false)
+        {
+            // One accepted unit candidate is not request completion while the
+            // materialized WorkGraph still has PENDING/RUNNING units.
+            gate_outcome = None;
+        }
         let withdrawn = self.lead_withdrawal(id).await?.is_some();
         Ok(crate::lead::project_lead_request_state_with_reason(
             request.state,
