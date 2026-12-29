@@ -1,0 +1,55 @@
+{
+  "assertions": {
+    "existing_blocked_request_monitored": "PASS",
+    "delegated_lane": "PASS",
+    "spec_and_openspec_artifacts_auto": "PASS",
+    "campaign_started_without_operator_retry": "PASS",
+    "prepare_runtime_single_click_ui": "PASS",
+    "no_page_errors": "PASS"
+  },
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-delegated-openspec-prepared-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-delegated-openspec-prepared-390.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-delegated-openspec-live-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-delegated-openspec-live-390.png"
+  ],
+  "schema": "factory.phase2-delegated-openspec-live.v1",
+  "requestId": "f7e85bec-fba6-4f2b-bc3a-ac4ee9f4d5e3",
+  "final": {
+    "requestId": "f7e85bec-fba6-4f2b-bc3a-ac4ee9f4d5e3",
+    "state": "EXECUTING",
+    "campaignId": "9575ae85-2201-4e97-98a9-fce1ec7540c4",
+    "campaignStatus": "AUTHORIZED",
+    "lane": "DELEGATED",
+    "reviewStatus": "AUTO_APPROVED",
+    "materialsReady": true,
+    "missingArtifacts": [],
+    "artifacts": [
+      "ARCHITECTURE",
+      "DOCUMENTATION",
+      "DOD",
+      "OPENSPEC",
+      "PLAN",
+      "SKILL",
+      "STACK"
+    ],
+    "specFrozen": true,
+    "openspecChangeId": "request-f7e85becfba64f2b",
+    "openspecRevision": 1,
+    "openspecValidated": true
+  },
+  "preparedTasks": [
+    {
+      "unitId": "unit-mcp-lookup-doc",
+      "status": "RUNNING",
+      "attemptId": "43721100-9417-4dce-9853-8faca7d1fb6b"
+    }
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "pageErrors": [],
+  "failedRequests": []
+}

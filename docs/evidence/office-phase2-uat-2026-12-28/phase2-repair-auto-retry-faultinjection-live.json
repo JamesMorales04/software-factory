@@ -1,0 +1,175 @@
+{
+  "schema": "factory.phase2-repair-auto-retry-live-faultinjection.v1",
+  "capturedAt": "2026-12-29T20:54:01.660880+00:00",
+  "candidateCodeCommit": "9f2679ea2cd460b1eb1a3e656f87bc47752b098a",
+  "scope": "real Chromium Office UI in-place repair scheduling + live Core report_terminal automatic retry path; controlled infrastructure fault injection (runtime broker stopped during repair attempts)",
+  "requestId": "7539c617-5bf8-435e-9db3-817c8f5e3810",
+  "campaignId": "649396be-0639-4d48-bea5-f3c024f8a749",
+  "rejectedCandidateId": "493d052d-dd94-4e60-a382-e8bd7d682497",
+  "rejectedCommit": "c871ae78314fcac49ec4a233934a571d77795b04",
+  "repairPacketId": "repair-packet-dacaa590-ca7d-4986-8add-8e6b4a5773cd",
+  "initialAttemptId": "bcde254d-21e1-40ab-a0da-17c2a2680432",
+  "automaticRetryAttemptIds": [
+    "dfb7c0c6-75cb-4f1d-855c-947ef5603e81",
+    "9e004899-35e3-4dec-926e-33c78338723e"
+  ],
+  "attempts": [
+    {
+      "id": "ea06a68d-7e92-4a80-afc2-b5ef951c3f3a",
+      "status": "CANCELLED",
+      "created_at": "2026-12-29T18:24:50.786507190+00:00",
+      "run_id": "1b464060-70c6-4fa2-b0cf-b4b7a38b7da6",
+      "run_status": "RUNNING"
+    },
+    {
+      "id": "cf2d01b8-4cad-42d7-b3db-4a5861ba8bc8",
+      "status": "CANDIDATE_READY",
+      "created_at": "2026-12-29T18:26:42.849366841+00:00",
+      "run_id": "6f1538e7-eaca-4318-8754-ffbdf544b371",
+      "run_status": "ACCEPTED"
+    },
+    {
+      "id": "8c638c2b-d455-49da-a79c-15fc9309a6cc",
+      "status": "CANDIDATE_READY",
+      "created_at": "2026-12-29T18:39:13.452190930+00:00",
+      "run_id": "9ec373de-3a32-48c0-a9db-71eb4f8732cd",
+      "run_status": "REPAIR_REQUIRED"
+    },
+    {
+      "id": "bcde254d-21e1-40ab-a0da-17c2a2680432",
+      "status": "FAILED",
+      "created_at": "2026-12-29T20:43:53.410860836+00:00",
+      "run_id": "0bcca370-47e3-4293-805d-9a2c9453f1a7",
+      "run_status": "FAILED"
+    },
+    {
+      "id": "dfb7c0c6-75cb-4f1d-855c-947ef5603e81",
+      "status": "FAILED",
+      "created_at": "2026-12-29T20:43:57.477444396+00:00",
+      "run_id": "ab5683b9-0a45-4202-876f-be9d916c91f6",
+      "run_status": "FAILED"
+    },
+    {
+      "id": "9e004899-35e3-4dec-926e-33c78338723e",
+      "status": "FAILED",
+      "created_at": "2026-12-29T20:43:59.589334161+00:00",
+      "run_id": "f83d97ab-206d-40a0-9e8d-9e7df2e221d1",
+      "run_status": "FAILED"
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "discount-core-and-tests",
+      "status": "SUCCEEDED",
+      "attempt_id": "cf2d01b8-4cad-42d7-b3db-4a5861ba8bc8"
+    },
+    {
+      "unit_id": "discount-docs",
+      "status": "FAILED",
+      "attempt_id": "9e004899-35e3-4dec-926e-33c78338723e"
+    }
+  ],
+  "campaign": {
+    "id": "649396be-0639-4d48-bea5-f3c024f8a749",
+    "status": "FAILED"
+  },
+  "repairPacket": {
+    "packet_id": "repair-packet-dacaa590-ca7d-4986-8add-8e6b4a5773cd",
+    "state": "OPEN",
+    "result_candidate_id": null,
+    "result_candidate_sha": null
+  },
+  "repairerRoute": {
+    "role": "repairer",
+    "max_retries": 2,
+    "max_concurrency": 1,
+    "provider": "opencode-go",
+    "model": "deepseek-v4.1-flash"
+  },
+  "campaignRetryEvents": [
+    {
+      "kind": "repair.auto_retry_scheduled",
+      "subject_id": "bcde254d-21e1-40ab-a0da-17c2a2680432",
+      "detail": "packet=repair-packet-dacaa590-ca7d-4986-8add-8e6b4a5773cd previousAttempt=bcde254d-21e1-40ab-a0da-17c2a2680432 newAttempt=dfb7c0c6-75cb-4f1d-855c-947ef5603e81 newRun=ab5683b9-0a45-4202-876f-be9d916c91f6 reason=provider sandbox did not become ready: provider container did not start or cleanup was unconfirmed: runtime broker request failed: error sending request for url (http://runtime:8770/v1/providers/start)",
+      "recorded_at": "2026-12-29T20:43:57.478466313+00:00"
+    },
+    {
+      "kind": "repair.auto_retry_scheduled",
+      "subject_id": "dfb7c0c6-75cb-4f1d-855c-947ef5603e81",
+      "detail": "packet=repair-packet-dacaa590-ca7d-4986-8add-8e6b4a5773cd previousAttempt=dfb7c0c6-75cb-4f1d-855c-947ef5603e81 newAttempt=9e004899-35e3-4dec-926e-33c78338723e newRun=f83d97ab-206d-40a0-9e8d-9e7df2e221d1 reason=provider sandbox did not become ready: provider container did not start or cleanup was unconfirmed: runtime broker request failed: error sending request for url (http://runtime:8770/v1/providers/start)",
+      "recorded_at": "2026-12-29T20:43:59.591482032+00:00"
+    }
+  ],
+  "campaignAttemptEvents": [
+    {
+      "kind": "repair.auto_retry_scheduled",
+      "subject_id": "bcde254d-21e1-40ab-a0da-17c2a2680432",
+      "detail": "packet=repair-packet-dacaa590-ca7d-4986-8add-8e6b4a5773cd previousAttempt=bcde254d-21e1-40ab-a0da-17c2a2680432 newAttempt=dfb7c0c6-75cb-4f1d-855c-947ef5603e81 newRun=ab5683b9-0a45-4202-876f-be9d916c91f6 reason=provider sandbox did not become ready: provider container did not start or cleanup was unconfirmed: runtime broker request failed: error sending request for url (http://runtime:8770/v1/providers/start)",
+      "recorded_at": "2026-12-29T20:43:57.478466313+00:00"
+    },
+    {
+      "kind": "worker.terminal_reported",
+      "subject_id": "bcde254d-21e1-40ab-a0da-17c2a2680432",
+      "detail": "FAILED",
+      "recorded_at": "2026-12-29T20:43:57.478517700+00:00"
+    },
+    {
+      "kind": "repair.auto_retry_scheduled",
+      "subject_id": "dfb7c0c6-75cb-4f1d-855c-947ef5603e81",
+      "detail": "packet=repair-packet-dacaa590-ca7d-4986-8add-8e6b4a5773cd previousAttempt=dfb7c0c6-75cb-4f1d-855c-947ef5603e81 newAttempt=9e004899-35e3-4dec-926e-33c78338723e newRun=f83d97ab-206d-40a0-9e8d-9e7df2e221d1 reason=provider sandbox did not become ready: provider container did not start or cleanup was unconfirmed: runtime broker request failed: error sending request for url (http://runtime:8770/v1/providers/start)",
+      "recorded_at": "2026-12-29T20:43:59.591482032+00:00"
+    },
+    {
+      "kind": "worker.terminal_reported",
+      "subject_id": "dfb7c0c6-75cb-4f1d-855c-947ef5603e81",
+      "detail": "FAILED",
+      "recorded_at": "2026-12-29T20:43:59.591589626+00:00"
+    },
+    {
+      "kind": "worker.terminal_reported",
+      "subject_id": "9e004899-35e3-4dec-926e-33c78338723e",
+      "detail": "FAILED",
+      "recorded_at": "2026-12-29T20:43:59.627087172+00:00"
+    }
+  ],
+  "faultInjectionSideEffectEvents": [
+    {
+      "kind": "lead.work_failed",
+      "subject_id": "4ae09b0b-4457-4770-9cd1-6db2100d9fa3",
+      "detail": "worker terminal FAILED reason=Worker could not execute frozen check env-ci-cargo-0 in the frozen environment; no candidate was created: Supervisor environment check failed: 502 Bad Gateway: {\"error\":\"runtime broker request failed: error sending request for url (http://runtime:8770/v1/environments/check)\"}; provider cleanup was not confirmed (container_cleanup_unconfirmed); provider session 2c0eb015-6ac7-41b7-9980-89f1aab70018 remains pending reconciliation",
+      "recorded_at": "2026-12-29T20:43:50.836228480+00:00"
+    },
+    {
+      "kind": "worker.terminal_reported",
+      "subject_id": "43721100-9417-4dce-9853-8faca7d1fb6b",
+      "detail": "FAILED",
+      "recorded_at": "2026-12-29T20:43:50.836307941+00:00"
+    },
+    {
+      "kind": "lead.work_failed",
+      "subject_id": "be8dc7e3-d84f-4b5c-a310-8c2bddf56473",
+      "detail": "worker terminal FAILED reason=provider sandbox did not become ready: provider container did not start or cleanup was unconfirmed: runtime broker request failed: error sending request for url (http://runtime:8770/v1/providers/start)",
+      "recorded_at": "2026-12-29T20:43:59.627023241+00:00"
+    }
+  ],
+  "screenshots": [
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-inplace-repair-649-scheduled-1440.png",
+    "/tmp/opencode/uat-2026-12-24/evidence/phase2/phase2-inplace-repair-649-scheduled-390.png"
+  ],
+  "assertions": {
+    "in_place_repair_scheduled_via_real_office_ui": "PASS",
+    "failed_in_place_repair_attempt_auto_retried_without_operator": "PASS",
+    "second_failed_attempt_auto_retried_without_operator": "PASS",
+    "retry_budget_bounded_by_repairer_route_max_retries": "PASS",
+    "campaign_remained_authorized_until_retry_budget_exhausted": "PASS",
+    "successful_retried_candidate": "NOT_TESTED",
+    "cache_miss_fetch_recovery_live_in_broker": "NOT_TESTED",
+    "stale_verifier_worktree_recovery_live": "NOT_TESTED"
+  },
+  "notes": [
+    "The controlled runtime outage persisted through both automatic retries because the orchestrator froze the worker container init PID instead of the worker PID; all three attempts failed with provider sandbox unavailable, and Core correctly fell back to fail_lead_work after repairer maxRetries=2 was exhausted.",
+    "This live run proves automatic retry scheduling, attempt/run copying, WorkUnit preservation and bounded failure from real report_terminal transactions. A retried attempt reaching C+1 after recovery was not observed; the healthy in-place repair path is covered by phase2-inplace-repair-6da1.json and unit test failed_in_place_repair_schedules_automatic_retry_within_route_budget.",
+    "Runtime broker was recreated at 20:40 UTC with image e86b65c91c59 and logged environment cache epoch sweep removed=6. The repair attempts failed before reaching the environment check, so live cache-miss fetch recovery was not triggered; deterministic broker tests cover it.",
+    "No operator retry action was clicked; the only Office UI mutation was the in-place repair scheduling action."
+  ]
+}

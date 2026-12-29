@@ -1,0 +1,580 @@
+{
+  "schema": "factory.phase2-independent-verification.v1",
+  "candidate": {
+    "commitSha": "9f2679ea2cd460b1eb1a3e656f87bc47752b098a",
+    "treeSha": "479d0f61ac813c391e8353b89806a4e7dd169e90",
+    "repository": "/home/james/Escritorio/Development/software-factory",
+    "commitAuthor": "Factory Experiment <factory-experiment@example.invalid>",
+    "commitAuthoredAt": "2026-12-29T15:39:50-05:00",
+    "commitMessage": "fix(phase2): close Phase 2 UAT autonomy and recovery limitations",
+    "diffStat": "10 files changed, 2469 insertions(+), 63 deletions(-)",
+    "changedFiles": [
+      "native/src/agent_runtime/campaign.rs",
+      "native/src/bin/core.rs",
+      "native/src/bin/runtime_broker.rs",
+      "native/src/bin/verifier.rs",
+      "native/src/db/agent_runtime.rs",
+      "native/src/db/intake.rs",
+      "native/src/db/mod.rs",
+      "native/src/db/workers.rs",
+      "native/src/planning/route.rs",
+      "native/src/workspace.rs"
+    ]
+  },
+  "startedAt": "2026-12-29T20:44:03.013253Z",
+  "startedAtUtc": "2026-12-29T20:44:03.013253Z",
+  "startedAtLocal": "2026-12-29T15:44:03.013253-05:00",
+  "completedAt": "2026-12-29T20:59:19.477909Z",
+  "completedAtUtc": "2026-12-29T20:59:19.477909Z",
+  "completedAtLocal": "2026-12-29T15:59:19.477909-05:00",
+  "evidenceWrittenAt": "2026-12-29T21:00:29.378603Z",
+  "verification": {
+    "runDir": "/tmp/opencode/independent-verify-9f2679ea",
+    "exportDir": "/tmp/opencode/independent-verify-9f2679ea/export",
+    "exportReadOnly": true,
+    "exportWritableFiles": 0,
+    "script": {
+      "path": "/tmp/opencode/uat-2026-12-24/scripts/independent_verify_candidate.sh",
+      "sha256": "864ac76587d03de6cdd64bd1643a678d3fe6921f5d90ba9a842c016cb7685a4e",
+      "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/independent_verify_candidate.sh",
+      "usage": "bash independent_verify_candidate.sh 9f2679ea2cd460b1eb1a3e656f87bc47752b098a /tmp/opencode/independent-verify-9f2679ea"
+    },
+    "environmentIsolation": "env -i with only PATH, HOME=<run>/scratch/home, TMPDIR=<run>/scratch/tmp, RUSTUP_HOME, CARGO_HOME, CARGO_TARGET_DIR=<run>/target, CARGO_NET_OFFLINE=true, CARGO_TERM_COLOR=never, NO_COLOR=1; locked/offline cargo tests; read-only git archive export chmod -R a-w",
+    "workingTreeCleanAtReview": true,
+    "noProductRepoContainerDatabaseMutation": true
+  },
+  "provenance": {
+    "file": "/tmp/opencode/independent-verify-9f2679ea/provenance.txt",
+    "fileSha256": "718c8d9f8ec159413f26d8daf35fbfe8217de0c254741d9a545457079897e2bf",
+    "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/provenance.txt",
+    "lines": [
+      "commit=9f2679ea2cd460b1eb1a3e656f87bc47752b098a",
+      "tree=479d0f61ac813c391e8353b89806a4e7dd169e90",
+      "export=/tmp/opencode/independent-verify-9f2679ea/export",
+      "read_only=true",
+      "e7b32fd5df01d4253104e6b00a25c2ef5470f8b510ccabf91aa420480ac53c6c  /tmp/opencode/independent-verify-9f2679ea/export/native/src/bin/core.rs",
+      "805490d0665aed6ea92326c13a8cef98dc70c903a4da58d2222240aa5c18acae  /tmp/opencode/independent-verify-9f2679ea/export/native/src/bin/runtime_broker.rs",
+      "3d5321718a48468028b7b0ca22dfc86c140f03a15c75428c84022d27c539e9b0  /tmp/opencode/independent-verify-9f2679ea/export/native/src/bin/verifier.rs",
+      "8f83750c0d5f55fc45a065b16b6946095f4be41c42d177846bfb41470fe3301a  /tmp/opencode/independent-verify-9f2679ea/export/native/src/workspace.rs",
+      "a5dfa0fe7c47bebd5607f1ccee0792429c056677120dae8c368effa95150ba7a  /tmp/opencode/independent-verify-9f2679ea/export/native/src/agent_runtime/campaign.rs",
+      "94f9025345eb46c74dbe38ab7424f6ff1c29fd6f3a1279042d613cb9e281796d  /tmp/opencode/independent-verify-9f2679ea/export/native/src/db/agent_runtime.rs",
+      "2df1a20813b6f749e1b138b2981b9b874163c32bcf8e158658ed9637bd4627d9  /tmp/opencode/independent-verify-9f2679ea/export/native/src/db/workers.rs",
+      "22578ef9437247292a150249dded3b2bf1551c4d6d52b2d85f264efec1ef103b  /tmp/opencode/independent-verify-9f2679ea/export/native/src/db/intake.rs",
+      "dfead886552302dc2d4d45097fd11f499af3399770baed69c07699cf8f3f674e  /tmp/opencode/independent-verify-9f2679ea/export/native/src/planning/route.rs",
+      "99687011f4a449ccd78d369a086bc13b0e4c22a28be0e2a1b074578e5cde6d12  /tmp/opencode/independent-verify-9f2679ea/export/office/package-lock.json"
+    ],
+    "commit": "9f2679ea2cd460b1eb1a3e656f87bc47752b098a",
+    "tree": "479d0f61ac813c391e8353b89806a4e7dd169e90",
+    "export": "/tmp/opencode/independent-verify-9f2679ea/export",
+    "readOnly": true,
+    "sourceFileSha256": {
+      "native/src/bin/core.rs": {
+        "sha256": "e7b32fd5df01d4253104e6b00a25c2ef5470f8b510ccabf91aa420480ac53c6c",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/bin/core.rs"
+      },
+      "native/src/bin/runtime_broker.rs": {
+        "sha256": "805490d0665aed6ea92326c13a8cef98dc70c903a4da58d2222240aa5c18acae",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/bin/runtime_broker.rs"
+      },
+      "native/src/bin/verifier.rs": {
+        "sha256": "3d5321718a48468028b7b0ca22dfc86c140f03a15c75428c84022d27c539e9b0",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/bin/verifier.rs"
+      },
+      "native/src/workspace.rs": {
+        "sha256": "8f83750c0d5f55fc45a065b16b6946095f4be41c42d177846bfb41470fe3301a",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/workspace.rs"
+      },
+      "native/src/agent_runtime/campaign.rs": {
+        "sha256": "a5dfa0fe7c47bebd5607f1ccee0792429c056677120dae8c368effa95150ba7a",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/agent_runtime/campaign.rs"
+      },
+      "native/src/db/agent_runtime.rs": {
+        "sha256": "94f9025345eb46c74dbe38ab7424f6ff1c29fd6f3a1279042d613cb9e281796d",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/db/agent_runtime.rs"
+      },
+      "native/src/db/workers.rs": {
+        "sha256": "2df1a20813b6f749e1b138b2981b9b874163c32bcf8e158658ed9637bd4627d9",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/db/workers.rs"
+      },
+      "native/src/db/intake.rs": {
+        "sha256": "22578ef9437247292a150249dded3b2bf1551c4d6d52b2d85f264efec1ef103b",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/db/intake.rs"
+      },
+      "native/src/planning/route.rs": {
+        "sha256": "dfead886552302dc2d4d45097fd11f499af3399770baed69c07699cf8f3f674e",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/planning/route.rs"
+      },
+      "native/src/db/mod.rs": {
+        "sha256": "ade713d1bef29ee36ebba2898d0ade74d4d593547b4ca116837b6de16a0774b0",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/native/src/db/mod.rs",
+        "source": "independently computed from read-only export (was not in script provenance hash list)"
+      },
+      "office/package-lock.json": {
+        "sha256": "99687011f4a449ccd78d369a086bc13b0e4c22a28be0e2a1b074578e5cde6d12",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/export/office/package-lock.json"
+      }
+    }
+  },
+  "commands": [
+    {
+      "name": "fmt",
+      "scope": null,
+      "note": null,
+      "cwd": "/tmp/opencode/independent-verify-9f2679ea/export",
+      "command": "cargo fmt --all -- --check",
+      "exitCode": 0,
+      "status": "PASS",
+      "logPath": "/tmp/opencode/independent-verify-9f2679ea/logs/fmt.log",
+      "copiedLogPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/fmt.log",
+      "logSha256": "307e2f0923063126f43431db42d137b26e587c77c0d68491395017ac0ecbae4c",
+      "resultLine": null,
+      "resultLines": [],
+      "parsed": null
+    },
+    {
+      "name": "core-test-support",
+      "scope": "factory-core",
+      "note": "full bin suite (test-support, test-threads=4)",
+      "cwd": "/tmp/opencode/independent-verify-9f2679ea/export",
+      "command": "cargo test -p factory-native --bin factory-core --features test-support --locked -- --test-threads=4",
+      "exitCode": 0,
+      "status": "PASS",
+      "logPath": "/tmp/opencode/independent-verify-9f2679ea/logs/core-test-support.log",
+      "copiedLogPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/core-test-support.log",
+      "logSha256": "8be7306b8b0b6990d5f3db92b7c5d84ee07bc29d6019574c5ec85d03a7c481ac",
+      "resultLine": "test result: ok. 189 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 367.71s",
+      "resultLines": [
+        "test result: ok. 189 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 367.71s"
+      ],
+      "parsed": {
+        "passed": 189,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filteredOut": 0,
+        "durationSeconds": 367.71
+      }
+    },
+    {
+      "name": "runtime-broker-tests",
+      "scope": "factory-runtime-broker",
+      "note": "full bin suite (test-support, test-threads=4)",
+      "cwd": "/tmp/opencode/independent-verify-9f2679ea/export",
+      "command": "cargo test -p factory-native --bin factory-runtime-broker --features test-support --locked -- --test-threads=4",
+      "exitCode": 0,
+      "status": "PASS",
+      "logPath": "/tmp/opencode/independent-verify-9f2679ea/logs/runtime-broker-tests.log",
+      "copiedLogPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/runtime-broker-tests.log",
+      "logSha256": "ea81994bf25c94a1dcda6afc3d328442d49590ce3eeed160a775bb65cbe69024",
+      "resultLine": "test result: ok. 104 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.47s",
+      "resultLines": [
+        "test result: ok. 104 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.47s"
+      ],
+      "parsed": {
+        "passed": 104,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filteredOut": 0,
+        "durationSeconds": 11.47
+      }
+    },
+    {
+      "name": "verifier-tests",
+      "scope": "factory-verifier",
+      "note": "full bin suite (test-support, test-threads=4)",
+      "cwd": "/tmp/opencode/independent-verify-9f2679ea/export",
+      "command": "cargo test -p factory-native --bin factory-verifier --features test-support --locked -- --test-threads=4",
+      "exitCode": 0,
+      "status": "PASS",
+      "logPath": "/tmp/opencode/independent-verify-9f2679ea/logs/verifier-tests.log",
+      "copiedLogPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/verifier-tests.log",
+      "logSha256": "7eca106ec31f777992c9b59cc57dfad1410aad092e1318814873d64f2d9381f6",
+      "resultLine": "test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s",
+      "resultLines": [
+        "test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s"
+      ],
+      "parsed": {
+        "passed": 17,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filteredOut": 0,
+        "durationSeconds": 1.0
+      }
+    },
+    {
+      "name": "lib-campaign",
+      "scope": "agent_runtime::campaign::tests",
+      "note": "filtered lib suite",
+      "cwd": "/tmp/opencode/independent-verify-9f2679ea/export",
+      "command": "cargo test -p factory-native --lib --features test-support --locked agent_runtime::campaign::tests -- --test-threads=4",
+      "exitCode": 0,
+      "status": "PASS",
+      "logPath": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-campaign.log",
+      "copiedLogPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-campaign.log",
+      "logSha256": "19e82fdb8fe8e5882514e0be783d5249a6b304f8414b88f7079d64f89721d814",
+      "resultLine": "test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 1876 filtered out; finished in 68.22s",
+      "resultLines": [
+        "test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 1876 filtered out; finished in 68.22s"
+      ],
+      "parsed": {
+        "passed": 31,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filteredOut": 1876,
+        "durationSeconds": 68.22
+      }
+    },
+    {
+      "name": "lib-workers",
+      "scope": "db::workers::tests",
+      "note": "filtered lib suite",
+      "cwd": "/tmp/opencode/independent-verify-9f2679ea/export",
+      "command": "cargo test -p factory-native --lib --features test-support --locked db::workers::tests -- --test-threads=4",
+      "exitCode": 0,
+      "status": "PASS",
+      "logPath": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-workers.log",
+      "copiedLogPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-workers.log",
+      "logSha256": "410ac328f446654f0554c9d93e78b1b313a0489da648219b28ff4002e9e1c2ca",
+      "resultLine": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1901 filtered out; finished in 6.11s",
+      "resultLines": [
+        "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1901 filtered out; finished in 6.11s"
+      ],
+      "parsed": {
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filteredOut": 1901,
+        "durationSeconds": 6.11
+      }
+    },
+    {
+      "name": "lib-workspace",
+      "scope": "workspace::tests",
+      "note": "filtered lib suite",
+      "cwd": "/tmp/opencode/independent-verify-9f2679ea/export",
+      "command": "cargo test -p factory-native --lib --features test-support --locked workspace::tests -- --test-threads=4",
+      "exitCode": 0,
+      "status": "PASS",
+      "logPath": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-workspace.log",
+      "copiedLogPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-workspace.log",
+      "logSha256": "c308d86111029e68089f461c9b2bd5c6af4611dfc82835588035c47b83b54985",
+      "resultLine": "test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 1886 filtered out; finished in 0.23s",
+      "resultLines": [
+        "test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 1886 filtered out; finished in 0.23s"
+      ],
+      "parsed": {
+        "passed": 21,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filteredOut": 1886,
+        "durationSeconds": 0.23
+      }
+    },
+    {
+      "name": "lib-route",
+      "scope": "planning::route::tests",
+      "note": "filtered lib suite",
+      "cwd": "/tmp/opencode/independent-verify-9f2679ea/export",
+      "command": "cargo test -p factory-native --lib --features test-support --locked planning::route::tests -- --test-threads=4",
+      "exitCode": 0,
+      "status": "PASS",
+      "logPath": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-route.log",
+      "copiedLogPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-route.log",
+      "logSha256": "42ff47daa2af5caf7e0034d8cc015d8d4b83ed4ced6ce84905a0ed920c45b6f3",
+      "resultLine": "test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1887 filtered out; finished in 0.00s",
+      "resultLines": [
+        "test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1887 filtered out; finished in 0.00s"
+      ],
+      "parsed": {
+        "passed": 20,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filteredOut": 1887,
+        "durationSeconds": 0.0
+      }
+    },
+    {
+      "name": "lib-db-lead",
+      "scope": "db::lead::tests",
+      "note": "filtered lib suite",
+      "cwd": "/tmp/opencode/independent-verify-9f2679ea/export",
+      "command": "cargo test -p factory-native --lib --features test-support --locked db::lead::tests -- --test-threads=4",
+      "exitCode": 0,
+      "status": "PASS",
+      "logPath": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-db-lead.log",
+      "copiedLogPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-db-lead.log",
+      "logSha256": "636bf07790c2dc18477272bbec8dd5e4df357f17eae0b047515de15da6c3a386",
+      "resultLine": "test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 1852 filtered out; finished in 107.36s",
+      "resultLines": [
+        "test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 1852 filtered out; finished in 107.36s"
+      ],
+      "parsed": {
+        "passed": 55,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filteredOut": 1852,
+        "durationSeconds": 107.36
+      }
+    }
+  ],
+  "scriptLogs": {
+    "directory": "/tmp/opencode/independent-verify-9f2679ea/logs",
+    "files": [
+      {
+        "name": "core-test-support.log",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/logs/core-test-support.log",
+        "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/core-test-support.log",
+        "bytes": 28037,
+        "sha256": "8be7306b8b0b6990d5f3db92b7c5d84ee07bc29d6019574c5ec85d03a7c481ac"
+      },
+      {
+        "name": "fmt.log",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/logs/fmt.log",
+        "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/fmt.log",
+        "bytes": 1045,
+        "sha256": "307e2f0923063126f43431db42d137b26e587c77c0d68491395017ac0ecbae4c"
+      },
+      {
+        "name": "lib-campaign.log",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-campaign.log",
+        "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-campaign.log",
+        "bytes": 3717,
+        "sha256": "19e82fdb8fe8e5882514e0be783d5249a6b304f8414b88f7079d64f89721d814"
+      },
+      {
+        "name": "lib-db-lead.log",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-db-lead.log",
+        "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-db-lead.log",
+        "bytes": 5217,
+        "sha256": "636bf07790c2dc18477272bbec8dd5e4df357f17eae0b047515de15da6c3a386"
+      },
+      {
+        "name": "lib-route.log",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-route.log",
+        "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-route.log",
+        "bytes": 2075,
+        "sha256": "42ff47daa2af5caf7e0034d8cc015d8d4b83ed4ced6ce84905a0ed920c45b6f3"
+      },
+      {
+        "name": "lib-workers.log",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-workers.log",
+        "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-workers.log",
+        "bytes": 856,
+        "sha256": "410ac328f446654f0554c9d93e78b1b313a0489da648219b28ff4002e9e1c2ca"
+      },
+      {
+        "name": "lib-workspace.log",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/logs/lib-workspace.log",
+        "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-workspace.log",
+        "bytes": 2098,
+        "sha256": "c308d86111029e68089f461c9b2bd5c6af4611dfc82835588035c47b83b54985"
+      },
+      {
+        "name": "runtime-broker-tests.log",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/logs/runtime-broker-tests.log",
+        "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/runtime-broker-tests.log",
+        "bytes": 8311,
+        "sha256": "ea81994bf25c94a1dcda6afc3d328442d49590ce3eeed160a775bb65cbe69024"
+      },
+      {
+        "name": "verifier-tests.log",
+        "path": "/tmp/opencode/independent-verify-9f2679ea/logs/verifier-tests.log",
+        "copiedPath": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/verifier-tests.log",
+        "bytes": 1610,
+        "sha256": "7eca106ec31f777992c9b59cc57dfad1410aad092e1318814873d64f2d9381f6"
+      }
+    ],
+    "resultsTsvPath": "/tmp/opencode/independent-verify-9f2679ea/results.tsv",
+    "resultsTsvSha256": "9954270047d9e2f91fcc4f64a64fe1a235d221d2a2958cfc472d6bc9dfa2b19e",
+    "resultsTsvLines": [
+      "fmt\t0\t/tmp/opencode/independent-verify-9f2679ea/logs/fmt.log",
+      "core-test-support\t0\t/tmp/opencode/independent-verify-9f2679ea/logs/core-test-support.log",
+      "runtime-broker-tests\t0\t/tmp/opencode/independent-verify-9f2679ea/logs/runtime-broker-tests.log",
+      "verifier-tests\t0\t/tmp/opencode/independent-verify-9f2679ea/logs/verifier-tests.log",
+      "lib-campaign\t0\t/tmp/opencode/independent-verify-9f2679ea/logs/lib-campaign.log",
+      "lib-workers\t0\t/tmp/opencode/independent-verify-9f2679ea/logs/lib-workers.log",
+      "lib-workspace\t0\t/tmp/opencode/independent-verify-9f2679ea/logs/lib-workspace.log",
+      "lib-route\t0\t/tmp/opencode/independent-verify-9f2679ea/logs/lib-route.log",
+      "lib-db-lead\t0\t/tmp/opencode/independent-verify-9f2679ea/logs/lib-db-lead.log"
+    ],
+    "copiedArtifactsDirectory": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts",
+    "copiedLogsList": [
+      "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/core-test-support.log",
+      "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/fmt.log",
+      "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-campaign.log",
+      "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-db-lead.log",
+      "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-route.log",
+      "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-workers.log",
+      "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/lib-workspace.log",
+      "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/runtime-broker-tests.log",
+      "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/logs/verifier-tests.log"
+    ],
+    "copiedResultsTsv": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/results.tsv",
+    "copiedProvenance": "/tmp/opencode/uat-2026-12-24/evidence/phase2/independent-verification-9f2679ea-artifacts/provenance.txt"
+  },
+  "totalResult": {
+    "status": "PASS",
+    "commandsTotal": 9,
+    "commandsPassed": 9,
+    "commandsFailed": 0,
+    "testsPassed": 443,
+    "testsFailed": 0,
+    "testsIgnored": 0,
+    "testsMeasured": 0,
+    "testsFilteredOut": 9402,
+    "resultLinePerCommand": {
+      "fmt": null,
+      "core-test-support": "test result: ok. 189 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 367.71s",
+      "runtime-broker-tests": "test result: ok. 104 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.47s",
+      "verifier-tests": "test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s",
+      "lib-campaign": "test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 1876 filtered out; finished in 68.22s",
+      "lib-workers": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1901 filtered out; finished in 6.11s",
+      "lib-workspace": "test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 1886 filtered out; finished in 0.23s",
+      "lib-route": "test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1887 filtered out; finished in 0.00s",
+      "lib-db-lead": "test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 1852 filtered out; finished in 107.36s"
+    },
+    "allTestCommandsExitedZero": true,
+    "fmtExitedZero": true
+  },
+  "staticReview": {
+    "method": "Independent source review of commit diff via read-only git show and full-context reads in the read-only git archive export at the candidate commit/tree; supplemented by targeted read-only git behavior experiment under /tmp/opencode and reading the completed test logs.",
+    "items": [
+      {
+        "id": 1,
+        "title": "DELEGATED + project openspecRequired authors SPEC/OPENSPEC and starts automatically; PLAN_ARTIFACTS_REQUIRED is recoverable; legacy blocked request recovery only revives exact autopilot PLAN_ARTIFACTS_REQUIRED blocks",
+        "verdict": "PASS",
+        "findings": [
+          {
+            "severity": "minor",
+            "blocking": false,
+            "file": "native/src/db/intake.rs",
+            "detail": "recover_autopilot_missing_artifact_blocks matches the reason with SQL LIKE 'autopilot: intake conflict PLAN_ARTIFACTS_REQUIRED%'. The underscores are SQL LIKE single-character wildcards, so the match is not byte-exact at those positions; for current error-code strings the practical effect is equivalent. An escaped LIKE or exact prefix/substr comparison would be stricter."
+          },
+          {
+            "severity": "minor-test-coverage",
+            "blocking": false,
+            "file": "native/src/bin/core.rs",
+            "detail": "The test legacy_missing_artifact_autopilot_block_recovers_automatically creates the unrelated ENVIRONMENT_PLAN_REQUIRED block in a second independent fixture/DB, so its persistence assertion does not exercise same-DB exclusion. The SQL itself does filter by exact autopilot PLAN_ARTIFACTS_REQUIRED prefix, AUTONOMOUS mode, null campaign ids, BLOCKED lead state and absence of withdrawal."
+          }
+        ],
+        "evidence": [
+          "native/src/bin/core.rs: planning_requires_spec_authoring returns true for FormalSpec and for Delegated when required_artifacts_for(lane, policy) contains OpenSpec (i.e. project planning openspecRequired); false for Direct/Repair. Used consistently in planning_readiness (missing SPEC), prepare_autonomous_request (calls prepare_autonomous_spec), and author_agentic_spec_inner (allows DELEGATED + policy-required OpenSpec).",
+          "native/src/bin/core.rs: prepare_autonomous_spec authors draft via Spec Manager, rebuilds OpenSpec projection, freezes spec, then prepare_autonomous_request re-evaluates readiness and proceeds to start. Test delegated_openspec_required_prepares_frozen_spec_and_openspec_readiness asserts FROZEN spec, OPENSPEC projection, OPENSPEC planning artifact, empty missingArtifacts, materialsReady/ready true, and prepare call count 4. Test autopilot_starts_delegated_openspec_required_without_operator_intervention asserts campaign created, AUTO_APPROVED review, EXECUTING operation.",
+          "native/src/bin/core.rs: autopilot_stop maps PLAN_ARTIFACTS_REQUIRED to WaitRecoverable; record_autopilot_stop does not call fail_autopilot (lead remains READY) and marks operation BLOCKED; startup resume selects unfinished autonomous requests with non-BLOCKED/FAILED lead and immediately enqueues. Tests missing_plan_artifacts_is_a_recoverable_wait and plan_artifacts_required_does_not_block_lead_and_autopilot_recovers pass.",
+          "native/src/db/intake.rs + core.rs: resume_autopilot_requests first calls recover_autopilot_missing_artifact_blocks: selects BLOCKED lead with null campaign, AUTONOMOUS intake with null campaign, failure_reason prefix autopilot: intake conflict PLAN_ARTIFACTS_REQUIRED, no lead_withdrawals; transaction sets lead READY with failure_reason NULL, operation BLOCKED->QUEUED, records bounded event reason (600 chars). Test legacy_missing_artifact_autopilot_block_recovers_automatically verifies recovered=1, READY/QUEUED, unrelated block untouched, and same request then prepares and starts.",
+          "native/src/planning/route.rs new test delegated_requires_openspec_only_when_project_policy_requests_it passes in lib-route."
+        ]
+      },
+      {
+        "id": 2,
+        "title": "Runtime broker automatic cache-miss fetch recovery only runs after cache-miss/offline prefetch failure and reuses frozen plan fetch allowlist/egress, then retries offline check once; cancellation behavior intact",
+        "verdict": "PASS",
+        "findings": [
+          {
+            "severity": "minor",
+            "blocking": false,
+            "file": "native/src/bin/runtime_broker.rs",
+            "detail": "environment_check_failure_is_cache_miss treats any ENVIRONMENT_NETWORK_DENIED as a cache miss, broader than the message markers. In the validated builder check path that code is emitted for the offline prefetch miss; recovery additionally revalidates spec/plan network equality and derives/validates the frozen allowlist before acquiring egress, failing closed for invalid/missing allowlists, so no policy widening occurs."
+          }
+        ],
+        "evidence": [
+          "native/src/bin/runtime_broker.rs: execute_environment_check_inner runs one offline attempt; only on Err with environment_check_failure_is_cache_miss does it call recover_environment_check_fetch, then executes the offline check attempt exactly one more time and returns that result without a further recovery loop.",
+          "recover_environment_check_fetch checks cancellation tombstone before work, checks input.spec.network_policy == input.plan.network, validates frozen plan fetch_allowlist via plan_fetch_hosts, acquires existing broker egress via acquire_environment_egress, stages request-fetch-recovery.json built from the frozen plan/spec with fetchPolicy.allowlist = plan.network.fetch_allowlist and enforcedBy=broker, runs builder fetch with the same broker egress network/proxy and the active check container name/check token, removes container, cleans egress via egress.cleanup(), and removes the temporary cache request file (propagating cleanup failure).",
+          "Cancellation: fetch and retry use run_environment_container with Some(check_token), which checks the cancellation tombstone under workspace lock before container creation; cancel endpoint targets the same container name/workspace lock and sets tombstone. Tests: environment_check_normal_path_does_not_acquire_egress_or_run_fetch (0 egress, 1 check, 0 fetch), environment_check_cache_miss_runs_one_fetch_recovery_and_retries_check (1 egress acquire, 1 fetch, 2 checks, request allowlist/network/proxy asserted, egress removed, cleanup rm invoked), environment_check_fetch_recovery_failure_returns_typed_failure_without_retry (1 fetch only, no check retry), environment_check_fetch_recovery_missing_egress_fails_closed_without_retry (0 egress, no request staged/fetch), environment_check_cancellation_blocks_fetch_recovery (ENVIRONMENT_CHECK_CANCELLED, 0 egress, 1 check, 0 fetch). All pass in runtime-broker-tests."
+        ]
+      },
+      {
+        "id": 3,
+        "title": "Verifier allocate_recovering only clears the validated verify-<candidate> path/registration inside workspace root and does not affect unrelated worktrees; strict allocate unchanged",
+        "verdict": "PASS",
+        "findings": [
+          {
+            "severity": "minor",
+            "blocking": false,
+            "file": "native/src/workspace.rs",
+            "detail": "If targeted git worktree remove --force <path> ever fails to drop the exact registration, the fallback git worktree prune --expire now can prune any worktree registration whose directory is missing, including unrelated stale registrations. Independently verified with Git in /tmp/opencode that 'git worktree remove --force <missing-dir-path>' removes the target registration directly (rc=0) without touching another missing-dir registration, so the prune fallback is an exceptional path; live sibling worktrees are never affected."
+          }
+        ],
+        "evidence": [
+          "native/src/bin/verifier.rs: sandboxed_checks now calls allocate_verifier_workspace -> allocator.allocate_recovering(&format!(\"verify-{candidate_id}\"), commit_sha); no other production caller of allocate_recovering exists.",
+          "native/src/workspace.rs: validate_attempt_path enforces validate_attempt_id (non-empty, <=128, ASCII alnum/-/_), path.parent() == workspace_root, and reject_symlink_components. clear_stale_worktree rejects symlink/non-directory target paths, checks exact registration via worktree_registered (porcelain line == 'worktree <path>'), runs targeted git worktree remove --force <exact path>, removes only that target directory with remove_dir_all, and fails closed unless both path and exact registration are absent afterward. A flock-based workspace lock serializes allocation.",
+          "Strict allocate retains its rejection of existing paths (allocate_locked checks path existence via stat); it only adds stricter parent/symlink validation and workspace locking. Tests recovery_clears_stale_directory_before_allocation, recovery_clears_git_registration_with_missing_directory, recovery_clears_directory_and_registration_then_checks_out_base, recovery_leaves_unrelated_registered_worktrees_untouched (asserts live sibling content/registration and missing-dir sibling registration survive), recovery_fails_closed_when_stale_path_cannot_be_cleaned (non-dir preserved, symlink target outside root preserved, ../escape rejected) and verifier_workspace_allocation_recovers_stale_candidate_worktree all pass."
+        ]
+      },
+      {
+        "id": 4,
+        "title": "Failed in-place repair retry is scheduled inside report_terminal transaction only for active authorized Campaign/RUNNING unit/OPEN packet/REPAIR_REQUIRED gate, no descendants, bounded by repairer route max_retries; otherwise fail_lead_work fallback",
+        "verdict": "PASS",
+        "findings": [],
+        "evidence": [
+          "native/src/db/workers.rs report_terminal: inside the same transaction after UPDATE attempts status and UPDATE runs status, a FAILED terminal report calls super::agent_runtime::schedule_repair_retry_in_tx. If Some, it records repair.auto_retry_scheduled (kind added to EVENT_KINDS in db/mod.rs) and skips fail_lead_work; if None (or non-FAILED status), the existing fail_lead_work path runs as before.",
+          "native/src/db/agent_runtime.rs schedule_repair_retry_in_tx conditions: joins attempt/run/attempt_specs/agent_attempt_work_units/agent_campaign_work_units; requires unit status RUNNING; OPEN agent_repair_packet for campaign/unit with result_candidate_id IS NULL and rejected_candidate_sha == attempt_specs.base_commit; gate_decisions_current for packet rejected_candidate_id outcome == REPAIR_REQUIRED; campaign status AUTHORIZED with all campaign lead_requests state RUNNING and no lead_withdrawals; zero candidates in campaign whose lineage_json contains rejected_sha; failed attempts with base_commit == rejected_sha count <= repairer route head max_retries (0 fallback if route missing); no other queued/leased attempt with base_commit == rejected_sha and run status in QUEUED/RUNNING/REPAIR_REQUIRED.",
+          "On eligibility it inserts repairer tool pack from implementer (INSERT OR IGNORE), creates QUEUED run + attempt, copies exact spec_json/spec_sha256 with base_commit=rejected_sha, binds agent_attempt_work_units, updates agent_campaign_work_units WHERE status RUNNING and requires rows_affected==1 (single transaction). Test failed_in_place_repair_schedules_automatic_retry_within_route_budget sets repairer max_retries=2, verifies first two failures each schedule a new QUEUED/leased retry attempt with worker role repairer while campaign stays AUTHORIZED, and the third failure exhausts budget and fail_lead_work marks campaign FAILED. Passes in lib-workers; separately supplied live evidence phase2-repair-auto-retry-cache-worktree-649.json records a real scheduled retry."
+        ]
+      },
+      {
+        "id": 5,
+        "title": "Campaign preparation automatic retries only for settled OutputInvalid/InvalidResponse, bounded by role route maxRetries, closes unfinished preparation handoffs on terminal failure; transport/ambiguous errors not retried",
+        "verdict": "PASS",
+        "findings": [
+          {
+            "severity": "minor",
+            "blocking": false,
+            "file": "native/src/agent_runtime/campaign.rs",
+            "detail": "The retry budget is max(effective_route.max_retries) across triage, planner and (when spec_required) spec_manager, not the failing role's own route max_retries, and the retry counter is shared across preparation phases. Current seeded defaults are max_retries=2 for all roles and tests configure triage=2, so observed behavior matches; however with heterogeneous operator configuration a failure in a role with lower/zero max_retries could be retried up to another role's higher limit. This is documented in the code comment as the largest configured preparation budget; flag if strict per-failing-role bounding is required."
+          },
+          {
+            "severity": "minor",
+            "blocking": false,
+            "file": "native/src/agent_runtime/campaign.rs",
+            "detail": "close_unfinished_preparation_handoffs errors are ignored by the caller (let _ = ...), and cancellation stops at the first handoff error; normally cancellation succeeds for all unfinished triage/planner/spec_manager handoffs, but a cancellation failure could leave a handoff open while the original preparation error is returned."
+          }
+        ],
+        "evidence": [
+          "native/src/agent_runtime/campaign.rs prepare_campaign_roles wraps prepare_with_facts in a bounded loop; automatic_preparation_retryable matches only AgentCampaignError::Runtime(AgentRuntimeError::OutputInvalid{..} | AgentProviderError::InvalidResponse(_)). Provider mapping maps ModelGatewayError Upstream/Ambiguous/Usage/Truncated/Database to AgentProviderError::Transport, which is not retried; Refused is not retried; InvalidResponse branch is currently unreachable for the production gateway provider (no construction found) and exists for providers that return that settled variant.",
+          "On retry it records CAMPAIGN_PREPARATION_RETRY runtime event with attempt/maxRetries/code/reason (bounded payload) and prepare_with_facts rotates unfinished role handoff/session before retrying. On non-retryable error or exhausted budget, close_unfinished_preparation_handoffs cancels handoffs to triage/planner/spec_manager in Created/Validated/Dispatched/Accepted/Running states.",
+          "Tests invalid_structured_output_is_retried_automatically_without_operator_click (one invalid triage output then success: 2 triage calls, 2 triage handoffs first Cancelled second Completed, distinct idempotency keys) and persistent_invalid_output_exhausts_route_retries_and_closes_handoffs (calls == triage route budget+1, error AGENT_OUTPUT_INVALID, all handoffs Cancelled) pass. Existing terminal preparation failure test updated from expecting HandoffState::Running to Cancelled, matching required closure behavior."
+        ]
+      },
+      {
+        "id": 6,
+        "title": "No gates, audits, tests, contracts or ADRs weakened; no secrets printed/logged",
+        "verdict": "PASS",
+        "findings": [],
+        "evidence": [
+          "git show --name-status and --stat: only the 10 native source/test files changed (campaign.rs, core.rs, runtime_broker.rs, verifier.rs, db/agent_runtime.rs, db/intake.rs, db/mod.rs, db/workers.rs, planning/route.rs, workspace.rs); no workflow/gate/audit/contract/ADR/CI files changed; git show --check reports no whitespace errors.",
+          "No tests removed or ignored: one existing expectation changed from HandoffState::Running to HandoffState::Cancelled to assert the new required terminal-failure closure; all other test changes add coverage. Full core bin 189 tests, broker 104, verifier 17, filtered lib suites 31/6/21/20/55 all pass (443 passed, 0 failed).",
+          "Authority/gates not weakened: DELEGATED spec authoring still requires validated WorkGraph, validated spec/unit mapping, withdrawal fencing and compile/freeze; readiness still requires FROZEN spec and OPENSPEC projection; PLAN_ARTIFACTS_REQUIRED recoverable wait does not approve plans or start campaigns (owner review/start readiness checks remain); legacy recovery only changes BLOCKED->READY/QUEUED for exact autopilot missing-artifact blocks without touching withdrawals; broker recovery uses frozen plan allowlist and broker egress, fails closed without policy widening; verifier recovery is path/registration scoped and fails closed; repair retry requires active AUTHORIZED campaign, RUNNING unit, OPEN packet, current REPAIR_REQUIRED gate, no descendants, route budget and transaction fallback to fail_lead_work.",
+          "No secrets printed/logged: new tracing/events embed container id, spec sha256, error strings/reason text truncated (600/512 chars) and bounded runtime payloads; no provider credentials, tokens, cookies or secret material are constructed in or added to log/event strings. Test script ran with env -i and the read-only export.",
+          "Note: fmt.log contains mise toolchain setup/self-update output (no secrets); fmt exit code 0 and cargo test logs show locked/offline test invocations."
+        ]
+      }
+    ],
+    "additionalChecks": {
+      "gatesAuditsContractsAdrsWeakened": false,
+      "secretsPrintedOrLogged": false,
+      "testsRemovedOrIgnored": false,
+      "testSupportFeatureUsed": true,
+      "workingTreeClean": true
+    }
+  },
+  "independentReviewer": {
+    "identity": "Independent verification subagent process (opencode subagent; model DeepSeek V4.1 Flash 1214; read-only verifier role)",
+    "process": "independent subagent process",
+    "note": "Spawned by the parent session as an independent verification agent. Did not modify product repository, running containers, or any database; used only read-only git commands, read-only reads of the git archive export, one disposable git experiment under /tmp/opencode, and ran the prepared verification script unchanged into /tmp/opencode/independent-verify-9f2679ea. Static review was performed independently from the script outputs and then reconciled with test results."
+  },
+  "limitations": [
+    "This verification covers the candidate commit's native Rust code and unit/integration test suites executed in a clean read-only offline git archive export with test-support features enabled; it does not cover live Office UI, paid model/provider calls, real Podman/Docker/Nix environment-builder execution, real Git remotes or production database UAT. Live Office/model UAT is separate evidence (for example the phase2 live evidence files in this evidence directory).",
+    "The prepared script ran filtered lib suites only for the listed modules plus the full factory-core, factory-runtime-broker and factory-verifier bin suites; it is not the entire workspace test suite. runtime-broker recovery tests use a fake podman shim and test-only fake egress state, not real Podman networking/proxy fetch; verifier/workspace recovery tests use temporary Git repositories, not a live Core/verifier service.",
+    "Static review is source inspection plus targeted read-only Git behavior check, not a formal proof. Non-blocking static findings are recorded for items 1, 2, 3 and 5 (LIKE wildcard exactness and same-DB test gap; broad ENVIRONMENT_NETWORK_DENIED trigger with fail-closed recovery; prune fallback edge; max-across-roles preparation retry budget and ignored handoff-close errors).",
+    "The script strips environment variables with env -i, but cargo/fmt were invoked through the ambient PATH (mise shims); fmt.log shows mise toolchain setup/self-update lines. Cargo test commands used --locked and CARGO_NET_OFFLINE=true against the cleaned target dir. No product repository/container/database was touched.",
+    "Timestamps startedAt/completedAt are derived from filesystem mtimes of the script provenance/results/log artifacts (UTC shown), not a wall-clock field written by the script itself; evidenceWrittenAt records when this JSON was generated."
+  ]
+}

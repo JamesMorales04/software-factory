@@ -1,0 +1,80 @@
+{
+  "schema": "factory.phase2-autonomy-recovery-regression-evidence.v1",
+  "capturedAt": "2026-12-29T20:54:39.058883+00:00",
+  "candidateCodeCommit": "9f2679ea2cd460b1eb1a3e656f87bc47752b098a",
+  "builtImages": {
+    "core": "c9330d1833805cfe69ce86c81591bfee0db3e35f2ddf76b46fb0e2c2b4e0c893",
+    "runtime": "e86b65c91c5938e5d623435cd372b75b237fdadbeab2a53179ee1d469edc2386",
+    "verifier": "5a2aecf325a8d41fa031a43e8a070a30b540bf4991ce3956d18a764cf3bbf432"
+  },
+  "commands": {
+    "cargo_test_core_test_support": {
+      "command": "CARGO_NET_OFFLINE=true cargo test -p factory-native --bin factory-core --features test-support -- --test-threads=8",
+      "result": "test result: ok. 189 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 483.24s",
+      "log": "/tmp/opencode/core-test-final4.log"
+    },
+    "cargo_test_runtime_broker": {
+      "command": "CARGO_NET_OFFLINE=true cargo test -p factory-native --bin factory-runtime-broker --features test-support -- --test-threads=4",
+      "result": "test result: ok. 104 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.48s",
+      "log": "/tmp/opencode/runtime-broker-tests-final.log"
+    },
+    "cargo_test_verifier": {
+      "command": "CARGO_NET_OFFLINE=true cargo test -p factory-native --bin factory-verifier --features test-support -- --test-threads=4",
+      "result": "test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+    },
+    "cargo_test_campaign": {
+      "command": "CARGO_NET_OFFLINE=true cargo test -p factory-native --lib --features test-support agent_runtime::campaign::tests -- --test-threads=4",
+      "result": "test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 1876 filtered out; finished in 70.29s",
+      "log": "/tmp/opencode/lib-campaign-final.log"
+    },
+    "cargo_test_workspace": {
+      "command": "CARGO_NET_OFFLINE=true cargo test -p factory-native --lib --features test-support workspace::tests -- --test-threads=4",
+      "result": "test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 1886 filtered out; finished in 0.23s",
+      "log": "/tmp/opencode/lib-workspace-final.log"
+    },
+    "cargo_test_planning_route": {
+      "command": "CARGO_NET_OFFLINE=true cargo test -p factory-native --lib --features test-support planning::route::tests -- --test-threads=4",
+      "result": "test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1887 filtered out; finished in 0.00s",
+      "log": "/tmp/opencode/lib-route-final.log"
+    },
+    "cargo_test_workers": {
+      "command": "CARGO_NET_OFFLINE=true cargo test -p factory-native --lib --features test-support db::workers::tests -- --test-threads=4",
+      "result": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1901 filtered out; finished in 6.03s",
+      "log": "/tmp/opencode/lib-workers-final.log"
+    },
+    "cargo_fmt": {
+      "command": "cargo fmt --all -- --check",
+      "result": "clean"
+    }
+  },
+  "specificRegressionTests": [
+    "tests::intake_api::delegated_openspec_required_prepares_frozen_spec_and_openspec_readiness",
+    "tests::intake_api::delegated_without_openspec_policy_refuses_spec_authoring_and_stays_complete",
+    "tests::intake_api::autopilot_starts_delegated_openspec_required_without_operator_intervention",
+    "tests::intake_api::plan_artifacts_required_does_not_block_lead_and_autopilot_recovers",
+    "tests::intake_api::legacy_missing_artifact_autopilot_block_recovers_automatically",
+    "tests::environment_check_cache_miss_runs_one_fetch_recovery_and_retries_check",
+    "tests::environment_check_cache_miss_fetch_failure_surfaces_without_second_recovery",
+    "tests::verifier_workspace_allocation_recovers_stale_candidate_worktree",
+    "db::workers::tests::failed_in_place_repair_schedules_automatic_retry_within_route_budget",
+    "agent_runtime::campaign::tests::invalid_structured_output_is_retried_automatically_without_operator_click",
+    "agent_runtime::campaign::tests::persistent_invalid_output_exhausts_route_retries_and_closes_handoffs",
+    "planning::route::tests::delegated_requires_openspec_only_when_project_policy_requests_it"
+  ],
+  "liveObservations": {
+    "runtime_cache_epoch_sweep": [
+      "2026-12-29T20:40:07.014593Z INFO factory_runtime_broker: environment cache epoch sweep finished removed=6",
+      "2026-12-29T20:51:42.601690Z INFO factory_runtime_broker: environment cache epoch sweep finished removed=0"
+    ],
+    "autopilot_legacy_recovery": [
+      "2026-12-29T20:40:10.716701Z INFO factory_core: autopilot recovered recoverable missing-artifact blocks recovered=1"
+    ],
+    "runtime_broker_image": "e86b65c91c5938e5d623435cd372b75b237fdadbeab2a53179ee1d469edc2386",
+    "note": "Cache epoch sweep removed=6 on the image rebuild recreate; a later infra restart log removed=0. Broker startup also logged environment builder ready with digest sha256:6700b080..."
+  },
+  "honestLimitations": [
+    "#2 live cache-miss fetch recovery was not reached because the injected repair attempts failed before the frozen environment check; deterministic tests cover the exact broker fetch/retry/cancellation paths and the runtime restart cache sweep was observed live (removed=6).",
+    "#3 stale verifier worktree recovery is covered by deterministic tests using real Git worktrees and the verifier binary test; a live interrupted-verification retry was not rerun.",
+    "#5 invalid structured output automatic retry is covered by campaign integration tests with a fake provider; the real-provider path was not forced to emit invalid JSON live."
+  ]
+}
